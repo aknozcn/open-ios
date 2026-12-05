@@ -1,0 +1,8 @@
+[package]
+name = "openios-preview"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Approximate SwiftUI preview engine for OpenIOS"
+
+[dependencies]
