@@ -2,18 +2,27 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use anyhow::Context;
 use clap::{Args, ValueEnum};
+use openios_preview::{render_file, Device, Diagnostic, Error, Options};
 
 #[derive(Clone, Copy, ValueEnum)]
-pub enum Device {
+pub enum DeviceArg {
     #[value(name = "iphone-16")]
     Iphone16,
     #[value(name = "iphone-se")]
     IphoneSe,
 }
 
-// The arguments are parsed to fix the CLI contract; nothing reads them yet.
-#[allow(dead_code)]
+impl From<DeviceArg> for Device {
+    fn from(arg: DeviceArg) -> Self {
+        match arg {
+            DeviceArg::Iphone16 => Device::Iphone16,
+            DeviceArg::IphoneSe => Device::IphoneSe,
+        }
+    }
+}
+
 #[derive(Args)]
 pub struct PreviewArgs {
     /// SwiftUI source file
@@ -23,22 +32,60 @@ pub struct PreviewArgs {
     output: PathBuf,
     /// Device to emulate
     #[arg(long, value_enum, default_value = "iphone-16")]
-    device: Device,
+    device: DeviceArg,
     /// View to render (default: first `struct X: View` in the file)
     #[arg(long, value_name = "NAME")]
     view: Option<String>,
-    /// Print machine-readable JSON
+    /// Print machine-readable JSON (not implemented yet)
     #[arg(long)]
     json: bool,
-    /// Write the layout tree as JSON
+    /// Write the layout tree as JSON (not implemented yet)
     #[arg(long, value_name = "OUT.JSON")]
     dump_layout: Option<PathBuf>,
-    /// Re-render when the file changes
+    /// Re-render when the file changes (not implemented yet)
     #[arg(long)]
     watch: bool,
 }
 
-pub fn run(_args: &PreviewArgs) -> anyhow::Result<ExitCode> {
-    writeln!(std::io::stderr(), "error: preview is not implemented")?;
-    Ok(ExitCode::FAILURE)
+fn print_diagnostics(diagnostics: &[Diagnostic]) -> std::io::Result<()> {
+    let mut err = std::io::stderr().lock();
+    for diagnostic in diagnostics {
+        writeln!(err, "{diagnostic}")?;
+    }
+    Ok(())
+}
+
+pub fn run(args: &PreviewArgs) -> anyhow::Result<ExitCode> {
+    let unimplemented: Vec<&str> = [
+        ("--json", args.json),
+        ("--dump-layout", args.dump_layout.is_some()),
+        ("--watch", args.watch),
+    ]
+    .into_iter()
+    .filter_map(|(flag, used)| used.then_some(flag))
+    .collect();
+    if !unimplemented.is_empty() {
+        for flag in unimplemented {
+            writeln!(std::io::stderr(), "error: {flag} is not implemented yet")?;
+        }
+        return Ok(ExitCode::FAILURE);
+    }
+
+    let options = Options {
+        device: args.device.into(),
+        view: args.view.clone(),
+    };
+    match render_file(&args.file, &options) {
+        Ok(output) => {
+            print_diagnostics(&output.diagnostics)?;
+            std::fs::write(&args.output, &output.png)
+                .with_context(|| format!("cannot write {}", args.output.display()))?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(Error::Source { diagnostics }) => {
+            print_diagnostics(&diagnostics)?;
+            Ok(ExitCode::FAILURE)
+        }
+        Err(error) => Err(error.into()),
+    }
 }

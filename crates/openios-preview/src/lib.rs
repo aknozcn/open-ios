@@ -2,4 +2,143 @@
 //!
 //! Output is an approximation of SwiftUI layout and rendering, not real iOS.
 
+mod device;
+mod diag;
+mod eval;
 pub mod fonts;
+mod ir;
+mod layout;
+mod parse;
+mod render;
+mod style;
+mod text;
+
+use std::path::{Path, PathBuf};
+
+pub use device::{Device, DeviceInfo};
+pub use diag::{Diagnostic, Severity};
+pub use layout::{LayoutNode, Rect};
+pub use parse::debug_ast;
+
+use diag::Diagnostics;
+use text::TextSystem;
+
+/// What to render.
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    /// Device to emulate.
+    pub device: Device,
+    /// View struct to render; `None` picks the first `struct X: View`.
+    pub view: Option<String>,
+}
+
+/// A successful render. Warnings may be present in `diagnostics`.
+#[derive(Debug)]
+pub struct RenderOutput {
+    /// Encoded PNG at the device's pixel size.
+    pub png: Vec<u8>,
+    /// Everything that was unsupported or approximated.
+    pub diagnostics: Vec<Diagnostic>,
+    /// Layout tree with frames in points, absolute screen coordinates.
+    pub layout: LayoutNode,
+    /// Name of the rendered view struct.
+    pub view: String,
+}
+
+/// Why nothing was rendered.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The source file could not be read.
+    #[error("cannot read {}: {source}", path.display())]
+    Read {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    /// The source cannot be rendered; at least one diagnostic is an error.
+    #[error("the source could not be rendered")]
+    Source { diagnostics: Vec<Diagnostic> },
+    /// The Swift parser could not be run.
+    #[error("internal parser error: {0}")]
+    Parser(String),
+    /// Rasterizing or PNG encoding failed.
+    #[error("internal render error: {0}")]
+    Render(String),
+}
+
+/// Renders a view from a SwiftUI source file to PNG.
+pub fn render_file(path: &Path, options: &Options) -> Result<RenderOutput, Error> {
+    let source = read_source(path)?;
+    render_source(&source, &path.display().to_string(), options)
+}
+
+fn read_source(path: &Path) -> Result<String, Error> {
+    let mut source = std::fs::read_to_string(path).map_err(|source| Error::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    // Windows editors often write a byte order mark.
+    if source.starts_with('\u{feff}') {
+        source.drain(..'\u{feff}'.len_utf8());
+    }
+    Ok(source)
+}
+
+fn render_source(source: &str, file: &str, options: &Options) -> Result<RenderOutput, Error> {
+    let tree = parse::parse(source)?;
+    let mut diags = Diagnostics::new(file);
+    let Some(view) = eval::eval_file(&tree, source, options.view.as_deref(), &mut diags) else {
+        return Err(Error::Source {
+            diagnostics: diags.into_vec(),
+        });
+    };
+    let device = options.device.info();
+    let mut text = TextSystem::new()?;
+    let layout = layout::layout_root(&view.root, &device, &mut text, &mut diags)?;
+    let png = render::render_png(&layout, &device, &mut text)?;
+    Ok(RenderOutput {
+        png,
+        diagnostics: diags.into_vec(),
+        layout,
+        view: view.name,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HELLO: &str = "struct ContentView: View { var body: some View { Text(\"Merhaba\") } }\n";
+
+    #[test]
+    fn renders_hello_at_device_pixel_size() {
+        let out = render_source(HELLO, "a.swift", &Options::default()).unwrap();
+        assert_eq!(out.view, "ContentView");
+        assert!(out.diagnostics.is_empty());
+        let pixmap = tiny_skia::Pixmap::decode_png(&out.png).unwrap();
+        assert_eq!((pixmap.width(), pixmap.height()), (1179, 2556));
+    }
+
+    #[test]
+    fn source_errors_carry_diagnostics() {
+        let result = render_source("let x = 1", "a.swift", &Options::default());
+        let Err(Error::Source { diagnostics }) = result else {
+            panic!("expected a source error");
+        };
+        assert_eq!(diagnostics[0].code, "OI1002");
+    }
+
+    #[test]
+    fn missing_file_is_a_read_error() {
+        let result = render_file(Path::new("does-not-exist.swift"), &Options::default());
+        assert!(matches!(result, Err(Error::Read { .. })));
+    }
+
+    #[test]
+    fn byte_order_mark_is_ignored() {
+        let path = std::env::temp_dir().join(format!("openios-bom-{}.swift", std::process::id()));
+        std::fs::write(&path, format!("\u{feff}{HELLO}")).unwrap();
+        let result = render_file(&path, &Options::default());
+        std::fs::remove_file(&path).unwrap();
+        assert!(result.unwrap().diagnostics.is_empty());
+    }
+}

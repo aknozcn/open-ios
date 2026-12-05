@@ -1,3 +1,4 @@
+mod debug;
 mod doctor;
 mod preview;
 
@@ -21,8 +22,11 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Render a SwiftUI file to PNG (not implemented yet)
+    /// Render a SwiftUI file to PNG (approximate, not real iOS)
     Preview(preview::PreviewArgs),
+    /// Developer tools
+    #[command(subcommand, hide = true)]
+    Debug(debug::DebugCommand),
 }
 
 fn main() -> anyhow::Result<ExitCode> {
@@ -30,5 +34,6 @@ fn main() -> anyhow::Result<ExitCode> {
     match Cli::parse().command {
         Command::Doctor { json } => doctor::run(json),
         Command::Preview(args) => preview::run(&args),
+        Command::Debug(command) => debug::run(&command),
     }
 }
