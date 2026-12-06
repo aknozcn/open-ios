@@ -81,10 +81,27 @@ pub struct LayoutNode {
     pub frame: Rect,
     /// 1-based source line.
     pub line: u32,
+    /// The scene node that was placed. Not part of any serialized output.
+    pub node: NodeId,
     /// In draw order.
     pub children: Vec<LayoutNode>,
     #[doc(hidden)]
     pub content: Content,
+}
+
+impl LayoutNode {
+    /// The id of the innermost button whose frame contains the point (screen
+    /// points); later siblings are on top and win. `None` if there is none.
+    pub fn hit_button(&self, x: f32, y: f32) -> Option<NodeId> {
+        for child in self.children.iter().rev() {
+            if let Some(id) = child.hit_button(x, y) {
+                return Some(id);
+            }
+        }
+        let f = self.frame;
+        let inside = x >= f.x && x < f.x + f.w && y >= f.y && y < f.y + f.h;
+        (self.kind == "Button" && inside).then_some(self.node)
+    }
 }
 
 /// What a node draws itself, before its children.
@@ -492,6 +509,7 @@ impl<'a> Layout<'a> {
             kind,
             frame,
             line: node.span.line,
+            node: id,
             children,
             content,
         })

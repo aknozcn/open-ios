@@ -7,12 +7,14 @@
 pub mod device;
 pub mod diag;
 pub mod display;
+pub mod dump;
 pub mod fonts;
 pub mod layout;
 pub mod render;
 pub mod scene;
 pub mod style;
 pub mod text;
+pub mod wire;
 
 pub use device::{Device, DeviceInfo};
 pub use diag::{Diagnostic, Diagnostics, Severity};

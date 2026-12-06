@@ -1,0 +1,118 @@
+# Scene wire schema: the single source of truth for the scene wire format.
+#
+# From this file `cargo run -p openios-engine --example gen_scene_wire`
+# generates
+#   crates/openios-engine/src/wire/generated.rs            (Rust decoder + encoder)
+#   runtime/Sources/SwiftUI/Generated/SceneWire.swift      (Swift encoder)
+# Both are checked in; a unit test fails when they differ from what this
+# file produces.
+#
+# HOW TO ADD A NODE KIND OR A PROP (three places, in this order):
+#   1. Rust: add the variant or field to the type in crates/openios-engine/src/scene
+#      (and teach layout/paint about it).
+#   2. Here: add the same variant or field. The tag of a new variant is the next
+#      free number; never renumber or reuse a tag. A new field changes the byte
+#      layout, so bump `version` below.
+#   3. Regenerate (command above), commit all three files. The Swift runtime
+#      then calls the new generated `SceneWriter` API.
+#
+# Syntax (line based, `#` starts a comment):
+#   version N
+#   struct Name rust=path::Name { field: type, ... }   fields in wire order
+#   union  Name rust=path::Name {                       one u8 tag, then the payload
+#     TAG Variant                  unit variant
+#     TAG Variant(type)            one unnamed field
+#     TAG Variant { field: type, ... }
+#   }
+# Node ids are u64 and assigned by the front-end from 1; id 0 is reserved for
+# "no node" and Scene::commit rejects it (as a node, a child or the root).
+# Types: u8 u16 u32 u64 f32 bool string usize (u32 on the wire), `T?` option,
+# `[T]` list, or the name of another struct or union.
+#
+# Encoding (little endian): numbers as is, bool one byte 0 or 1, string a u32
+# byte length and UTF-8, option a 0/1 byte and then the value, list a u32 count
+# and then the items. NaN is rejected in every f32. Lengths and counts are
+# capped and checked against the bytes that remain.
+
+version 1
+
+struct Span rust=crate::scene::Span { line: u32, col: u32 }
+struct Alignment rust=crate::scene::Alignment { x: f32, y: f32 }
+struct Insets rust=crate::scene::Insets { top: f32, leading: f32, bottom: f32, trailing: f32 }
+struct Color rust=crate::style::Color { r: u8, g: u8, b: u8, a: u8 }
+struct Font rust=crate::style::Font { size: f32, weight: u16 }
+
+union Axis rust=crate::scene::Axis {
+  0 Horizontal
+  1 Vertical
+}
+
+union ShapeKind rust=crate::scene::ShapeKind {
+  0 Rectangle
+  1 RoundedRectangle { radius: f32 }
+  2 Circle
+  3 Capsule
+}
+
+union FrameDim rust=crate::scene::FrameDim {
+  0 Fixed(f32)
+  1 Flexible { min: f32?, ideal: f32?, max: f32? }
+}
+
+union ColorValue rust=crate::style::ColorValue {
+  0 Fixed(Color)
+  1 Accent { opacity: f32 }
+}
+
+union EnvValue rust=crate::style::EnvValue {
+  0 Foreground(ColorValue)
+  1 Tint(ColorValue)
+  2 Font(Font)
+  3 FontWeight(u16?)
+  4 TextAlignment(f32)
+  5 LineLimit(usize?)
+}
+
+# A modifier wraps its first child. Background and Overlay have a second child,
+# the decoration view.
+union Modifier rust=crate::scene::Modifier {
+  0 Padding(Insets)
+  1 Frame { width: FrameDim, height: FrameDim, alignment: Alignment }
+  2 Background { alignment: Alignment, bleeds: bool }
+  3 Overlay { alignment: Alignment, bleeds: bool }
+  4 Clip(ShapeKind)
+  5 Opacity(f32)
+  6 Offset { x: f32, y: f32 }
+  7 Environment(EnvValue)
+}
+
+union Kind rust=crate::scene::Kind {
+  0 Text { content: string }
+  1 Stack { axis: Axis, spacing: f32?, alignment: Alignment }
+  2 ZStack { alignment: Alignment }
+  3 Spacer { min_length: f32? }
+  4 Shape { shape: ShapeKind, fill: ColorValue? }
+  5 Color(ColorValue)
+  6 Button
+  7 Divider
+  8 Modified(Modifier)
+  9 Placeholder { name: string }
+}
+
+struct SceneNode rust=crate::scene::SceneNode {
+  id: u64,
+  kind: Kind,
+  children: [u64],
+  span: Span,
+  view_name: string?
+}
+
+# One scene operation; a transaction is the header `OISC`, the u32 version, a
+# u32 op count and that many ops.
+union Op rust=crate::scene::Op {
+  0 Create(SceneNode)
+  1 SetProps { id: u64, kind: Kind, span: Span, view_name: string? }
+  2 SetChildren { id: u64, children: [u64] }
+  3 Remove(u64)
+  4 SetRoot(u64)
+}

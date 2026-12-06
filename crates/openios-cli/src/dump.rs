@@ -92,4 +92,27 @@ mod tests {
         assert_eq!(number(-50.0).to_string(), "-50");
         assert_eq!(number(590.0 / 3.0).to_string(), "196.667");
     }
+
+    /// The engine's own writer (used by the simulator host) must produce the
+    /// same text as serde for every fixture.
+    #[test]
+    fn engine_dump_matches_serde_for_every_fixture() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+        let mut checked = 0;
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "swift") {
+                continue;
+            }
+            let options = openios_preview::Options::default();
+            let Ok(out) = openios_preview::render_file(&path, &options) else {
+                continue;
+            };
+            let info = options.device.info();
+            let serde = to_json(info, &out.layout).unwrap();
+            assert_eq!(openios_engine::dump::layout_json(&info, &out.layout), serde);
+            checked += 1;
+        }
+        assert!(checked > 10, "{checked}");
+    }
 }

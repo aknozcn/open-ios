@@ -16,7 +16,9 @@ mod props;
 
 pub use props::{Alignment, Axis, FrameDim, Insets, ShapeKind, Span};
 
-/// Assigned by the front-end; unique within a scene.
+/// Assigned by the front-end; unique within a scene. 0 is reserved for "no
+/// node" (front-ends assign ids from 1) and is rejected by
+/// [`Scene::commit`].
 pub type NodeId = u64;
 
 /// A modifier. Modifiers are wrapper nodes: the first child is the modified
@@ -141,6 +143,8 @@ pub struct Transaction {
 /// Why a transaction was rejected. The scene is unchanged.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SceneError {
+    #[error("node id 0 is reserved")]
+    ReservedId,
     #[error("unknown node {0}")]
     UnknownNode(NodeId),
     #[error("node {0} already exists")]
@@ -202,6 +206,9 @@ impl Scene {
         for op in tx.ops {
             match op {
                 Op::Create(node) => {
+                    if node.id == 0 {
+                        return Err(SceneError::ReservedId);
+                    }
                     if nodes.contains_key(&node.id) {
                         return Err(SceneError::DuplicateNode(node.id));
                     }
@@ -226,6 +233,9 @@ impl Scene {
                     nodes.remove(&id).ok_or(SceneError::UnknownNode(id))?;
                 }
                 Op::SetRoot(id) => {
+                    if id == 0 {
+                        return Err(SceneError::ReservedId);
+                    }
                     if !nodes.contains_key(&id) {
                         return Err(SceneError::UnknownNode(id));
                     }
@@ -259,6 +269,9 @@ fn validate(nodes: &HashMap<NodeId, SceneNode>) -> Result<(), SceneError> {
             }
         }
         for &child in &node.children {
+            if child == 0 {
+                return Err(SceneError::ReservedId);
+            }
             if !nodes.contains_key(&child) {
                 return Err(SceneError::DanglingChild {
                     parent: node.id,
@@ -441,6 +454,29 @@ mod tests {
         for op in ops {
             assert_eq!(scene.commit(tx(vec![op])), Err(SceneError::UnknownNode(9)));
         }
+    }
+
+    #[test]
+    fn id_zero_is_reserved() {
+        let mut scene = live();
+        assert_eq!(
+            scene.commit(tx(vec![Op::Create(text(0))])),
+            Err(SceneError::ReservedId)
+        );
+        assert_eq!(
+            scene.commit(tx(vec![Op::SetRoot(0)])),
+            Err(SceneError::ReservedId)
+        );
+        let children = |children: Vec<NodeId>| Op::SetChildren { id: 1, children };
+        assert_eq!(
+            scene.commit(tx(vec![children(vec![2, 0])])),
+            Err(SceneError::ReservedId)
+        );
+        assert_eq!(
+            scene.commit(tx(vec![Op::Create(stack(4, &[0]))])),
+            Err(SceneError::ReservedId)
+        );
+        assert_eq!(scene.version(), 1);
     }
 
     #[test]

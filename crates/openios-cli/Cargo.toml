@@ -26,3 +26,6 @@ tiny-skia.workspace = true
 tokio.workspace = true
 tree-sitter.workspace = true
 tree-sitter-swift.workspace = true
+
+[dev-dependencies]
+openios-engine.workspace = true

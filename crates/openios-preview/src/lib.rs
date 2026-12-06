@@ -8,6 +8,8 @@ mod layout_tests;
 mod parse;
 #[cfg(test)]
 mod render_tests;
+#[cfg(test)]
+mod wire_tests;
 
 use std::path::{Path, PathBuf};
 
