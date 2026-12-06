@@ -16,7 +16,13 @@ $sdk = Join-Path $base "Platforms\$ver\Windows.platform\Developer\SDKs\Windows.s
 $inc = Join-Path $PSScriptRoot 'Sources\COpenIOSHost\include'
 $Out = (Resolve-Path $Out).Path
 $files = Get-ChildItem $Sources -Filter *.swift -Recurse | Where-Object { $_.FullName -notmatch $Exclude } | ForEach-Object FullName
-$log = & $swiftc -target x86_64-unknown-windows-msvc -sdk $sdk -typecheck -parse-as-library -I $Out -I $inc -Xcc "-I$inc" $files 2>&1
-$errors = $log | Select-String 'error:' | ForEach-Object { ($_.Line -replace '^.*error: ', '') }
+# Apple's SwiftUI re-exports Foundation, CoreGraphics and UIKit: import them implicitly.
+$implicit = @()
+foreach ($m in 'Foundation', 'CoreGraphics', 'UIKit') {
+    if ($m -eq 'Foundation' -or (Test-Path (Join-Path $Out "$m.swiftmodule"))) { $implicit += @('-Xfrontend', '-import-module', '-Xfrontend', $m) }
+}
+$log = & $swiftc -target x86_64-unknown-windows-msvc -sdk $sdk -typecheck -parse-as-library -continue-building-after-errors @implicit -I $Out -I $inc -Xcc "-I$inc" $files 2>&1
+# Only the "file:line:col: error:" lines, not the echoed source-frame lines.
+$errors = $log | Select-String '^\S+:\d+:\d+: error:' | ForEach-Object { ($_.Line -replace '^.*error: ', '') }
 Write-Output "files=$($files.Count) errors=$($errors.Count)"
 $errors | Group-Object | Sort-Object Count -Descending | Select-Object -First 25 | ForEach-Object { "{0,5}  {1}" -f $_.Count, $_.Name }
