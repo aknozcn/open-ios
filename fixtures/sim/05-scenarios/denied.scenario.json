@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "name": "denied",
+  "permissions": {
+    "camera": "denied",
+    "microphone": "denied",
+    "speech": "denied",
+    "photos": "denied",
+    "notifications": "denied"
+  },
+  "camera": { "source": "testPattern" },
+  "speech": { "transcript": [ { "atMs": 0, "text": "never heard" } ] },
+  "store": {
+    "purchase": "cancelled",
+    "products": [ { "id": "pro.monthly", "name": "Pro monthly", "price": "4.99" } ]
+  }
+}
