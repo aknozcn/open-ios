@@ -36,6 +36,8 @@ public final class CVPixelBuffer {
     deinit { storage.deallocate() }
 }
 
+public typealias CVImageBuffer = CVPixelBuffer
+
 public final class CVPixelBufferPool {
     public let width: Int
     public let height: Int

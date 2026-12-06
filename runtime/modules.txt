@@ -1,12 +1,14 @@
 # Build order of the runtime modules (one folder per module under Sources/).
 # A module may only import modules listed above it.
+# Scenario reader shared by the SwiftUI banner and every stub (see runtime/README.md).
+OpenIOSScenario
 SwiftUI
 SwiftData
 # Framework stubs: compile against an app, behave inertly (see runtime/README.md).
 FoundationCompat
 CoreGraphics
-CoreMedia
 CoreVideo
+CoreMedia
 QuartzCore
 UniformTypeIdentifiers
 NaturalLanguage
@@ -15,4 +17,5 @@ AVKit
 Photos
 Speech
 StoreKit
+UserNotifications
 UIKit

@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "name": "bad",
+  "permisions": {},
+  "permissions": { "camera": "maybe", "photos": 3 },
+  "camera": { "source": "hologram", "frames": 0 },
+  "store": { "products": [ { "id": "pro.monthly", "price": "free" } ] }
+}
