@@ -11,11 +11,10 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 cosmic-text.workspace = true
 openios-preview.workspace = true
-softbuffer.workspace = true
 thiserror.workspace = true
 tiny-skia.workspace = true
-winit.workspace = true
 
-# winit has no window backend on Linux unless one is enabled.
-[target.'cfg(all(unix, not(target_vendor = "apple")))'.dependencies]
-winit = { workspace = true, features = ["x11"] }
+# The window host is Windows-only for now.
+[target.'cfg(windows)'.dependencies]
+softbuffer.workspace = true
+winit.workspace = true

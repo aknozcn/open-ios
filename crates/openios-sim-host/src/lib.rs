@@ -10,7 +10,9 @@
 
 pub mod live;
 mod raster;
+mod shared;
 mod text;
+#[cfg(windows)]
 mod window;
 
 use std::ffi::c_void;
@@ -19,14 +21,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use openios_preview::Device;
-use winit::dpi::PhysicalSize;
 
 pub use live::{Banner, BannerKind, LiveWindow};
 pub use raster::{rasterize, DisplayList, DisplayListError, Op};
+pub use shared::{EventFn, EVENT_CLOSE, EVENT_DOWN, EVENT_MOVE, EVENT_UP};
 pub use text::{Shaped, TextEngine};
-pub use window::{EventFn, EVENT_CLOSE, EVENT_DOWN, EVENT_MOVE, EVENT_UP};
 
-use window::{Shared, UserEvent, WindowHandle};
+use shared::Shared;
+#[cfg(windows)]
+use window::{UserEvent, WindowHandle};
 
 /// Device geometry handed to the runtime (points).
 #[repr(C)]
@@ -42,6 +45,7 @@ pub struct OiHost {
     scale: f32,
     text: Mutex<TextEngine>,
     shared: Arc<Shared>,
+    #[cfg(windows)]
     window: Mutex<Option<WindowHandle>>,
 }
 
@@ -89,8 +93,9 @@ pub extern "C" fn oi_host_create(scale: f32) -> *mut OiHost {
         text: Mutex::new(TextEngine::new()),
         shared: Arc::new(Shared {
             frame: Mutex::new(None),
-            stats: window::Stats::default(),
+            stats: shared::Stats::default(),
         }),
+        #[cfg(windows)]
         window: Mutex::new(None),
     }))
 }
@@ -101,6 +106,7 @@ pub extern "C" fn oi_host_create(scale: f32) -> *mut OiHost {
 /// # Safety
 /// `host` from `oi_host_create`; `title` points to `title_len` UTF-8 bytes;
 /// `ctx` must stay valid and be usable from any thread.
+#[cfg(windows)]
 #[no_mangle]
 pub unsafe extern "C" fn oi_host_start_window(
     host: *mut OiHost,
@@ -118,7 +124,7 @@ pub unsafe extern "C" fn oi_host_start_window(
     let title = utf8(title, title_len)
         .unwrap_or("OpenIOS simulator")
         .to_string();
-    let size = PhysicalSize::new(
+    let size = winit::dpi::PhysicalSize::new(
         (width_pt * host.scale).round() as u32,
         (height_pt * host.scale).round() as u32,
     );
@@ -131,6 +137,24 @@ pub unsafe extern "C" fn oi_host_start_window(
         }
         Err(_) => -2,
     }
+}
+
+/// The simulator window is Windows-only for now: always returns -5.
+///
+/// # Safety
+/// Never dereferences its arguments.
+#[cfg(not(windows))]
+#[no_mangle]
+pub unsafe extern "C" fn oi_host_start_window(
+    _host: *mut OiHost,
+    _width_pt: f32,
+    _height_pt: f32,
+    _title: *const u8,
+    _title_len: usize,
+    _callback: EventFn,
+    _ctx: *mut c_void,
+) -> i32 {
+    -5
 }
 
 /// Measures text (points). Thread-safe. Returns 0 on success.
@@ -202,6 +226,7 @@ pub unsafe extern "C" fn oi_host_submit(host: *mut OiHost, bytes: *const u8, len
     if let Ok(mut frame) = host.shared.frame.lock() {
         *frame = Some(pixmap);
     }
+    #[cfg(windows)]
     if let Ok(window) = host.window.lock() {
         if let Some(handle) = window.as_ref() {
             let _ = handle.proxy.send_event(UserEvent::Redraw);
@@ -265,8 +290,11 @@ pub unsafe extern "C" fn oi_host_stop(host: *mut OiHost) {
         return;
     }
     // SAFETY: caller hands back ownership of the box.
+    #[cfg_attr(not(windows), allow(unused_variables))]
     let host = unsafe { Box::from_raw(host) };
+    #[cfg(windows)]
     let handle = host.window.lock().ok().and_then(|mut slot| slot.take());
+    #[cfg(windows)]
     if let Some(mut handle) = handle {
         let _ = handle.proxy.send_event(UserEvent::Close);
         if let Some(thread) = handle.thread.take() {
