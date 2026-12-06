@@ -1,6 +1,7 @@
 // OpenIOS simulator runtime: a clean-room, API-compatible subset of SwiftUI.
 // Written from public API knowledge only. A preview approximation, not iOS.
 import Foundation
+import OpenIOSScenario
 
 public protocol View {
     associatedtype Body: View
@@ -162,7 +163,13 @@ public struct WindowGroup<Content: View>: Scene, _SceneContent {
     public init(@ViewBuilder content: () -> Content) { self.content = content() }
     public typealias Body = Never
     public var body: Never { fatalError() }
-    func _rootView() -> any View { content }
+    func _rootView() -> any View { _oiSimulatedRoot(content) }
+}
+
+/// Lets the scenario module ask for a new frame when a simulated service is
+/// first used or a problem is reported. Installed on the first update.
+func _oiInstallScenarioHook() {
+    OpenIOSScenario.invalidateHook = { DispatchQueue.main.async { _OIRuntime.invalidate() } }
 }
 
 /// Hook for sibling runtime modules (SwiftData): ask for a new frame after
