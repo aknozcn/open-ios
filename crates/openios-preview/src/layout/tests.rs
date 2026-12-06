@@ -428,7 +428,7 @@ fn placeholder_pads_its_label() {
     };
     assert!((placed.frame.w - label.width - 16.0).abs() < 0.34);
     assert!((placed.frame.h - label.height - 16.0).abs() < 0.34);
-    assert_eq!(label.line_count, 1);
+    assert_eq!(label.line_count(), 1);
 }
 
 #[test]
@@ -438,4 +438,72 @@ fn overflow_and_missing_glyphs_are_diagnosed() {
     assert_eq!(diags[0].code, "OI3002");
     let (_, diags) = layout_on("Text(\"\u{6f22}\")", Device::Iphone16);
     assert_eq!(diags[0].code, "OI3001");
+}
+
+#[test]
+fn dividers_follow_the_stack_axis() {
+    let line = 1.0 / 3.0;
+    let root = layout("VStack { Color.red.frame(width: 93, height: 59); Divider() }");
+    let divider = find(&root, "Divider")[0].frame;
+    assert!((divider.w - 393.0).abs() < 0.001 && (divider.h - line).abs() < 0.001);
+    let root = layout("HStack { Color.red; Divider() }.frame(height: 59)");
+    let divider = find(&root, "Divider")[0].frame;
+    assert!((divider.w - line).abs() < 0.001 && (divider.h - 59.0).abs() < 0.001);
+    // Outside a stack it is horizontal.
+    let (w, h) = measure("Divider()", Some(100.0), Some(100.0));
+    assert!(w == 100.0 && (h - line).abs() < 0.001);
+}
+
+#[test]
+fn a_button_is_the_size_of_its_label() {
+    let root = layout("Button(\"Go\") { }");
+    assert_eq!(root.kind, "Button");
+    let text = &root.children[0];
+    assert_eq!(text.kind, "Text");
+    assert_eq!(text.frame, root.frame);
+    assert_eq!(text.frame, layout("Text(\"Go\")").frame);
+}
+
+#[test]
+fn fonts_change_text_metrics() {
+    // Inter line height is (1984 + 494) / 2048 em, rounded up to a pixel.
+    let (_, h) = measure("Text(\"a\").font(.largeTitle)", None, None);
+    assert!((h - 124.0 / 3.0).abs() < 0.001, "{h}");
+    let regular = measure("Text(\"Merhaba\")", None, None);
+    let bold = measure("Text(\"Merhaba\").bold()", None, None);
+    assert!(bold.0 > regular.0);
+    let inherited = measure("VStack { Text(\"Merhaba\") }.bold()", None, None);
+    assert_eq!(inherited, bold);
+}
+
+#[test]
+fn effects_do_not_change_the_layout() {
+    let root = layout(
+        "VStack(spacing: 0) { Color.red.frame(width: 93, height: 59).offset(x: 10, y: 20)\n\
+         Color.blue.frame(width: 93, height: 60).cornerRadius(5).opacity(0.5) }",
+    );
+    assert_frames(&root, "VStack", &[(150.0, 379.0, 93.0, 119.0)]);
+    assert_frames(&root, "Offset", &[(150.0, 379.0, 93.0, 59.0)]);
+    assert_frames(
+        &root,
+        "Color",
+        &[(160.0, 399.0, 93.0, 59.0), (150.0, 438.0, 93.0, 60.0)],
+    );
+    assert_frames(&root, "Opacity", &[(150.0, 438.0, 93.0, 60.0)]);
+    assert_frames(&root, "ClipShape", &[(150.0, 438.0, 93.0, 60.0)]);
+}
+
+#[test]
+fn a_modified_spacer_still_yields() {
+    let root = layout("VStack { Color.red; Spacer().opacity(0.5) }");
+    assert_frames(&root, "Color", &[(0.0, 59.0, 393.0, 751.0)]);
+}
+
+#[test]
+fn line_limit_bounds_the_height() {
+    let long = "Text(\"one two three four five six seven eight nine ten\")";
+    let one = measure(long, None, None).1;
+    let (_, h) = measure(&format!("{long}.lineLimit(2)"), Some(60.0), None);
+    assert!((h - 2.0 * one).abs() < 0.5, "{h}");
+    assert!(measure(long, Some(60.0), None).1 > h);
 }

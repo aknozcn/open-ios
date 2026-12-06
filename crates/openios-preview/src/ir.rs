@@ -1,6 +1,6 @@
 //! View tree produced by evaluation (spec §4).
 
-use crate::style::Color;
+use crate::style::{ColorValue, EnvValue};
 
 /// Source position, 1-based.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,8 +85,17 @@ pub(crate) enum Modifier {
     },
     Background(Decoration),
     Overlay(Decoration),
+    /// `.cornerRadius` and `.clipShape`: clips drawing to a shape of the frame.
+    Clip(ShapeKind),
+    /// Group opacity, 0 to 1.
+    Opacity(f32),
+    /// Moves drawing without affecting the layout around the view.
+    Offset {
+        x: f32,
+        y: f32,
+    },
     /// An environment value; it has no layout node of its own.
-    Foreground(Color),
+    Environment(EnvValue),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -118,9 +127,14 @@ pub(crate) enum NodeKind {
     /// `fill: None` uses the foreground color.
     Shape {
         shape: ShapeKind,
-        fill: Option<Color>,
+        fill: Option<ColorValue>,
     },
-    Color(Color),
+    Color(ColorValue),
+    /// The action is never run, so only the label is kept.
+    Button {
+        label: Box<Node>,
+    },
+    Divider,
     Modified {
         modifier: Modifier,
         child: Box<Node>,

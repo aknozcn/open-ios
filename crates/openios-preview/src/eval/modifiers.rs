@@ -5,7 +5,10 @@ use tree_sitter::Node as Syntax;
 use super::literal::{member_of, Edges, MAX_DIMENSION};
 use super::{named_children, Arguments, Evaluator};
 use crate::diag;
-use crate::ir::{Alignment, Decoration, FrameDim, Insets, Modifier, Node, NodeKind, Span};
+use crate::ir::{
+    Alignment, Decoration, FrameDim, Insets, Modifier, Node, NodeKind, ShapeKind, Span,
+};
+use crate::style::{EnvValue, BOLD};
 
 /// Default `.padding()` amount.
 const DEFAULT_PADDING: f32 = 16.0;
@@ -16,10 +19,30 @@ const FRAME_LABELS: [[&str; 4]; 2] = [
     ["height", "minHeight", "idealHeight", "maxHeight"],
 ];
 
+/// Modifiers that are evaluated; `.fill` also needs a shape.
+const SUPPORTED: &[&str] = &[
+    "padding",
+    "frame",
+    "background",
+    "overlay",
+    "foregroundColor",
+    "foregroundStyle",
+    "tint",
+    "font",
+    "fontWeight",
+    "bold",
+    "multilineTextAlignment",
+    "lineLimit",
+    "cornerRadius",
+    "clipShape",
+    "opacity",
+    "offset",
+];
+
 /// What a modifier does to the view it is applied to.
 enum Effect {
     Wrap(Modifier),
-    /// `.fill` changes the shape itself.
+    /// `.fill` and `Color.opacity` change the view itself.
     Replace(NodeKind),
 }
 
@@ -30,10 +53,7 @@ impl Evaluator<'_> {
         let span = self.span(member);
         let name = self.member_name(member);
         let is_shape = matches!(base.kind, NodeKind::Shape { fill: None, .. });
-        let known = matches!(
-            name,
-            "padding" | "frame" | "background" | "overlay" | "foregroundColor" | "foregroundStyle"
-        ) || (name == "fill" && is_shape);
+        let known = SUPPORTED.contains(&name) || (name == "fill" && is_shape);
         let Some(suffix) = suffix.filter(|_| known) else {
             let message = if name == "fill" && !is_shape {
                 "unsupported modifier '.fill' on a view that is not a shape (ignored)".to_string()
@@ -54,10 +74,11 @@ impl Evaluator<'_> {
                 .decoration(&arguments, span)
                 .map(|d| Effect::Wrap(Modifier::Overlay(d))),
             "fill" => self.fill(&base, &arguments),
+            "offset" => self.offset(&arguments, span),
+            _ if arguments.closure.is_some() => None,
+            "bold" => self.bold(&arguments),
             _ => match arguments.values[..] {
-                [(None, value)] if arguments.closure.is_none() => self
-                    .color(value)
-                    .map(|color| Effect::Wrap(Modifier::Foreground(color))),
+                [(None, value)] => self.single(&base, name, value, span),
                 _ => None,
             },
         });
@@ -97,6 +118,142 @@ impl Evaluator<'_> {
             _ => return None,
         };
         Some(Effect::Replace(NodeKind::Shape { shape, fill }))
+    }
+
+    /// Modifiers taking exactly one unlabeled argument.
+    fn single(&mut self, base: &Node, name: &str, value: Syntax, span: Span) -> Option<Effect> {
+        let environment = match name {
+            "foregroundColor" | "foregroundStyle" => EnvValue::Foreground(self.color(value)?),
+            "tint" => EnvValue::Tint(self.color(value)?),
+            "font" => EnvValue::Font(self.font(value, span)?),
+            "fontWeight" => EnvValue::FontWeight(self.font_weight(value, span)?),
+            "multilineTextAlignment" => {
+                EnvValue::TextAlignment(match member_of(self.text(value), &["TextAlignment"])? {
+                    "leading" => 0.0,
+                    "center" => 0.5,
+                    "trailing" => 1.0,
+                    _ => return None,
+                })
+            }
+            "lineLimit" => EnvValue::LineLimit(self.line_limit(value, span)?),
+            "cornerRadius" => {
+                let shape = self.rounded_rectangle(value, span)?;
+                return Some(Effect::Wrap(Modifier::Clip(shape)));
+            }
+            "clipShape" => {
+                let shape = self.clip_shape(value, span)?;
+                return Some(Effect::Wrap(Modifier::Clip(shape)));
+            }
+            "opacity" => return self.opacity(base, value, span),
+            _ => return None,
+        };
+        Some(Effect::Wrap(Modifier::Environment(environment)))
+    }
+
+    /// `.bold()` or `.bold(false)`.
+    fn bold(&mut self, arguments: &Arguments) -> Option<Effect> {
+        let active = match arguments.values[..] {
+            [] => true,
+            [(None, value)] => match self.text(value) {
+                "true" => true,
+                "false" => false,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let weight = active.then_some(BOLD);
+        Some(Effect::Wrap(Modifier::Environment(EnvValue::FontWeight(
+            weight,
+        ))))
+    }
+
+    /// A positive whole number or `nil`.
+    fn line_limit(&mut self, value: Syntax, span: Span) -> Option<Option<usize>> {
+        let Some(limit) = self.optional_number(value)? else {
+            return Some(None);
+        };
+        if !limit.is_finite() || limit.fract() != 0.0 {
+            return None;
+        }
+        if limit < 1.0 {
+            self.diags.warning(
+                diag::INVALID_DIMENSION,
+                span,
+                format!("invalid line limit {limit} (using 1)"),
+            );
+        }
+        Some(Some(limit.max(1.0) as usize))
+    }
+
+    /// `Circle()`, `RoundedRectangle(cornerRadius:)`, `.capsule`,
+    /// `.rect(cornerRadius:)` and so on.
+    fn clip_shape(&mut self, value: Syntax, span: Span) -> Option<ShapeKind> {
+        if value.kind() != "call_expression" {
+            return Some(match member_of(self.text(value), &["Shape"])? {
+                "rect" => ShapeKind::Rectangle,
+                "circle" => ShapeKind::Circle,
+                "capsule" => ShapeKind::Capsule,
+                _ => return None,
+            });
+        }
+        let [callee, suffix] = named_children(value)[..] else {
+            return None;
+        };
+        let callee = self.text(callee);
+        if member_of(callee, &["Shape"]) == Some("rect") {
+            let arguments = self.arguments(suffix)?;
+            return match arguments.values[..] {
+                [(Some("cornerRadius"), radius)] => self.rounded_rectangle(radius, span),
+                [(Some("cornerRadius"), radius), (Some("style"), style)] => {
+                    self.corner_style(style, span)?;
+                    self.rounded_rectangle(radius, span)
+                }
+                _ => None,
+            };
+        }
+        match self.shape(callee, span, suffix)? {
+            NodeKind::Shape { shape, .. } => Some(shape),
+            _ => None,
+        }
+    }
+
+    fn opacity(&mut self, base: &Node, value: Syntax, span: Span) -> Option<Effect> {
+        let mut opacity = self.number(value)?;
+        if !opacity.is_finite() {
+            self.diags.warning(
+                diag::INVALID_DIMENSION,
+                span,
+                format!("invalid opacity {opacity} (using 1)"),
+            );
+            opacity = 1.0;
+        }
+        let opacity = opacity.clamp(0.0, 1.0);
+        // On a color itself, `.opacity` makes another color.
+        Some(match base.kind {
+            NodeKind::Color(color) => Effect::Replace(NodeKind::Color(color.faded(opacity))),
+            _ => Effect::Wrap(Modifier::Opacity(opacity)),
+        })
+    }
+
+    /// `.offset(x:y:)`; either label may be omitted.
+    fn offset(&mut self, arguments: &Arguments, span: Span) -> Option<Effect> {
+        if arguments.closure.is_some() {
+            return None;
+        }
+        let (x, y) = match arguments.values[..] {
+            [(Some("x"), x)] => (Some(x), None),
+            [(Some("y"), y)] => (None, Some(y)),
+            [(Some("x"), x), (Some("y"), y)] => (Some(x), Some(y)),
+            _ => return None,
+        };
+        let mut length = |node: Option<Syntax>| match node {
+            Some(node) => self.number(node).map(|v| self.amount(v, span)),
+            None => Some(0.0),
+        };
+        Some(Effect::Wrap(Modifier::Offset {
+            x: length(x)?,
+            y: length(y)?,
+        }))
     }
 
     /// A finite amount, or 0 with a warning.

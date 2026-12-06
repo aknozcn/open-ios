@@ -1,6 +1,8 @@
 //! Layout tree → PNG (spec §7).
 
-use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, Stroke, StrokeDash, Transform};
+use tiny_skia::{
+    FillRule, Mask, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Stroke, StrokeDash, Transform,
+};
 
 use crate::device::DeviceInfo;
 use crate::ir::ShapeKind;
@@ -8,6 +10,8 @@ use crate::layout::{Content, LayoutNode, Rect};
 use crate::style::Color;
 use crate::text::TextSystem;
 use crate::Error;
+
+mod status_bar;
 
 /// Placeholder border width and dash length, in points.
 const BORDER: f32 = 1.0;
@@ -20,33 +24,70 @@ pub(crate) fn render_png(
     device: &DeviceInfo,
     text: &mut TextSystem,
 ) -> Result<Vec<u8>, Error> {
-    render(root, device, text)?
+    let mut pixmap = render(root, device, text)?;
+    status_bar::draw(&mut pixmap, device, text)?;
+    pixmap
         .encode_png()
         .map_err(|e| Error::Render(e.to_string()))
 }
 
 fn render(root: &LayoutNode, device: &DeviceInfo, text: &mut TextSystem) -> Result<Pixmap, Error> {
-    let mut pixmap = Pixmap::new(
+    let mut pixmap = canvas(
         device.width_pt * device.scale,
         device.height_pt * device.scale,
-    )
-    .ok_or_else(|| Error::Render("cannot allocate the canvas".into()))?;
+    )?;
     let Color { r, g, b, a } = Color::WHITE;
     pixmap.fill(tiny_skia::Color::from_rgba8(r, g, b, a));
-    draw(&mut pixmap, root, device.scale as f32, text);
+    draw(&mut pixmap, root, device.scale as f32, text)?;
     Ok(pixmap)
 }
 
-fn draw(pixmap: &mut Pixmap, node: &LayoutNode, scale: f32, text: &mut TextSystem) {
+/// A transparent pixmap.
+fn canvas(width: u32, height: u32) -> Result<Pixmap, Error> {
+    Pixmap::new(width, height).ok_or_else(|| Error::Render("cannot allocate the canvas".into()))
+}
+
+fn draw(
+    pixmap: &mut Pixmap,
+    node: &LayoutNode,
+    scale: f32,
+    text: &mut TextSystem,
+) -> Result<(), Error> {
     let frame = node.frame;
     match &node.content {
         Content::Nothing => {}
+        Content::Clip(shape) => {
+            let mut mask = Mask::new(pixmap.width(), pixmap.height())
+                .ok_or_else(|| Error::Render("cannot allocate a clip mask".into()))?;
+            // An empty shape leaves the mask empty: nothing shows.
+            if let Some(path) = shape_path(frame, *shape, scale) {
+                mask.fill_path(&path, FillRule::Winding, true, Transform::identity());
+            }
+            return draw_group(pixmap, &node.children, scale, text, 1.0, Some(&mask));
+        }
+        Content::Opacity(opacity) => {
+            // Directly nested opacities multiply, so one layer is enough.
+            let (mut opacity, mut group) = (*opacity, node);
+            while let [only] = &group.children[..] {
+                let Content::Opacity(inner) = only.content else {
+                    break;
+                };
+                opacity *= inner;
+                group = only;
+            }
+            if opacity <= 0.0 {
+                return Ok(());
+            }
+            if opacity < 1.0 {
+                return draw_group(pixmap, &group.children, scale, text, opacity, None);
+            }
+        }
         Content::Fill { color, paint } => {
             fill_shape(pixmap, *paint, ShapeKind::Rectangle, scale, *color);
         }
         Content::Shape { shape, color } => fill_shape(pixmap, frame, *shape, scale, *color),
-        Content::Text { block, env } => {
-            text.draw(pixmap, block, (frame.x, frame.y), scale, env.foreground);
+        Content::Text { block, color } => {
+            text.draw(pixmap, block, (frame.x, frame.y), scale, *color);
         }
         Content::Placeholder { label } => {
             dashed_border(pixmap, frame, scale, Color::MAGENTA);
@@ -58,8 +99,30 @@ fn draw(pixmap: &mut Pixmap, node: &LayoutNode, scale: f32, text: &mut TextSyste
         }
     }
     for child in &node.children {
-        draw(pixmap, child, scale, text);
+        draw(pixmap, child, scale, text)?;
     }
+    Ok(())
+}
+
+/// Draws `nodes` on their own layer, then composites the layer as a whole.
+fn draw_group(
+    pixmap: &mut Pixmap,
+    nodes: &[LayoutNode],
+    scale: f32,
+    text: &mut TextSystem,
+    opacity: f32,
+    mask: Option<&Mask>,
+) -> Result<(), Error> {
+    let mut layer = canvas(pixmap.width(), pixmap.height())?;
+    for node in nodes {
+        draw(&mut layer, node, scale, text)?;
+    }
+    let paint = PixmapPaint {
+        opacity,
+        ..PixmapPaint::default()
+    };
+    pixmap.draw_pixmap(0, 0, layer.as_ref(), &paint, Transform::identity(), mask);
+    Ok(())
 }
 
 fn paint_of(color: Color) -> Paint<'static> {
@@ -70,13 +133,26 @@ fn paint_of(color: Color) -> Paint<'static> {
 }
 
 fn fill_shape(pixmap: &mut Pixmap, frame: Rect, shape: ShapeKind, scale: f32, color: Color) {
+    if let Some(path) = shape_path(frame, shape, scale) {
+        pixmap.fill_path(
+            &path,
+            &paint_of(color),
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+    }
+}
+
+/// The outline of `shape` in `frame`, in pixels; `None` if it is empty.
+fn shape_path(frame: Rect, shape: ShapeKind, scale: f32) -> Option<Path> {
     // Frames are snapped, so rounding only removes floating point noise and
     // adjacent views share an edge exactly.
     let px = |v: f32| (v * scale).round();
     let (mut left, mut top) = (px(frame.x), px(frame.y));
     let (mut right, mut bottom) = (px(frame.x + frame.w), px(frame.y + frame.h));
     if right <= left || bottom <= top {
-        return;
+        return None;
     }
     let radius = match shape {
         ShapeKind::Rectangle => 0.0,
@@ -91,19 +167,9 @@ fn fill_shape(pixmap: &mut Pixmap, frame: Rect, shape: ShapeKind, scale: f32, co
             f32::INFINITY
         }
     };
-    let Some(rect) = tiny_skia::Rect::from_ltrb(left, top, right, bottom) else {
-        return;
-    };
+    let rect = tiny_skia::Rect::from_ltrb(left, top, right, bottom)?;
     let radius = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
-    if let Some(path) = rounded_rect(rect, radius) {
-        pixmap.fill_path(
-            &path,
-            &paint_of(color),
-            FillRule::Winding,
-            Transform::identity(),
-            None,
-        );
-    }
+    rounded_rect(rect, radius)
 }
 
 /// A rectangle with circular corners; `radius` is at most half of each side.
@@ -214,7 +280,7 @@ mod tests {
 
     #[test]
     fn color_paints_exactly_its_frame() {
-        let (pixmap, frame) = rendered(NodeKind::Color(Color::MAGENTA));
+        let (pixmap, frame) = rendered(NodeKind::Color(Color::MAGENTA.into()));
         let (inside, outside) = ink(&pixmap, frame);
         // The iPhone SE safe area: 750 x 1294 pixels.
         assert_eq!(inside.len(), 750 * 1294);
@@ -272,5 +338,66 @@ mod tests {
         assert!(inside.contains(&(255, 0, 255)));
         assert!(inside.iter().all(|&(r, _, b)| r == 255 && b == 255));
         assert_eq!(outside, 0);
+    }
+
+    /// Renders a view body on an iPhone SE, without the status bar.
+    fn body(source: &str) -> Pixmap {
+        let source = format!("struct V: View {{\nvar body: some View {{\n{source}\n}}\n}}\n");
+        let tree = crate::parse::parse(&source).unwrap();
+        let mut diags = Diagnostics::new("t.swift");
+        let view = crate::eval::eval_file(&tree, &source, None, &mut diags).unwrap();
+        let device = Device::IphoneSe.info();
+        let mut text = TextSystem::new().unwrap();
+        let layout =
+            crate::layout::layout_root(&view.root, &device, &mut text, &mut diags).unwrap();
+        assert_eq!(diags.into_vec(), [], "{source}");
+        render(&layout, &device, &mut text).unwrap()
+    }
+
+    /// The center of an iPhone SE safe area, in pixels.
+    const MIDDLE: (u32, u32) = (375, 687);
+
+    #[test]
+    fn opacity_composites_the_whole_group() {
+        let pixmap = body(
+            "ZStack { Color.black.frame(width: 100, height: 100)\n\
+             Color.black.frame(width: 100, height: 100) }.opacity(0.5)",
+        );
+        // Applied per primitive, the overlap would be 75% black.
+        let (value, ..) = pixel(&pixmap, MIDDLE.0, MIDDLE.1);
+        assert!(value.abs_diff(127) <= 1, "{value}");
+        let nested = body("Color.black.padding().opacity(0.5).opacity(0.5)");
+        let (value, ..) = pixel(&nested, MIDDLE.0, MIDDLE.1);
+        assert!(value.abs_diff(191) <= 1, "{value}");
+        let hidden = body("Color.black.padding().opacity(0)");
+        assert_eq!(pixel(&hidden, MIDDLE.0, MIDDLE.1), (255, 255, 255));
+    }
+
+    #[test]
+    fn clipping_removes_what_is_outside_the_shape() {
+        for modifier in [".cornerRadius(40)", ".clipShape(Circle())"] {
+            let pixmap = body(&format!(
+                "Color.black.frame(width: 100, height: 100){modifier}"
+            ));
+            assert_eq!(pixel(&pixmap, MIDDLE.0, MIDDLE.1), (0, 0, 0), "{modifier}");
+            // The top-left corner of the 200 px square.
+            assert_eq!(pixel(&pixmap, 277, 589), (255, 255, 255), "{modifier}");
+        }
+        // Content larger than the clipped frame is cut.
+        let pixmap = body(
+            "Color.black.frame(width: 300, height: 300).frame(width: 100, height: 100)\
+             .clipShape(Rectangle())",
+        );
+        assert_eq!(pixel(&pixmap, 270, 687), (255, 255, 255));
+        assert_eq!(pixel(&pixmap, 280, 687), (0, 0, 0));
+        let empty = body("Color.black.frame(width: 0, height: 0).cornerRadius(3)");
+        assert!(empty.pixels().iter().all(|p| p.red() == 255));
+    }
+
+    #[test]
+    fn offset_moves_only_the_drawing() {
+        let pixmap = body("Color.black.frame(width: 10, height: 10).offset(x: 50, y: -20)");
+        assert_eq!(pixel(&pixmap, MIDDLE.0, MIDDLE.1), (255, 255, 255));
+        assert_eq!(pixel(&pixmap, MIDDLE.0 + 100, MIDDLE.1 - 40), (0, 0, 0));
     }
 }

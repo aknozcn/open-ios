@@ -40,12 +40,17 @@ pub(super) struct Allocation {
     gaps: Vec<f32>,
 }
 
-/// A `Spacer`, possibly wrapped in frames.
+/// A `Spacer`, possibly wrapped in modifiers that do not add to its size.
 fn spacer_like(node: &Node) -> bool {
     match &node.kind {
         NodeKind::Spacer { .. } => true,
         NodeKind::Modified {
-            modifier: Modifier::Frame { .. } | Modifier::Foreground(_),
+            modifier:
+                Modifier::Frame { .. }
+                | Modifier::Clip(_)
+                | Modifier::Opacity(_)
+                | Modifier::Offset { .. }
+                | Modifier::Environment(_),
             child,
         } => spacer_like(child),
         _ => false,

@@ -86,6 +86,26 @@ fn preview_writes_a_png() {
     assert!(out.stderr.is_empty());
     let bytes = std::fs::read(png).expect("png written");
     assert!(bytes.starts_with(b"\x89PNG"));
+    // Width and height in the PNG header: 375 x 667 points at @2x.
+    assert_eq!(bytes[16..20], 750u32.to_be_bytes());
+    assert_eq!(bytes[20..24], 1334u32.to_be_bytes());
+}
+
+#[test]
+fn dump_layout_uses_the_chosen_device_without_a_status_bar() {
+    let layout = scratch("dump-se-layout").join("layout.json");
+    let path = layout.to_str().expect("utf-8 path");
+    let extra = ["--device", "iphone-se", "--dump-layout", path];
+    let (out, _) = preview("dump-se", HELLO, &extra);
+    assert_eq!(out.status.code(), Some(0));
+    let json = read_json(&layout);
+    assert_eq!(json["device"]["name"], "iphone-se");
+    // The root is still the view itself, below the 20 pt status bar.
+    assert_eq!(json["root"]["kind"], "Text");
+    assert_eq!(json["root"]["children"], serde_json::json!([]));
+    assert!(json["root"]["frame"]["y"]
+        .as_f64()
+        .is_some_and(|y| y > 20.0));
 }
 
 #[test]
@@ -183,6 +203,7 @@ fn fixture_layouts_match() {
         "03-hstack-spacer",
         "08-background-overlay",
         "11-card",
+        "16-dividers",
     ] {
         let dir = scratch(&format!("layout-{name}"));
         let source = fixtures.join(format!("{name}.swift"));

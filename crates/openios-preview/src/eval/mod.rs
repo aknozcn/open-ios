@@ -1,14 +1,19 @@
 //! Syntax tree → [`Node`] tree, evaluating literals only (spec §5).
 
+mod controls;
 mod literal;
 mod modifiers;
+mod state;
+#[cfg(test)]
+mod tests_m3;
 
 use tree_sitter::{Node as Syntax, Tree};
 
 use crate::diag::{self, Diagnostics};
 use crate::ir::{Alignment, Axis, Node, NodeKind, ShapeKind, Span};
-use crate::style::Color;
+use crate::style::ColorValue;
 use literal::{member_of, MAX_DIMENSION};
+use state::State;
 
 /// The evaluated body of one view struct.
 #[derive(Debug)]
@@ -26,7 +31,11 @@ pub(crate) fn eval_file(
     wanted: Option<&str>,
     diags: &mut Diagnostics,
 ) -> Option<View> {
-    let mut eval = Evaluator { source, diags };
+    let mut eval = Evaluator {
+        source,
+        diags,
+        state: State::default(),
+    };
     let root = tree.root_node();
     if root.has_error() {
         eval.report_syntax_errors(root);
@@ -42,6 +51,7 @@ pub(crate) fn eval_file(
         );
         return None;
     };
+    eval.state = eval.state_of(declaration, body);
     let root = eval.body(body);
     Some(View { name, root })
 }
@@ -132,11 +142,15 @@ struct Arguments<'a, 't> {
     values: Vec<(Option<&'a str>, Syntax<'t>)>,
     /// The trailing closure.
     closure: Option<Syntax<'t>>,
+    /// Further trailing closures, with their labels.
+    labeled: Vec<(&'a str, Syntax<'t>)>,
 }
 
 struct Evaluator<'a> {
     source: &'a str,
     diags: &'a mut Diagnostics,
+    /// `@State` properties of the view being evaluated.
+    state: State<'a>,
 }
 
 impl<'a> Evaluator<'a> {
@@ -349,19 +363,28 @@ impl<'a> Evaluator<'a> {
         if text.starts_with('.') {
             return None;
         }
-        let color = Color::named(member_of(text, &["Color"])?)?;
+        let color = ColorValue::named(member_of(text, &["Color"])?)?;
         Some(Node {
             kind: NodeKind::Color(color),
             span: self.span(node),
         })
     }
 
-    /// The contents of a `call_suffix`; `None` for forms we do not read.
+    /// The contents of a `call_suffix` with at most one trailing closure;
+    /// `None` for forms we do not read.
     fn arguments<'t>(&self, suffix: Syntax<'t>) -> Option<Arguments<'a, 't>> {
+        self.all_arguments(suffix)
+            .filter(|arguments| arguments.labeled.is_empty())
+    }
+
+    /// Like [`Self::arguments`], also reading labeled trailing closures.
+    fn all_arguments<'t>(&self, suffix: Syntax<'t>) -> Option<Arguments<'a, 't>> {
         let mut arguments = Arguments {
             values: Vec::new(),
             closure: None,
+            labeled: Vec::new(),
         };
+        let mut pending = None;
         for part in named_children(suffix) {
             match part.kind() {
                 "value_arguments" if self.text(part).starts_with('(') => {
@@ -373,14 +396,21 @@ impl<'a> Evaluator<'a> {
                         if named_children(argument).len() != 1 + usize::from(label.is_some()) {
                             return None;
                         }
-                        arguments.values.push((label, value));
+                        arguments.values.push((label, self.resolve(value)));
                     }
                 }
-                "lambda_literal" if arguments.closure.is_none() => arguments.closure = Some(part),
+                "simple_identifier" if arguments.closure.is_some() && pending.is_none() => {
+                    pending = Some(self.text(part));
+                }
+                "lambda_literal" => match pending.take() {
+                    Some(label) => arguments.labeled.push((label, part)),
+                    None if arguments.closure.is_none() => arguments.closure = Some(part),
+                    None => return None,
+                },
                 _ => return None,
             }
         }
-        Some(arguments)
+        pending.is_none().then_some(arguments)
     }
 
     /// The child views of a `{ ... }` view builder; `None` if it takes
@@ -426,7 +456,9 @@ impl<'a> Evaluator<'a> {
             "Rectangle" | "RoundedRectangle" | "Circle" | "Capsule" => {
                 self.shape(name, span, suffix)
             }
-            "Color" => self.rgb(suffix).map(NodeKind::Color),
+            "Color" => self.rgb(suffix).map(|color| NodeKind::Color(color.into())),
+            "Button" => return self.button(span, suffix),
+            "Divider" => self.divider(suffix),
             _ => return self.unsupported_view(call, name),
         };
         match kind {
@@ -568,59 +600,83 @@ impl<'a> Evaluator<'a> {
 
     fn text_view(&mut self, span: Span, suffix: Syntax) -> Node {
         match self.string_argument(suffix) {
-            Ok(content) => {
-                if looks_like_markdown(&content) {
-                    self.diags.warning(
-                        diag::MARKDOWN_NOT_INTERPRETED,
-                        span,
-                        "Markdown in Text is not interpreted (shown literally)",
-                    );
-                }
-                Node {
-                    kind: NodeKind::Text { content },
-                    span,
-                }
-            }
-            Err((code, message)) => {
-                self.diags.warning(code, span, message);
-                placeholder("Text", span)
-            }
+            Ok(content) => self.text_node(span, content),
+            Err(problem) => self.text_problem("Text", span, problem),
         }
     }
 
-    /// The value of `Text`'s only supported form: one unlabeled string literal.
-    fn string_argument(&self, suffix: Syntax) -> Result<String, (&'static str, &'static str)> {
-        const UNSUPPORTED: (&str, &str) = (
-            diag::UNSUPPORTED_ARGUMENT,
-            "unsupported arguments to 'Text' (only one plain string literal is supported)",
-        );
+    /// A `Text` node for an evaluated string.
+    fn text_node(&mut self, span: Span, content: String) -> Node {
+        if looks_like_markdown(&content) {
+            self.diags.warning(
+                diag::MARKDOWN_NOT_INTERPRETED,
+                span,
+                "Markdown in Text is not interpreted (shown literally)",
+            );
+        }
+        Node {
+            kind: NodeKind::Text { content },
+            span,
+        }
+    }
+
+    /// Reports why the string of the view `name` cannot be used.
+    fn text_problem(&mut self, name: &str, span: Span, problem: StringProblem) -> Node {
+        let (code, message) = match problem {
+            StringProblem::Form => (
+                diag::UNSUPPORTED_ARGUMENT,
+                format!("unsupported arguments to '{name}' (only a plain string is supported)"),
+            ),
+            StringProblem::Interpolation => (
+                diag::UNSUPPORTED_INTERPOLATION,
+                "string interpolation is unsupported".to_string(),
+            ),
+            StringProblem::Escape => (
+                diag::UNSUPPORTED_ARGUMENT,
+                "unsupported escape sequence in string literal".to_string(),
+            ),
+        };
+        self.diags.warning(code, span, message);
+        placeholder(name, span)
+    }
+
+    /// The value of `Text`'s only supported form: one unlabeled string.
+    fn string_argument(&self, suffix: Syntax) -> Result<String, StringProblem> {
         let [arguments] = named_children(suffix)[..] else {
-            return Err(UNSUPPORTED);
+            return Err(StringProblem::Form);
         };
         if arguments.kind() != "value_arguments" {
-            return Err(UNSUPPORTED);
+            return Err(StringProblem::Form);
         }
         let [argument] = named_children(arguments)[..] else {
-            return Err(UNSUPPORTED);
+            return Err(StringProblem::Form);
         };
         // A label would be a second named child.
         let [value] = named_children(argument)[..] else {
-            return Err(UNSUPPORTED);
+            return Err(StringProblem::Form);
         };
+        self.string(self.resolve(value))
+    }
+
+    /// The value of a single-line string literal.
+    fn string(&self, value: Syntax) -> Result<String, StringProblem> {
         if value.kind() != "line_string_literal" {
-            return Err(UNSUPPORTED);
+            return Err(StringProblem::Form);
         }
         if child_of_kind(value, "interpolated_expression").is_some() {
-            return Err((
-                diag::UNSUPPORTED_INTERPOLATION,
-                "string interpolation is unsupported",
-            ));
+            return Err(StringProblem::Interpolation);
         }
-        unescape(self.text(value)).ok_or((
-            diag::UNSUPPORTED_ARGUMENT,
-            "unsupported escape sequence in string literal",
-        ))
+        unescape(self.text(value)).ok_or(StringProblem::Escape)
     }
+}
+
+/// Why a string argument cannot be used.
+#[derive(Debug, Clone, Copy)]
+enum StringProblem {
+    /// Not a string literal.
+    Form,
+    Interpolation,
+    Escape,
 }
 
 #[cfg(test)]
@@ -628,6 +684,7 @@ mod tests {
     use super::*;
     use crate::diag::Diagnostic;
     use crate::ir::{FrameDim, Insets, Modifier};
+    use crate::style::Color;
 
     fn eval(source: &str, wanted: Option<&str>) -> (Option<View>, Vec<Diagnostic>) {
         let tree = crate::parse::parse(source).unwrap();
@@ -705,6 +762,8 @@ mod tests {
             ("Color.chartreuse", "Color.chartreuse"),
             ("Color.random()", "Color.random"),
             ("title", "title"),
+            ("TextField(\"a\", text: $a)", "TextField"),
+            ("SecureField(\"a\", text: $a)", "SecureField"),
             ("if true { Text(\"a\") }", "if"),
         ] {
             assert_eq!(
@@ -717,11 +776,11 @@ mod tests {
 
     #[test]
     fn unsupported_modifiers_keep_the_child() {
-        let (kind, diags) = eval_body("Text(\"a\")\n  .font(.title)\n  .bold");
+        let (kind, diags) = eval_body("Text(\"a\")\n  .italic()\n  .bold");
         assert_eq!(kind, text("a"));
         assert_eq!(diags, [("OI2002", 4, 3), ("OI2002", 5, 3)]);
-        let (kind, diags) = eval_body("Color.red.opacity(0.5)");
-        assert_eq!(kind, NodeKind::Color(Color::named("red").unwrap()));
+        let (kind, diags) = eval_body("Color.red.shadow(radius: 2)");
+        assert_eq!(kind, NodeKind::Color(Color::named("red").unwrap().into()));
         assert_eq!(diags, [("OI2002", 3, 10)]);
     }
 
@@ -830,7 +889,7 @@ mod tests {
         assert!(diags.is_empty());
         let expected = NodeKind::Shape {
             shape: ShapeKind::Circle,
-            fill: Some(Color::rgb(255, 128, 0)),
+            fill: Some(Color::rgb(255, 128, 0).into()),
         };
         assert_eq!(kind, expected);
         let rounded = |radius| NodeKind::Shape {
@@ -883,7 +942,7 @@ mod tests {
     #[test]
     fn unsupported_content_inside_containers_is_diagnosed() {
         let (kind, diags) =
-            eval_body("VStack {\nImage(\"a\")\nText(\"b\").bold()\nif x { Circle() }\n}");
+            eval_body("VStack {\nImage(\"a\")\nText(\"b\").blur()\nif x { Circle() }\n}");
         let NodeKind::Stack { children, .. } = kind else {
             panic!("expected a stack");
         };
@@ -927,7 +986,7 @@ mod tests {
 
     #[test]
     fn columns_count_characters() {
-        let (_, diags) = eval_body("Text(\"\u{131}\u{15f}\").bold()");
+        let (_, diags) = eval_body("Text(\"\u{131}\u{15f}\").blur()");
         assert_eq!(diags, [("OI2002", 3, 11)]);
     }
 

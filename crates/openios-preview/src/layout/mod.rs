@@ -15,7 +15,7 @@ use crate::ir::{
     Alignment, Axis, Decoration, FrameDim, Insets, Modifier, Node, NodeKind, ShapeKind, Span,
 };
 use crate::style::{Color, Env, Font};
-use crate::text::{TextBlock, TextSystem};
+use crate::text::{TextBlock, TextOptions, TextSystem};
 use crate::Error;
 use stack::Stack;
 
@@ -91,7 +91,7 @@ pub(crate) enum Content {
     Nothing,
     Text {
         block: TextBlock,
-        env: Env,
+        color: Color,
     },
     Placeholder {
         label: TextBlock,
@@ -106,6 +106,10 @@ pub(crate) enum Content {
         color: Color,
         paint: Rect,
     },
+    /// Children are clipped to this shape of the frame.
+    Clip(ShapeKind),
+    /// Children are composited as one group with this opacity.
+    Opacity(f32),
 }
 
 /// Lays out the root view, centered in the device's safe area.
@@ -127,7 +131,7 @@ pub(crate) fn layout_root(
         layout.diags.warning(
             diag::CONTENT_OVERFLOW,
             node.span,
-            "content does not fit the safe area (truncation is not implemented)",
+            "content does not fit the safe area (it overflows)",
         );
     }
     let origin = safe.aligned(size, Alignment::CENTER);
@@ -196,7 +200,7 @@ impl<'a> Layout<'a> {
         };
         Ok(match &node.kind {
             NodeKind::Text { content } => {
-                let block = self.text.layout(content, env.font, proposal.w)?;
+                let block = self.text_block(content, proposal, env)?;
                 let width = proposal.w.map_or(block.width, |w| block.width.min(w));
                 Size {
                     w: self.round_up(width),
@@ -219,6 +223,22 @@ impl<'a> Layout<'a> {
                 Size { w: side, h: side }
             }
             NodeKind::Shape { .. } | NodeKind::Color(_) => greedy,
+            NodeKind::Divider => {
+                let line = 1.0 / self.scale;
+                match env.stack_axis {
+                    Some(Axis::Horizontal) => Size {
+                        w: line,
+                        h: greedy.h,
+                    },
+                    _ => Size {
+                        w: greedy.w,
+                        h: line,
+                    },
+                }
+            }
+            NodeKind::Button { label } => {
+                self.size_that_fits(label, proposal, &env.button_label())?
+            }
             NodeKind::Spacer { min_length } => {
                 let min = min_length.unwrap_or(DEFAULT_SPACER_LENGTH);
                 let along = |p: Option<f32>| p.map_or(min, |v| v.max(min));
@@ -269,11 +289,13 @@ impl<'a> Layout<'a> {
                         h: frame_length(*height, proposal.h, inner.h),
                     }
                 }
-                Modifier::Background(_) | Modifier::Overlay(_) => {
-                    self.size_that_fits(child, proposal, env)?
-                }
-                Modifier::Foreground(color) => {
-                    self.size_that_fits(child, proposal, &env.colored(*color))?
+                Modifier::Background(_)
+                | Modifier::Overlay(_)
+                | Modifier::Clip(_)
+                | Modifier::Opacity(_)
+                | Modifier::Offset { .. } => self.size_that_fits(child, proposal, env)?,
+                Modifier::Environment(value) => {
+                    self.size_that_fits(child, proposal, &env.with(*value))?
                 }
             },
         })
@@ -299,9 +321,10 @@ impl<'a> Layout<'a> {
         let mut children = Vec::new();
         let (kind, content) = match &node.kind {
             NodeKind::Text { content } => {
-                let block = self.text.layout(content, env.font, proposal.w)?;
+                let block = self.text_block(content, proposal, env)?;
                 self.report_missing(&block, node.span);
-                ("Text", Content::Text { block, env: *env })
+                let color = env.foreground();
+                ("Text", Content::Text { block, color })
             }
             NodeKind::Placeholder { name } => {
                 let label = self.placeholder_label(name, proposal)?;
@@ -317,18 +340,29 @@ impl<'a> Layout<'a> {
                 };
                 let content = Content::Shape {
                     shape: *shape,
-                    color: fill.unwrap_or(env.foreground),
+                    color: fill.map_or(env.foreground(), |fill| fill.resolve(env)),
                 };
                 (kind, content)
             }
             NodeKind::Color(color) => {
                 let content = Content::Fill {
-                    color: *color,
+                    color: color.resolve(env),
                     paint: frame,
                 };
                 ("Color", content)
             }
             NodeKind::Spacer { .. } => ("Spacer", Content::Nothing),
+            NodeKind::Divider => {
+                let content = Content::Shape {
+                    shape: ShapeKind::Rectangle,
+                    color: Color::DIVIDER,
+                };
+                ("Divider", content)
+            }
+            NodeKind::Button { label } => {
+                children.push(self.place(label, origin, proposal, &env.button_label())?);
+                ("Button", Content::Nothing)
+            }
             NodeKind::Stack {
                 axis,
                 spacing,
@@ -387,9 +421,22 @@ impl<'a> Layout<'a> {
                     children.push(self.decorate(decoration, bounds, env)?);
                     ("Overlay", Content::Nothing)
                 }
+                Modifier::Clip(shape) => {
+                    children.push(self.place(child, origin, proposal, env)?);
+                    ("ClipShape", Content::Clip(*shape))
+                }
+                Modifier::Opacity(opacity) => {
+                    children.push(self.place(child, origin, proposal, env)?);
+                    ("Opacity", Content::Opacity(*opacity))
+                }
+                Modifier::Offset { x, y } => {
+                    let moved = (origin.0 + x, origin.1 + y);
+                    children.push(self.place(child, moved, proposal, env)?);
+                    ("Offset", Content::Nothing)
+                }
                 // Environment values add no node.
-                Modifier::Foreground(color) => {
-                    return self.place(child, origin, proposal, &env.colored(*color));
+                Modifier::Environment(value) => {
+                    return self.place(child, origin, proposal, &env.with(*value));
                 }
             },
         };
@@ -457,9 +504,28 @@ impl<'a> Layout<'a> {
         ((length * self.scale - 0.01).ceil() / self.scale).max(0.0)
     }
 
+    fn text_block(
+        &mut self,
+        content: &str,
+        proposal: Proposal,
+        env: &Env,
+    ) -> Result<TextBlock, Error> {
+        let options = TextOptions {
+            font: env.text_font(),
+            max_width: proposal.w,
+            line_limit: env.line_limit,
+            alignment: env.text_alignment,
+        };
+        self.text.layout(content, options)
+    }
+
     fn placeholder_label(&mut self, name: &str, proposal: Proposal) -> Result<TextBlock, Error> {
         let inner = proposal.w.map(|w| (w - 2.0 * PLACEHOLDER_PADDING).max(0.0));
-        self.text.layout(name, Font::CAPTION, inner)
+        let options = TextOptions {
+            max_width: inner,
+            ..TextOptions::new(Font::CAPTION)
+        };
+        self.text.layout(name, options)
     }
 
     fn report_missing(&mut self, block: &TextBlock, span: Span) {
