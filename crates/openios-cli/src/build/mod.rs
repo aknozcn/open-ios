@@ -39,17 +39,17 @@ const BUNDLE_UNSUPPORTED: &str = "OI9009";
 /// Stands in for the file of a diagnostic that is about no file.
 const NO_FILE: &str = "<build>";
 
-#[derive(Args)]
+#[derive(Args, Clone)]
 pub struct BuildArgs {
     /// SwiftUI source files, one of which declares the `@main` app; or one
     /// SwiftPM package folder (or its Package.swift); or one Xcode project
     /// (.xcodeproj, or a folder holding one)
     #[arg(required = true, value_name = "FILE.SWIFT|PACKAGE|PROJECT")]
-    files: Vec<PathBuf>,
+    pub(crate) files: Vec<PathBuf>,
     /// Output executable, or an unsigned app if it ends in .app or .ipa
     /// [default: the module or product name]
     #[arg(short = 'o', value_name = "OUT")]
-    output: Option<PathBuf>,
+    pub(crate) output: Option<PathBuf>,
     /// `Xcode.app/Contents/Developer` of your own Apple SDK [default: $OPENIOS_SDK]
     #[arg(long, value_name = "DEVELOPER_DIR")]
     sdk: Option<PathBuf>,
@@ -67,7 +67,7 @@ pub struct BuildArgs {
     release: bool,
     /// Bundle identifier of the .app or .ipa, which requires it
     #[arg(long, value_name = "ID", value_parser = app::bundle_id)]
-    bundle_id: Option<String>,
+    pub(crate) bundle_id: Option<String>,
     /// Version of the .app or .ipa [default: 1.0]
     #[arg(long, value_name = "VERSION", value_parser = app::version)]
     app_version: Option<String>,
@@ -89,8 +89,8 @@ const DEFAULT_MIN_IOS: &str = "17.0";
 const DEFAULT_MODULE: &str = "OpenIOSApp";
 
 /// What a build wrote.
-struct Built {
-    output: PathBuf,
+pub(crate) struct Built {
+    pub(crate) output: PathBuf,
     /// Resource folders copied next to the executable, or into the app.
     bundles: Vec<PathBuf>,
     /// Set if `output` is an app rather than a bare executable.
@@ -116,16 +116,20 @@ fn module_name(text: &str) -> Result<String, String> {
     }
 }
 
-pub fn run(args: &BuildArgs) -> anyhow::Result<ExitCode> {
-    let built = match xcodeproj::project_dir(&args.files) {
+/// Builds whatever `args` names: an Xcode project, a package or source files.
+pub(crate) fn produce(args: &BuildArgs) -> Result<Built, Diagnostic> {
+    match xcodeproj::project_dir(&args.files) {
         Ok(Some(project)) => xcodeproj::build(args, &project),
         Ok(None) => app::options(args).and_then(|app| match package::package_dir(&args.files)? {
             Some(dir) => package::build(args, app.as_ref(), &dir),
             None => build_files(args, app.as_ref()),
         }),
         Err(error) => Err(error),
-    };
-    let built = match built {
+    }
+}
+
+pub fn run(args: &BuildArgs) -> anyhow::Result<ExitCode> {
+    let built = match produce(args) {
         Ok(built) => built,
         Err(error) => {
             writeln!(std::io::stderr(), "{error}")?;

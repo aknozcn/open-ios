@@ -3,6 +3,7 @@
 //! API. The result is a signed `.app` and `.ipa`; whether an iPhone accepts
 //! it is only known once it is installed.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::SystemTime;
@@ -36,19 +37,19 @@ pub struct SetupArgs {
 #[derive(Args)]
 pub struct SignArgs {
     /// An unsigned .app folder or an .ipa written by `openios build`
-    input: PathBuf,
+    pub(crate) input: PathBuf,
     /// The app's bundle id (must match its Info.plist)
     #[arg(long)]
-    bundle_id: String,
+    pub(crate) bundle_id: String,
     /// The iPhone's UDID
     #[arg(long)]
-    udid: String,
+    pub(crate) udid: String,
     /// Register the device in your Apple account when Apple does not know it
     #[arg(long)]
-    register_device: bool,
+    pub(crate) register_device: bool,
     /// Where the signed .app and .ipa go (default: ./openios-signed)
     #[arg(long)]
-    out: Option<PathBuf>,
+    pub(crate) out: Option<PathBuf>,
 }
 
 pub fn setup(args: &SetupArgs) -> anyhow::Result<ExitCode> {
@@ -157,7 +158,21 @@ fn stage(input: &Path, out: &Path) -> anyhow::Result<PathBuf> {
     }
 }
 
+/// A signed app and the .ipa made from it.
+pub(crate) struct Signed {
+    pub(crate) ipa: PathBuf,
+}
+
 pub fn run(args: &SignArgs) -> anyhow::Result<ExitCode> {
+    Ok(match sign(args, &mut std::io::stdout())? {
+        Some(_) => ExitCode::SUCCESS,
+        None => ExitCode::FAILURE,
+    })
+}
+
+/// Signs and prints what it did. `None` means the structural check failed
+/// (the problems are already printed).
+pub(crate) fn sign(args: &SignArgs, log: &mut dyn Write) -> anyhow::Result<Option<Signed>> {
     let project = std::env::current_dir().context("reading the current directory")?;
     let root = state_root()?;
     let account = Account::load(&root)?;
@@ -176,7 +191,7 @@ pub fn run(args: &SignArgs) -> anyhow::Result<ExitCode> {
         .unwrap_or_else(|| PathBuf::from("openios-signed"));
     let app = stage(&args.input, &out)?;
 
-    println!("Using App Store Connect key {}.", account.key_id);
+    writeln!(log, "Using App Store Connect key {}.", account.key_id)?;
     let got = provision(
         &client,
         &state,
@@ -186,7 +201,7 @@ pub fn run(args: &SignArgs) -> anyhow::Result<ExitCode> {
         &generate_rsa_key,
         SystemTime::now(),
     )?;
-    println!("On Apple's side:\n{}", got.actions);
+    writeln!(log, "On Apple's side:\n{}", got.actions)?;
 
     sign_app(
         &app,
@@ -205,7 +220,7 @@ pub fn run(args: &SignArgs) -> anyhow::Result<ExitCode> {
             for problem in problems {
                 eprintln!("  - {problem}");
             }
-            return Ok(ExitCode::FAILURE);
+            return Ok(None);
         }
     };
 
@@ -213,11 +228,14 @@ pub fn run(args: &SignArgs) -> anyhow::Result<ExitCode> {
     let ipa = out.join(Path::new(name).with_extension("ipa"));
     std::fs::write(&ipa, ipa_bytes(&app)?).with_context(|| format!("writing {}", ipa.display()))?;
 
-    println!("Signed app: {}", app.display());
-    println!("Signed ipa: {}", ipa.display());
-    println!("Structural check passed:\n{report}");
-    println!("Not checked: that an iPhone accepts this signature; only installing it shows that.");
-    Ok(ExitCode::SUCCESS)
+    writeln!(log, "Signed app: {}", app.display())?;
+    writeln!(log, "Signed ipa: {}", ipa.display())?;
+    writeln!(log, "Structural check passed:\n{report}")?;
+    writeln!(
+        log,
+        "Not checked: that an iPhone accepts this signature; only installing it shows that."
+    )?;
+    Ok(Some(Signed { ipa }))
 }
 
 #[cfg(test)]
