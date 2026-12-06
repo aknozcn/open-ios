@@ -1,6 +1,7 @@
 mod base64;
 mod build;
 mod debug;
+mod devices;
 mod doctor;
 mod dump;
 mod mcp;
@@ -35,6 +36,12 @@ enum Command {
     Preview(preview::PreviewArgs),
     /// Compile SwiftUI into an unsigned iPhone arm64 executable (experimental)
     Build(build::BuildArgs),
+    /// List connected iPhones (read-only: never pairs, never writes to the phone)
+    Devices {
+        /// Print machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Run the MCP server on stdin/stdout (previews are approximate, not real iOS)
     Mcp {
         /// Directory `.swift` paths must be inside (default: current directory)
@@ -52,6 +59,7 @@ fn main() -> anyhow::Result<ExitCode> {
         Command::Doctor { json } => doctor::run(json),
         Command::Preview(args) => preview::run(&args),
         Command::Build(args) => build::run(&args),
+        Command::Devices { json } => devices::run(json),
         Command::Mcp { root } => mcp::run(root),
         Command::Debug(command) => debug::run(&command),
     }
