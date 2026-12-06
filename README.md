@@ -8,7 +8,7 @@ Apple simulator shows.
 **Early project:** `openios preview` can only render a view whose body is a single
 `Text("literal")` (default body font, centered in the safe area). Other views are drawn as dashed
 placeholders and other modifiers are ignored, each with a diagnostic
-([codes](docs/tech/DIAGNOSTICS.md)). `--json`, `--dump-layout` and `--watch` are not implemented yet.
+([codes](crates/openios-preview/src/diag.rs)). `--json`, `--dump-layout` and `--watch` are not implemented yet.
 
 ## Build
 
