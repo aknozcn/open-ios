@@ -1,7 +1,8 @@
 //! `openios build` for an Xcode project: the main application target of a
 //! `.xcodeproj`, compiled like source files, with its Info.plist expanded and
 //! its plain resources copied, string catalogs compiled and `.strings` files
-//! placed in their `.lproj` folders. Asset catalogs, interface files, other
+//! placed in their `.lproj` folders, and asset catalogs compiled (see
+//! `assets`). Interface files, other
 //! targets and phases are not built; each one is reported.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -15,7 +16,7 @@ use super::app::{self, ProjectParts};
 use super::pbxproj::{self, Dict, Value};
 use super::scrub::HostPaths;
 use super::stage::{refused, report, warning};
-use super::{catalog, infokeys};
+use super::{assets, catalog, infokeys};
 use super::{
     foundation_shim, internal, macro_plugin, prepare, run_tool, setup, toolchain, var, BuildArgs,
     Built, TempDir, DEFAULT_MIN_IOS,
@@ -599,15 +600,16 @@ enum Resource {
     Copy,
     /// A string catalog, compiled into `.lproj` files.
     Catalog,
+    /// An asset catalog (`.xcassets`), compiled by [`assets`].
+    Assets,
     Unsupported(&'static str),
 }
 
 fn classify(path: &Path) -> Resource {
     let extension = path.extension().map(|e| e.to_string_lossy().to_lowercase());
     match extension.as_deref() {
-        Some("xcassets") => {
-            Resource::Unsupported("asset catalog: images, app icon and colors are not compiled")
-        }
+        Some("xcassets") => Resource::Assets,
+        Some("icon") => Resource::Unsupported("Icon Composer file: not compiled"),
         Some("xcstrings") => Resource::Catalog,
         Some("storyboard" | "xib") => Resource::Unsupported("interface file: not compiled"),
         Some("xcdatamodeld" | "xcdatamodel" | "xcmappingmodel") => {
@@ -635,6 +637,9 @@ struct Plan {
     resources: Vec<PathBuf>,
     /// String catalogs (`.xcstrings`), compiled when the app is packaged.
     catalogs: Vec<PathBuf>,
+    /// Asset catalogs (`.xcassets`), compiled when the app is packaged.
+    assets: Vec<PathBuf>,
+    asset_settings: assets::Settings,
     info: Option<plist::Dictionary>,
     device_family: Vec<u32>,
 }
@@ -680,6 +685,14 @@ fn plan(
     let build_number = get("CURRENT_PROJECT_VERSION");
     let family = get("TARGETED_DEVICE_FAMILY").unwrap_or_else(|| "1".to_string());
     let info_file = get("INFOPLIST_FILE");
+    let flag = |value: Option<String>, default: bool| {
+        value.map_or(default, |v| !v.eq_ignore_ascii_case("NO"))
+    };
+    let app_icon = get("ASSETCATALOG_COMPILER_APPICON_NAME");
+    let accent = get("ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME");
+    let symbols = flag(get("ASSETCATALOG_COMPILER_GENERATE_ASSET_SYMBOLS"), true);
+    let extensions = get("ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS")
+        .is_some_and(|v| v.eq_ignore_ascii_case("YES"));
     for name in std::mem::take(&mut unknown) {
         let message = format!("build setting {name} is not defined; it is empty");
         note(log, SETTING_IGNORED, message);
@@ -784,6 +797,7 @@ fn plan(
 
     let mut resources = Vec::new();
     let mut catalogs = Vec::new();
+    let mut asset_catalogs = Vec::new();
     for file in phase_files(project, target, "PBXResourcesBuildPhase", &places) {
         let shown = &file.name;
         let skipped = |why: String| format!("resource {shown} is not copied: {why}");
@@ -802,12 +816,30 @@ fn plan(
                         catalogs.push(path);
                     }
                 }
+                Resource::Assets => {
+                    if !asset_catalogs.contains(&path) {
+                        asset_catalogs.push(path);
+                    }
+                }
                 Resource::Copy => resources.push(path),
             },
         }
     }
 
     let info = build_info(project, &vars, info_file.as_deref(), log)?;
+    let asset_settings = assets::Settings {
+        app_icon: app_icon.unwrap_or_else(|| "AppIcon".to_string()),
+        accent,
+        symbols,
+        extensions,
+        ipad: device_family.contains(&2),
+        min_ios: min_ios
+            .split('.')
+            .next()
+            .and_then(|major| major.parse().ok())
+            .unwrap_or(0),
+        write_car: std::env::var_os("OPENIOS_EXPERIMENTAL_CAR").is_some_and(|v| v == "1"),
+    };
     Ok(Plan {
         product,
         module,
@@ -819,6 +851,8 @@ fn plan(
         sources,
         resources,
         catalogs,
+        assets: asset_catalogs,
+        asset_settings,
         info,
         device_family,
     })
@@ -1038,7 +1072,19 @@ pub fn build(args: &BuildArgs, xcodeproj: &Path) -> Result<Built, Diagnostic> {
     let temp =
         TempDir::new().map_err(|e| internal(format!("cannot create a temporary folder: {e}")))?;
     let plugin = macro_plugin(&mut log);
-    let sources = prepare(&plan.sources, temp.path(), &mut log)?;
+    let mut sources = prepare(&plan.sources, temp.path(), &mut log)?;
+    let compiled_assets = assets::compile(&plan.assets, &plan.asset_settings);
+    let assets_at = plan.assets.first().map_or(project.file.as_path(), |p| p);
+    for why in &compiled_assets.notes {
+        let message = format!("asset catalog: {why}");
+        report(&mut log, &warning(RESOURCE_SKIPPED, assets_at, &message));
+    }
+    if let Some(symbols) = &compiled_assets.symbols {
+        let path = temp.path().join("GeneratedAssetSymbols.swift");
+        std::fs::write(&path, symbols)
+            .map_err(|e| internal(format!("cannot write a temporary file: {e}")))?;
+        sources.push(path);
+    }
     let shim = foundation_shim(&swiftc, &sdk, &plan.min_ios, temp.path(), &mut log);
     let job = toolchain::Job {
         sdk: &sdk,
@@ -1082,7 +1128,30 @@ pub fn build(args: &BuildArgs, xcodeproj: &Path) -> Result<Built, Diagnostic> {
             for catalog in &plan.catalogs {
                 read_catalog(catalog, &mut files, &mut log);
             }
+            for (path, bytes) in compiled_assets.files {
+                if files.iter().any(|(taken, _)| *taken == path) {
+                    let message =
+                        format!("asset {path} is not copied: the app has a file of that name");
+                    report(&mut log, &warning(RESOURCE_SKIPPED, assets_at, &message));
+                } else {
+                    files.push((path, bytes));
+                }
+            }
             let mut info = plan.info;
+            match info.as_mut() {
+                Some(info) => {
+                    for (key, value) in compiled_assets.info {
+                        if !info.contains_key(&key) {
+                            info.insert(key, value);
+                        }
+                    }
+                }
+                None if !compiled_assets.info.is_empty() => {
+                    let message = "the app has no Info.plist, so the icon and accent color keys of the asset catalog are not set";
+                    report(&mut log, &warning(RESOURCE_SKIPPED, assets_at, message));
+                }
+                None => {}
+            }
             let overrides = [
                 ("CFBundleIdentifier", &args.bundle_id),
                 ("CFBundleShortVersionString", &args.app_version),
@@ -1250,6 +1319,7 @@ mod tests {
             ("data.json", true),
             ("logo.PNG", true),
             ("Assets.xcassets", false),
+            ("Icon.icon", false),
             ("Localizable.stringsdict", true),
             ("de.lproj/Localizable.strings", true),
             ("Main.storyboard", false),
@@ -1270,8 +1340,11 @@ mod tests {
             .filter_map(|r| Some(r.file_name()?.to_str()?.to_string()))
             .collect();
         assert_eq!(names, ["PrivacyInfo.xcprivacy", "data.json"]);
-        let line = log.lines().find(|l| l.contains("Assets.xcassets")).unwrap();
-        assert!(line.contains("warning[OI2102]"), "{line}");
+        // Asset catalogs are compiled, not reported as skipped.
+        assert_eq!(classify(Path::new("A.xcassets")), Resource::Assets);
+        let catalogs = planned(None, "Debug").0.unwrap().assets;
+        assert!(catalogs.iter().any(|p| p.ends_with("Assets.xcassets")));
+        assert!(!log.contains("Assets.xcassets"), "{log}");
         assert!(!log.contains("Localizable.xcstrings"), "{log}");
         assert_eq!(classify(Path::new("L.xcstrings")), Resource::Catalog);
     }

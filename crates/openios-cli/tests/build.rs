@@ -356,10 +356,6 @@ fn an_xcode_project_needs_a_bundle_id_only_if_it_has_none_and_refuses_package_fl
     );
     let (out, text) = run(openios().arg(XCODEPROJ).env_remove("OPENIOS_SDK"));
     assert_eq!(out.status.code(), Some(1));
-    assert!(
-        text.contains("warning[OI2102]") && text.contains("Assets.xcassets"),
-        "{text}"
-    );
     assert!(text.contains("error[OI9006]"), "{text}");
 }
 
