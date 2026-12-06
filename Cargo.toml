@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/openios-cli", "crates/openios-preview", "crates/openios-deploy"]
+members = ["crates/openios-cli", "crates/openios-preview", "crates/openios-deploy", "crates/openios-sim-host"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,6 +10,8 @@ license = "MIT"
 [workspace.dependencies]
 openios-preview = { path = "crates/openios-preview" }
 openios-deploy = { path = "crates/openios-deploy" }
+winit = { version = "=0.30.13", default-features = false, features = ["rwh_06"] }
+softbuffer = { version = "=0.4.8", default-features = false }
 anyhow = "=1.0.105"
 clap = { version = "=4.6.10", features = ["derive"] }
 serde = { version = "=1.0.229", features = ["derive"] }
