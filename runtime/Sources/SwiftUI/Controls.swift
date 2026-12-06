@@ -29,6 +29,8 @@ public struct Image: View, _Primitive {
     public init(_ name: String, bundle: Bundle? = nil) { source = .asset(name) }
     public init(_ name: String, variableValue: Double?, bundle: Bundle? = nil) { source = .asset(name) }
     public init(decorative name: String, bundle: Bundle? = nil) { source = .asset(name) }
+    /// For other runtime modules (UIKit's `Image(uiImage:)`): drawn as the placeholder for `name`.
+    public init(_oiPlaceholder name: String) { source = .asset(name) }
     public typealias Body = Never
     public var body: Never { fatalError() }
     public func resizable() -> Image {

@@ -41,7 +41,7 @@ public final class _OIBacking<M: PersistentModel>: BackingData {
     }
 }
 
-public protocol PersistentModel: AnyObject, Observable, Hashable {
+public protocol PersistentModel: AnyObject, Observable, Hashable, Identifiable {
     init(backingData: any BackingData<Self>)
     var persistentBackingData: any BackingData<Self> { get set }
     static var schemaMetadata: [Schema.PropertyMetadata] { get }
@@ -56,6 +56,8 @@ extension PersistentModel {
     public func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
 
     public var persistentModelID: PersistentIdentifier { persistentBackingData._oiID }
+    /// A model that declares its own `id` keeps it.
+    public var id: PersistentIdentifier { persistentModelID }
     public var modelContext: ModelContext? { persistentBackingData._oiContext }
     var _oiBacking: any _OIBackingBase { persistentBackingData }
 

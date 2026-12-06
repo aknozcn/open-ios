@@ -480,6 +480,11 @@ public final class UIImage: @unchecked Sendable {
 
 // MARK: - SwiftUI bridging
 
+extension Image {
+    /// Nothing is decoded, so the image is drawn as a labelled placeholder.
+    public init(uiImage: UIImage) { self.init(_oiPlaceholder: "UIImage") }
+}
+
 public struct UIViewRepresentableContext<Representable: UIViewRepresentable> {
     public let coordinator: Representable.Coordinator
 }

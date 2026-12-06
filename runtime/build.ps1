@@ -1,11 +1,13 @@
 # Builds the simulator runtime module `SwiftUI` and an app against it.
-# Usage: build.ps1 -App <App.swift> -Out <dir> [-HostDir <dir with openios_sim_host.dll(.lib)>]
+# -App may also be a directory of .swift files: it is staged through adapt.ps1 first (see there).
+# Usage: build.ps1 -App <App.swift | app dir> -Out <dir> [-HostDir <dir with openios_sim_host.dll(.lib)>]
 # Prints "TIMING runtime_ms=.. app_ms=.. exe_bytes=..".
 param(
     [Parameter(Mandatory = $true)][string]$App,
     [Parameter(Mandatory = $true)][string]$Out,
     [string]$HostDir = "",
     [string]$Plugin = "",
+    [string]$AppExclude = 'Tests',
     [switch]$SkipRuntime
 )
 $ErrorActionPreference = 'Stop'
@@ -53,8 +55,13 @@ $implicit = @()
 foreach ($m in 'Foundation', 'CoreGraphics', 'UIKit') {
     if ($m -eq 'Foundation' -or $modules -contains $m) { $implicit += @('-Xfrontend', '-import-module', '-Xfrontend', $m) }
 }
-& $swiftc -target $target -sdk $sdk -parse-as-library -module-name App -I $Out -I $inc -Xcc "-I$inc" @implicit @pluginFlags `
-    -static -L $Out @($libs | ForEach-Object { "-Xlinker"; $_ }) -Xlinker $hostLib $App -o "$Out\app.exe"
+if (Test-Path $App -PathType Container) {
+    $appFiles = @(& (Join-Path $PSScriptRoot 'adapt.ps1') -Sources $App -Staging "$Out\staged-app" -Exclude $AppExclude)
+} else {
+    $appFiles = @($App)
+}
+& $swiftc -target $target -sdk $sdk -D DEBUG -parse-as-library -module-name App -I $Out -I $inc -Xcc "-I$inc" @implicit @pluginFlags `
+    -static -L $Out @($libs | ForEach-Object { "-Xlinker"; $_ }) -Xlinker $hostLib @appFiles -o "$Out\app.exe"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $appMs = $sw.ElapsedMilliseconds
 Copy-Item (Join-Path $HostDir 'openios_sim_host.dll') $Out -Force
