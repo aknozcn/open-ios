@@ -4,6 +4,7 @@
 // that only says `import SwiftUI` still sees CGFloat, URL, Date, @Observable.
 @_exported import Foundation
 @_exported import Observation
+import OpenIOSScenario
 
 @MainActor @preconcurrency
 public protocol View {
@@ -171,7 +172,13 @@ public struct WindowGroup<Content: View>: Scene, _SceneContent {
     public init(@ViewBuilder content: () -> Content) { self.content = content() }
     public typealias Body = Never
     public var body: Never { fatalError() }
-    func _rootView() -> any View { content }
+    func _rootView() -> any View { _oiSimulatedRoot(content) }
+}
+
+/// Lets the scenario module ask for a new frame when a simulated service is
+/// first used or a problem is reported. Installed on the first update.
+func _oiInstallScenarioHook() {
+    OpenIOSScenario.invalidateHook = { DispatchQueue.main.async { _OIRuntime.invalidate() } }
 }
 
 /// Hook for sibling runtime modules (SwiftData): ask for a new frame after

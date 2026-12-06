@@ -1,4 +1,5 @@
 @_exported import CoreGraphics
+import CoreVideo
 
 public typealias CMTimeValue = Int64
 public typealias CMTimeScale = Int32
@@ -98,15 +99,25 @@ public struct CMTimeRange: Equatable, Sendable {
     public var isValid: Bool { start.isValid && duration.isValid }
 }
 
-/// A buffer of audio or video samples. The simulator never produces one; the
-/// type exists so code that passes buffers around compiles.
+/// A buffer of audio or video samples. Without a scenario the simulator never
+/// produces one; with a camera scenario the simulated camera hands the app
+/// buffers whose pixels are a test pattern or a scenario image.
 public final class CMSampleBuffer: @unchecked Sendable {
     public var presentationTimeStamp: CMTime = .zero
+    /// The video frame, when this buffer carries one.
+    public let imageBuffer: CVPixelBuffer?
 
-    public init() {}
+    public init() { imageBuffer = nil }
+
+    public init(imageBuffer: CVPixelBuffer, presentationTimeStamp: CMTime) {
+        self.imageBuffer = imageBuffer
+        self.presentationTimeStamp = presentationTimeStamp
+    }
 
     public static let isOpenIOSSimulatorStub = true
 }
+
+public func CMSampleBufferGetImageBuffer(_ buffer: CMSampleBuffer) -> CVImageBuffer? { buffer.imageBuffer }
 
 public func CMSampleBufferGetPresentationTimeStamp(_ buffer: CMSampleBuffer) -> CMTime {
     buffer.presentationTimeStamp

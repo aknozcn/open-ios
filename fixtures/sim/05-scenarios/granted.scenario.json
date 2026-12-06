@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "name": "granted",
+  "locale": "en_US",
+  "clock": { "now": "2026-03-01T09:30:00Z" },
+  "permissions": {
+    "camera": "authorized",
+    "microphone": "authorized",
+    "speech": "authorized",
+    "photos": "authorized",
+    "notifications": { "status": "notDetermined", "onRequest": "authorized" }
+  },
+  "camera": { "source": "testPattern", "width": 160, "height": 120, "frames": 3 },
+  "speech": {
+    "locale": "en-US",
+    "transcript": [
+      { "atMs": 300, "text": "set a timer" },
+      { "atMs": 900, "text": "set a timer for ten minutes", "final": true }
+    ]
+  },
+  "store": {
+    "currency": "USD",
+    "purchase": "success",
+    "products": [
+      {
+        "id": "pro.monthly", "name": "Pro monthly", "description": "All features",
+        "price": "4.99", "period": { "unit": "month", "value": 1 }, "freeTrial": { "unit": "week", "value": 1 }
+      },
+      { "id": "pro.yearly", "name": "Pro yearly", "price": "39.99", "period": { "unit": "year", "value": 1 } }
+    ]
+  },
+  "photos": {
+    "assets": [
+      { "id": "a1", "width": 3024, "height": 4032, "createdAt": "2026-02-01T10:00:00Z" },
+      { "id": "a2", "kind": "video", "width": 1920, "height": 1080, "durationSeconds": 12.5 }
+    ]
+  }
+}
