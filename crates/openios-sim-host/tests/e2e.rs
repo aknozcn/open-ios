@@ -80,7 +80,15 @@ fn build_and_run(
     let release = !cfg!(debug_assertions);
 
     let mut cargo = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
-    cargo.args(["build", "-q", "-p", "openios-sim-host"]);
+    // The macro plugin lands next to the host DLL; build.ps1 loads it for @Model.
+    cargo.args([
+        "build",
+        "-q",
+        "-p",
+        "openios-sim-host",
+        "-p",
+        "openios-macros",
+    ]);
     if release {
         cargo.arg("--release");
     }
@@ -322,4 +330,73 @@ fn framework_stubs_compile_compute_and_declare_themselves_stubs() {
             "localized: Count 3",
         ]
     );
+}
+
+#[test]
+fn swiftdata_app_fetches_filters_sorts_inserts_and_cascades() {
+    let Some((stdout, _)) = build_and_run(
+        "fixtures/sim/03-swiftdata/App.swift",
+        "sim-e2e-swiftdata",
+        &|out| {
+            let shot = |n: u8| format!("shot:{}", out.join(format!("sd{n}.png")).display());
+            format!(
+                "{};tapbutton:0;{};tapbutton:1;{};tapbutton:2;{}",
+                shot(0),
+                shot(1),
+                shot(2),
+                shot(3)
+            )
+        },
+    ) else {
+        return;
+    };
+    let shots = shots(&stdout);
+    assert_eq!(
+        shots.len(),
+        4,
+        "four frames expected:
+{stdout}"
+    );
+    let rows = |i: usize| texts_of(&shots[i].1);
+    let buttons = ["Add", "Finish first", "Delete project"];
+    let with = |head: &[&str]| -> Vec<String> {
+        head.iter()
+            .chain(buttons.iter())
+            .map(|s| s.to_string())
+            .collect()
+    };
+    // @Query: the open todos, highest priority first; the inverse of
+    // Todo.project filled Project.tasks.
+    assert_eq!(
+        rows(0),
+        with(&[
+            "Projects: 1, linked: 2",
+            "Taxes (3)",
+            "Gym (2)",
+            "Dishes (1)"
+        ])
+    );
+    // insert + save shows up in the next frame, sorted in.
+    assert_eq!(
+        rows(1),
+        with(&[
+            "Projects: 1, linked: 2",
+            "Extra (9)",
+            "Taxes (3)",
+            "Gym (2)",
+            "Dishes (1)"
+        ])
+    );
+    // Changing a property makes the predicate stop matching it.
+    assert_eq!(
+        rows(2),
+        with(&[
+            "Projects: 1, linked: 2",
+            "Taxes (3)",
+            "Gym (2)",
+            "Dishes (1)"
+        ])
+    );
+    // Deleting the project cascades to its todos; the unlinked one stays.
+    assert_eq!(rows(3), with(&["Projects: 0, linked: 0", "Gym (2)"]));
 }
