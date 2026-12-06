@@ -77,3 +77,21 @@ extension View {
 private func _oiContainer(_ types: [any PersistentModel.Type], _ inMemory: Bool) -> ModelContainer {
     ModelContainer(schema: Schema(types), configurations: [ModelConfiguration(isStoredInMemoryOnly: inMemory)])
 }
+
+// MARK: environment
+
+private struct ModelContextKey: EnvironmentKey {
+    /// The installed container's main context; before any `.modelContainer(...)`
+    /// an empty in-memory one (the app would crash on iOS here).
+    static var defaultValue: ModelContext {
+        if let main = ModelContainer._oiMain?.mainContext { return main }
+        return ModelContext(ModelContainer(schema: Schema([]), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)]))
+    }
+}
+
+extension EnvironmentValues {
+    public var modelContext: ModelContext {
+        get { self[ModelContextKey.self] }
+        set { self[ModelContextKey.self] = newValue }
+    }
+}

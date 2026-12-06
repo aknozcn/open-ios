@@ -1,21 +1,27 @@
 // OpenIOS simulator runtime: a clean-room, API-compatible subset of SwiftUI.
 // Written from public API knowledge only. A preview approximation, not iOS.
-import Foundation
+// Foundation and Observation are re-exported, as on Apple platforms, so a file
+// that only says `import SwiftUI` still sees CGFloat, URL, Date, @Observable.
+@_exported import Foundation
+@_exported import Observation
 import OpenIOSScenario
 
+@MainActor @preconcurrency
 public protocol View {
     associatedtype Body: View
-    @ViewBuilder var body: Body { get }
+    @ViewBuilder @MainActor var body: Body { get }
 }
 
+@MainActor @preconcurrency
 public protocol Scene {
     associatedtype Body: Scene
-    @SceneBuilder var body: Body { get }
+    @SceneBuilder @MainActor var body: Body { get }
 }
 
+@MainActor @preconcurrency
 public protocol App {
     associatedtype Body: Scene
-    @SceneBuilder var body: Body { get }
+    @SceneBuilder @MainActor var body: Body { get }
     init()
 }
 
@@ -25,19 +31,27 @@ extension Never: View, Scene {
 }
 
 extension App {
-    public static func main() { _OIRuntime.run(Self.self) }
+    public static func main() { _OIRuntime.run(Self.self) }  // MainActor via the protocol
 }
-
-public protocol DynamicProperty {}
 
 @propertyWrapper
 public struct State<Value>: DynamicProperty {
+    /// Storage shared by every copy of the view struct. When the tree is rebuilt
+    /// the fresh box forwards to the one kept for this view's identity.
     final class Box {
-        var value: Value
-        init(_ value: Value) { self.value = value }
+        var stored: Value
+        var target: Box?
+        var value: Value {
+            get { target?.value ?? stored }
+            set {
+                if let target { target.value = newValue } else { stored = newValue }
+            }
+        }
+        init(_ value: Value) { stored = value }
     }
     let box: Box
     public init(wrappedValue: Value) { box = Box(wrappedValue) }
+    public init(initialValue: Value) { box = Box(initialValue) }
     public var wrappedValue: Value {
         get { box.value }
         nonmutating set {
@@ -52,12 +66,26 @@ public struct State<Value>: DynamicProperty {
 }
 
 @propertyWrapper
+@dynamicMemberLookup
 public struct Binding<Value> {
     let getter: () -> Value
     let setter: (Value) -> Void
     public init(get: @escaping () -> Value, set: @escaping (Value) -> Void) {
         getter = get
         setter = set
+    }
+    public init(projectedValue: Binding<Value>) { self = projectedValue }
+    public static func constant(_ value: Value) -> Binding<Value> {
+        Binding(get: { value }, set: { _ in })
+    }
+    public subscript<Subject>(dynamicMember keyPath: WritableKeyPath<Value, Subject>) -> Binding<Subject> {
+        Binding<Subject>(
+            get: { getter()[keyPath: keyPath] },
+            set: { newValue in
+                var whole = getter()
+                whole[keyPath: keyPath] = newValue
+                setter(whole)
+            })
     }
     public var wrappedValue: Value {
         get { getter() }
@@ -71,36 +99,12 @@ public struct Binding<Value> {
 @resultBuilder
 public enum ViewBuilder {
     public static func buildBlock() -> EmptyView { EmptyView() }
-    public static func buildBlock<C: View>(_ c: C) -> C { c }
-    public static func buildBlock<C0: View, C1: View>(_ c0: C0, _ c1: C1) -> TupleView<(C0, C1)> {
-        TupleView((c0, c1), [c0, c1])
+    /// Partial blocks lift the usual limit of ten children.
+    public static func buildPartialBlock<C: View>(first: C) -> C { first }
+    public static func buildPartialBlock<A: View, B: View>(accumulated: A, next: B) -> TupleView<(A, B)> {
+        TupleView((accumulated, next), [accumulated, next])
     }
-    public static func buildBlock<C0: View, C1: View, C2: View>(_ c0: C0, _ c1: C1, _ c2: C2) -> TupleView<(C0, C1, C2)> {
-        TupleView((c0, c1, c2), [c0, c1, c2])
-    }
-    public static func buildBlock<C0: View, C1: View, C2: View, C3: View>(
-        _ c0: C0, _ c1: C1, _ c2: C2, _ c3: C3
-    ) -> TupleView<(C0, C1, C2, C3)> {
-        TupleView((c0, c1, c2, c3), [c0, c1, c2, c3])
-    }
-    public static func buildBlock<C0: View, C1: View, C2: View, C3: View, C4: View>(_ c0: C0, _ c1: C1, _ c2: C2, _ c3: C3, _ c4: C4) -> TupleView<(C0, C1, C2, C3, C4)> {
-        TupleView((c0, c1, c2, c3, c4), [c0, c1, c2, c3, c4])
-    }
-    public static func buildBlock<C0: View, C1: View, C2: View, C3: View, C4: View, C5: View>(_ c0: C0, _ c1: C1, _ c2: C2, _ c3: C3, _ c4: C4, _ c5: C5) -> TupleView<(C0, C1, C2, C3, C4, C5)> {
-        TupleView((c0, c1, c2, c3, c4, c5), [c0, c1, c2, c3, c4, c5])
-    }
-    public static func buildBlock<C0: View, C1: View, C2: View, C3: View, C4: View, C5: View, C6: View>(_ c0: C0, _ c1: C1, _ c2: C2, _ c3: C3, _ c4: C4, _ c5: C5, _ c6: C6) -> TupleView<(C0, C1, C2, C3, C4, C5, C6)> {
-        TupleView((c0, c1, c2, c3, c4, c5, c6), [c0, c1, c2, c3, c4, c5, c6])
-    }
-    public static func buildBlock<C0: View, C1: View, C2: View, C3: View, C4: View, C5: View, C6: View, C7: View>(_ c0: C0, _ c1: C1, _ c2: C2, _ c3: C3, _ c4: C4, _ c5: C5, _ c6: C6, _ c7: C7) -> TupleView<(C0, C1, C2, C3, C4, C5, C6, C7)> {
-        TupleView((c0, c1, c2, c3, c4, c5, c6, c7), [c0, c1, c2, c3, c4, c5, c6, c7])
-    }
-    public static func buildBlock<C0: View, C1: View, C2: View, C3: View, C4: View, C5: View, C6: View, C7: View, C8: View>(_ c0: C0, _ c1: C1, _ c2: C2, _ c3: C3, _ c4: C4, _ c5: C5, _ c6: C6, _ c7: C7, _ c8: C8) -> TupleView<(C0, C1, C2, C3, C4, C5, C6, C7, C8)> {
-        TupleView((c0, c1, c2, c3, c4, c5, c6, c7, c8), [c0, c1, c2, c3, c4, c5, c6, c7, c8])
-    }
-    public static func buildBlock<C0: View, C1: View, C2: View, C3: View, C4: View, C5: View, C6: View, C7: View, C8: View, C9: View>(_ c0: C0, _ c1: C1, _ c2: C2, _ c3: C3, _ c4: C4, _ c5: C5, _ c6: C6, _ c7: C7, _ c8: C8, _ c9: C9) -> TupleView<(C0, C1, C2, C3, C4, C5, C6, C7, C8, C9)> {
-        TupleView((c0, c1, c2, c3, c4, c5, c6, c7, c8, c9), [c0, c1, c2, c3, c4, c5, c6, c7, c8, c9])
-    }
+    public static func buildLimitedAvailability<C: View>(_ c: C) -> C { c }
     public static func buildArray<C: View>(_ items: [C]) -> _ViewArray { _ViewArray(items: items) }
     public static func buildOptional<C: View>(_ c: C?) -> C? { c }
     public static func buildEither<T: View, F: View>(first: T) -> _ConditionalContent<T, F> { .init(first: first) }

@@ -23,8 +23,17 @@ microphone, speech model, App Store or photo library exists, authorization is
 reported as denied, and operations fail with `OpenIOSStubError`. Each stub
 logs once to stderr, and key types expose `isOpenIOSSimulatorStub`. A
 [scenario file](#scenarios) changes those answers on purpose.
-`@objc` and `#selector` cannot compile on Windows, so code using them (key
-commands, display links) still fails to build.
+`@objc`, `#selector`, `class X: Bundle` and `NSAttributedString()` cannot
+compile on Windows. `adapt.ps1` stages a copy of an app directory with minimal,
+reported rewrites (`adapted: file:line: reason`; line numbers are kept, the
+original is never touched): `#selector(x)` becomes an inert `Selector("x")`,
+`@objc` is dropped, `class X: Bundle` inherits `OpenIOSBundleShim`,
+`NSAttributedString()` becomes `NSAttributedString(string: "")`. What relied on
+Objective-C dispatch (selector observers, display-link targets, re-classing
+`Bundle.main` with `object_setClass`) is therefore inert, and says so on
+stderr. `build.ps1 -App <dir>` and `compat.ps1` run the adaptation (add
+`-NoAdapt` to compat to see the raw errors; `-List` prints every error).
+Both compile with `-D DEBUG`, as a simulator run is a debug build.
 
 `UserNotifications` is a stub too: permission is denied and nothing is ever shown.
 
@@ -33,6 +42,36 @@ implicitly into the app, as Apple's SwiftUI re-exports them.
 
 Build and run the spike: `powershell -ExecutionPolicy Bypass -File runtime/build.ps1`.
 The end-to-end test lives in `crates/openios-sim-host/tests/e2e.rs`.
+
+## Live run
+
+`openios live <project> --run` watches a project folder and, on every save,
+compiles the app against these runtime modules (`crates/openios-cli/src/sim_build.rs`,
+the Rust port of `build.ps1`) and relaunches it in a new window at the same
+position. Runtime modules are cached by a hash of their sources and rebuilt
+only when those change; the app is built whole-module below 16 files and
+incrementally above. `state.json` in `.openios-live/` reports `mode`
+(`preview` or `run`), `build_ms` and the compiler diagnostics. State inside the
+app is lost on every relaunch. This is a simulator build, not an iOS app.
+
+## SwiftUI surface
+
+The module also accepts what a typical app uses: `@Environment`
+(key paths and `@Observable` objects), `@Bindable`, `@AppStorage`, `@State`
+identity across rebuilds, `.task/.onAppear/.onChange`, controls (`Image`,
+`Label`, `Toggle`, `Picker`, `Slider`, `TextField`, `ProgressView`, `Link`,
+`Menu`), containers (`Form`, `List`, `Section`, `ScrollView`, `TabView`,
+`NavigationStack`, `GeometryReader`), sheets and alerts, gradients and many
+modifiers. Layout and drawing stay basic: unsupported things become a
+labelled placeholder plus a diagnostic (`NOTE|kind|detail` lines in headless
+output). `Image(systemName:)` never draws a symbol (SF Symbols are Apple
+assets): it is a rounded square with the first letter and the note
+`unsupported-symbol|<name>`.
+
+Hooks for other shim modules: `Color(_oiLight:dark:)` and `Font._oiMake(...)`
+(for `Color(uiColor:)` and `Font(UIFont)`), `_OIPlaceholderView(label:)` (for
+`VideoPlayer`), `EnvironmentKey`/`EnvironmentValues` (for `\.modelContext`).
+`UIViewRepresentable` and `String(localized:)` are not provided here.
 
 ## Scenarios
 

@@ -4,20 +4,38 @@ import Foundation
 
 struct RGBA { var r: UInt8, g: UInt8, b: UInt8, a: UInt8
     static let black = RGBA(r: 0, g: 0, b: 0, a: 255)
+    static let white = RGBA(r: 255, g: 255, b: 255, a: 255)
 }
 
 struct _Env {
     var size: Float = 17
     var weight: Int = 400
-    var color: RGBA = .black
+    var _color: RGBA?
+    /// The foreground color: primary (black, or white in the dark scheme) unless set.
+    var color: RGBA {
+        get { _color ?? (values.colorScheme == .dark ? .white : .black) }
+        set { _color = newValue }
+    }
     var opacity: Float = 1
     /// True once foregroundStyle chose a color (a Button then keeps it).
     var colorSet = false
+    var values = EnvironmentValues()
+    var buttonStyle: (any ButtonStyle)?
+    var tint: RGBA?
+    var uppercase = false
+    var lineLimit: Int?
+    var enabled = true
+    var iconOnly = false
+    var hideLabels = false
+    /// 0 menu, 1 segmented, 2 inline, 3 wheel.
+    var pickerStyle = 0
+    var pageStyle = false
     func tinted(_ c: RGBA) -> RGBA {
         var c = c
         c.a = UInt8((Float(c.a) * opacity).rounded())
         return c
     }
+    var tintColor: RGBA { tint ?? RGBA(r: 0, g: 122, b: 255, a: 255) }
 }
 
 final class Node {
@@ -36,12 +54,18 @@ final class Node {
         /// children[0] decides the size; the rest fill the same rect, drawn
         /// behind it (back) or on top of it.
         case layer(back: Bool)
-        /// Fills that cover the whole rect get rounded corners.
+        /// Fills that cover the whole rect get rounded corners, and the
+        /// children are clipped to the rounded rect.
         case clip(radius: Float)
     }
     let kind: Kind
     var children: [Node]
     var action: (() -> Void)?
+    var tag: AnyHashable?
+    /// Tab bar content of a TabView child (set by `.tabItem`).
+    var tabItem: [Node]?
+    var lineLimit: Int?
+    var hitDisabled = false
     var x: Float = 0, y: Float = 0, w: Float = 0, h: Float = 0
     init(_ kind: Kind, _ children: [Node] = [], action: (() -> Void)? = nil) {
         self.kind = kind
@@ -50,11 +74,14 @@ final class Node {
     }
 }
 
-protocol _Primitive { func _nodes(_ env: _Env) -> [Node] }
-protocol _SceneContent { func _rootView() -> any View }
+@MainActor protocol _Primitive { func _nodes(_ env: _Env) -> [Node] }
+@MainActor protocol _SceneContent { func _rootView() -> any View }
 
-func _oiResolve(_ view: any View, _ env: _Env) -> [Node] {
+@MainActor func _oiResolve(_ view: any View, _ env: _Env) -> [Node] {
+    let saved = _OIContext.enter(env, view)
+    defer { _OIContext.leave(saved) }
     if let primitive = view as? _Primitive { return primitive._nodes(env) }
+    _OIContext.adoptState(view)
     return _oiResolve(view.body, env)
 }
 
@@ -63,13 +90,49 @@ func _oiResolve(_ view: any View, _ env: _Env) -> [Node] {
 public struct Color: ShapeStyle, View, _Primitive {
     public typealias Body = Never
     public var body: Never { fatalError() }
-    func _nodes(_ env: _Env) -> [Node] { [Node(.fill(env.tinted(rgba), radius: 0))] }
+    func _nodes(_ env: _Env) -> [Node] { [Node(.fill(env.tinted(resolved(env)), radius: 0))] }
     let rgba: RGBA
+    /// Used instead of `rgba` when the color scheme is dark.
+    let darkRGBA: RGBA?
+    func resolved(_ env: _Env) -> RGBA { env.values.colorScheme == .dark ? (darkRGBA ?? rgba) : rgba }
     public init(red: Double, green: Double, blue: Double, opacity: Double = 1) {
-        func byte(_ v: Double) -> UInt8 { UInt8(max(0, min(255, (v * 255).rounded()))) }
-        rgba = RGBA(r: byte(red), g: byte(green), b: byte(blue), a: byte(opacity))
+        rgba = Color.make(red, green, blue, opacity)
+        darkRGBA = nil
     }
-    init(_ r: UInt8, _ g: UInt8, _ b: UInt8, _ a: UInt8 = 255) { rgba = RGBA(r: r, g: g, b: b, a: a) }
+    public init(white: Double, opacity: Double = 1) { self.init(red: white, green: white, blue: white, opacity: opacity) }
+    public enum RGBColorSpace { case sRGB, sRGBLinear, displayP3 }
+    public init(_ space: RGBColorSpace, red: Double, green: Double, blue: Double, opacity: Double = 1) {
+        self.init(red: red, green: green, blue: blue, opacity: opacity)
+    }
+    public init(_ space: RGBColorSpace, white: Double, opacity: Double = 1) {
+        self.init(white: white, opacity: opacity)
+    }
+    /// Hook for the UIKit shim: a color that differs in the dark appearance.
+    public init(_oiLight light: Color, dark: Color) {
+        rgba = light.rgba
+        darkRGBA = dark.rgba
+    }
+    init(_ r: UInt8, _ g: UInt8, _ b: UInt8, _ a: UInt8 = 255, dark: RGBA? = nil) {
+        rgba = RGBA(r: r, g: g, b: b, a: a)
+        darkRGBA = dark
+    }
+    init(_rgba: RGBA, dark: RGBA?) {
+        rgba = _rgba
+        darkRGBA = dark
+    }
+    static func make(_ r: Double, _ g: Double, _ b: Double, _ a: Double) -> RGBA {
+        func byte(_ v: Double) -> UInt8 { UInt8(max(0, min(255, (v * 255).rounded()))) }
+        return RGBA(r: byte(r), g: byte(g), b: byte(b), a: byte(a))
+    }
+    /// The same color with its alpha scaled (SwiftUI's `Color.opacity`).
+    public func opacity(_ opacity: Double) -> Color {
+        func scale(_ c: RGBA) -> RGBA {
+            var c = c
+            c.a = UInt8(max(0, min(255, (Double(c.a) * opacity).rounded())))
+            return c
+        }
+        return Color(_rgba: scale(rgba), dark: darkRGBA.map(scale))
+    }
 }
 
 public protocol ShapeStyle {}
@@ -86,22 +149,37 @@ extension ShapeStyle where Self == Color {
     public static var purple: Color { Color(175, 82, 222) }
     public static var pink: Color { Color(255, 45, 85) }
     public static var teal: Color { Color(48, 176, 199) }
+    public static var cyan: Color { Color(50, 173, 230) }
+    public static var mint: Color { Color(0, 199, 190) }
+    public static var indigo: Color { Color(88, 86, 214) }
+    public static var brown: Color { Color(162, 132, 94) }
     public static var accentColor: Color { Color(0, 122, 255) }
-    public static var primary: Color { Color(0, 0, 0) }
-    public static var secondary: Color { Color(60, 60, 67, 153) }
+    public static var primary: Color { Color(0, 0, 0, dark: .white) }
+    public static var secondary: Color { Color(60, 60, 67, 153, dark: RGBA(r: 235, g: 235, b: 245, a: 153)) }
+    public static var tertiary: Color { Color(60, 60, 67, 77, dark: RGBA(r: 235, g: 235, b: 245, a: 77)) }
+    public static var quaternary: Color { Color(60, 60, 67, 45, dark: RGBA(r: 235, g: 235, b: 245, a: 40)) }
     public static var clear: Color { Color(0, 0, 0, 0) }
 }
 
 public struct Font {
     let size: Float
     let weight: Int?
+    var mono = false
+    var slanted = false
     public struct Weight {
         let value: Int
+        public static let ultraLight = Weight(value: 100)
+        public static let thin = Weight(value: 200)
+        public static let light = Weight(value: 300)
         public static let regular = Weight(value: 400)
         public static let medium = Weight(value: 500)
         public static let semibold = Weight(value: 600)
         public static let bold = Weight(value: 700)
+        public static let heavy = Weight(value: 800)
+        public static let black = Weight(value: 900)
     }
+    public enum Design { case `default`, rounded, monospaced, serif }
+    public enum TextStyle { case largeTitle, title, title2, title3, headline, subheadline, body, callout, footnote, caption, caption2 }
     public static let largeTitle = Font(size: 34, weight: 400)
     public static let title = Font(size: 28, weight: 400)
     public static let title2 = Font(size: 22, weight: 400)
@@ -112,9 +190,41 @@ public struct Font {
     public static let subheadline = Font(size: 15, weight: 400)
     public static let footnote = Font(size: 13, weight: 400)
     public static let caption = Font(size: 12, weight: 400)
-    public static func system(size: CGFloat, weight: Weight = .regular) -> Font {
-        Font(size: Float(size), weight: weight.value)
+    public static let caption2 = Font(size: 11, weight: 400)
+    public static func system(size: CGFloat, weight: Weight = .regular, design: Design = .default) -> Font {
+        Font(size: Float(size), weight: weight.value, mono: design == .monospaced)
     }
+    public static func system(_ style: TextStyle, design: Design = .default, weight: Weight? = nil) -> Font {
+        let base: Font
+        switch style {
+        case .largeTitle: base = .largeTitle
+        case .title: base = .title
+        case .title2: base = .title2
+        case .title3: base = .title3
+        case .headline: base = .headline
+        case .subheadline: base = .subheadline
+        case .body: base = .body
+        case .callout: base = .callout
+        case .footnote: base = .footnote
+        case .caption: base = .caption
+        case .caption2: base = .caption2
+        }
+        return Font(size: base.size, weight: weight?.value ?? base.weight, mono: design == .monospaced)
+    }
+    public static func custom(_ name: String, size: CGFloat) -> Font { Font(size: Float(size), weight: 400) }
+    /// Hook for the UIKit shim (`Font(UIFont)`): the size in points and a CSS-style weight.
+    public static func _oiMake(size: Double, weight: Int, monospaced: Bool = false) -> Font {
+        Font(size: Float(size), weight: weight, mono: monospaced)
+    }
+    public func weight(_ weight: Weight) -> Font { Font(size: size, weight: weight.value, mono: mono, slanted: slanted) }
+    public func bold() -> Font { weight(.bold) }
+    public func italic() -> Font { Font(size: size, weight: weight, mono: mono, slanted: true) }
+    public func monospacedDigit() -> Font { Font(size: size, weight: weight, mono: mono, slanted: slanted) }
+    public func monospaced() -> Font { Font(size: size, weight: weight, mono: true, slanted: slanted) }
+    public func leading(_ leading: Any) -> Font { self }
+    public func smallCaps() -> Font { self }
+    public func lowercaseSmallCaps() -> Font { self }
+    public func uppercaseSmallCaps() -> Font { self }
 }
 
 public struct HorizontalAlignment {
@@ -129,12 +239,16 @@ public struct VerticalAlignment {
     public static let top = VerticalAlignment(factor: 0)
     public static let center = VerticalAlignment(factor: 0.5)
     public static let bottom = VerticalAlignment(factor: 1)
+    public static let firstTextBaseline = VerticalAlignment(factor: 0)
+    public static let lastTextBaseline = VerticalAlignment(factor: 1)
 }
 
-public struct Edge {
+public enum Edge: Int8, CaseIterable {
+    case top = 1, leading = 2, bottom = 4, trailing = 8
     public struct Set: OptionSet {
         public let rawValue: Int8
         public init(rawValue: Int8) { self.rawValue = rawValue }
+        public init(_ e: Edge) { rawValue = e.rawValue }
         public static let top = Set(rawValue: 1)
         public static let leading = Set(rawValue: 2)
         public static let bottom = Set(rawValue: 4)
@@ -145,9 +259,18 @@ public struct Edge {
     }
 }
 
+public struct EdgeInsets: Equatable {
+    public var top: CGFloat, leading: CGFloat, bottom: CGFloat, trailing: CGFloat
+    public init(top: CGFloat, leading: CGFloat, bottom: CGFloat, trailing: CGFloat) {
+        self.top = top; self.leading = leading; self.bottom = bottom; self.trailing = trailing
+    }
+    public init() { self.init(top: 0, leading: 0, bottom: 0, trailing: 0) }
+}
+
 public struct LocalizedStringKey: ExpressibleByStringInterpolation {
     let value: String
     public init(stringLiteral value: String) { self.value = value }
+    public init(_ value: String) { self.value = value }
     public init(stringInterpolation: DefaultStringInterpolation) {
         value = String(stringInterpolation: stringInterpolation)
     }
@@ -157,13 +280,33 @@ public struct LocalizedStringKey: ExpressibleByStringInterpolation {
 
 public struct Text: View, _Primitive {
     let content: String
+    /// Style changes made with the Text-returning modifiers (font, bold, ...).
+    var tweaks: [(inout _Env) -> Void] = []
     public init(_ key: LocalizedStringKey) { content = key.value }
     public init<S: StringProtocol>(_ content: S) { self.content = String(content) }
     public init(verbatim content: String) { self.content = content }
+    public init(_ date: Date, style: DateStyle) {
+        let f = DateFormatter()
+        f.dateStyle = style == .date ? .medium : .none
+        f.timeStyle = style == .time ? .short : .none
+        content = f.string(from: date)
+    }
+    public enum DateStyle { case date, time, relative, offset, timer }
     public typealias Body = Never
     public var body: Never { fatalError() }
+    /// Concatenation keeps the style of the left part (runs are not styled apart).
+    public static func + (lhs: Text, rhs: Text) -> Text {
+        var out = Text(verbatim: lhs.content + rhs.content)
+        out.tweaks = lhs.tweaks
+        return out
+    }
     func _nodes(_ env: _Env) -> [Node] {
-        [Node(.text(content, size: env.size, weight: env.weight, color: env.tinted(env.color)))]
+        var env = env
+        for tweak in tweaks { tweak(&env) }
+        let shown = env.uppercase ? content.uppercased() : content
+        let node = Node(.text(shown, size: env.size, weight: env.weight, color: env.tinted(env.color)))
+        node.lineLimit = env.lineLimit
+        return [node]
     }
 }
 
@@ -212,28 +355,145 @@ public struct HStack<Content: View>: View, _Primitive {
     }
 }
 
+public enum ButtonRole { case destructive, cancel, close, confirm }
+
 public struct Button<Label: View>: View, _Primitive {
     let action: () -> Void
     let label: Label
+    let role: ButtonRole?
     public init(action: @escaping () -> Void, @ViewBuilder label: () -> Label) {
         self.action = action
         self.label = label()
+        role = nil
+    }
+    public init(role: ButtonRole?, action: @escaping () -> Void, @ViewBuilder label: () -> Label) {
+        self.action = action
+        self.label = label()
+        self.role = role
     }
     public typealias Body = Never
     public var body: Never { fatalError() }
     func _nodes(_ env: _Env) -> [Node] {
         var inner = env
-        if !env.colorSet { inner.color = Color.blue.rgba }  // default tint
-        let parts = _oiResolve(label, inner)
-        let child = parts.count == 1 ? parts[0] : Node(.stack(vertical: true, spacing: 0, cross: 0.5), parts)
-        return [Node(.button, [child], action: action)]
+        let kind = (env.buttonStyle as? _OIBuiltinButtonStyle)?.kind ?? (env.buttonStyle == nil ? 1 : 0)
+        let tap: () -> Void = env.enabled ? action : {}
+        if role == .destructive, !env.colorSet { inner.color = Color.red.rgba }
+        switch kind {
+        case 1, 3, 4:  // automatic / bordered / prominent: the label takes the tint
+            if !env.colorSet, role != .destructive { inner.color = env.tintColor }
+        default: break
+        }
+        if let style = env.buttonStyle, kind == 0 {
+            let config = ButtonStyleConfiguration(label: .init(content: label), isPressed: false, role: role)
+            let styled = _oiStyledBody(style, config)
+            return [Node(.button, [_oiGroup(_oiResolve(styled, inner))], action: tap)]
+        }
+        var parts = _oiResolve(label, inner)
+        if kind == 3 || kind == 4 {
+            let tint = env.tintColor
+            var bg = tint
+            if kind == 3 { bg.a = UInt8(Float(tint.a) * 0.15) } else { inner.color = .white; parts = _oiResolve(label, inner) }
+            let padded = Node(.padding(top: 8, left: 16, bottom: 8, right: 16), parts)
+            parts = [Node(.layer(back: true), [padded, Node(.fill(env.tinted(bg), radius: -1))])]
+        }
+        if !env.enabled { parts = parts.map { n in Node(.layer(back: false), [n]) } }
+        return [Node(.button, [_oiGroup(parts)], action: tap)]
     }
+}
+
+@MainActor func _oiStyledBody<S: ButtonStyle>(_ style: S, _ config: ButtonStyleConfiguration) -> any View {
+    style.makeBody(configuration: config)
 }
 
 extension Button where Label == Text {
     public init(_ titleKey: LocalizedStringKey, action: @escaping () -> Void) {
         self.init(action: action) { Text(titleKey) }
     }
+    public init<S: StringProtocol>(_ title: S, action: @escaping () -> Void) {
+        self.init(action: action) { Text(title) }
+    }
+    public init(_ titleKey: LocalizedStringKey, role: ButtonRole?, action: @escaping () -> Void) {
+        self.init(role: role, action: action) { Text(titleKey) }
+    }
+    public init<S: StringProtocol>(_ title: S, role: ButtonRole?, action: @escaping () -> Void) {
+        self.init(role: role, action: action) { Text(title) }
+    }
+}
+
+extension Button where Label == SwiftUI.Label<Text, Image> {
+    public init(_ titleKey: LocalizedStringKey, systemImage: String, role: ButtonRole? = nil,
+                action: @escaping () -> Void) {
+        self.init(role: role, action: action) { SwiftUI.Label(titleKey, systemImage: systemImage) }
+    }
+    public init<S: StringProtocol>(_ title: S, systemImage: String, role: ButtonRole? = nil,
+                                   action: @escaping () -> Void) {
+        self.init(role: role, action: action) { SwiftUI.Label(title, systemImage: systemImage) }
+    }
+}
+
+// MARK: button styles
+
+public struct ButtonStyleConfiguration {
+    public struct Label: View, _Primitive {
+        let content: any View
+        public typealias Body = Never
+        public var body: Never { fatalError() }
+        func _nodes(_ env: _Env) -> [Node] { _oiResolve(content, env) }
+    }
+    public let label: Label
+    public let isPressed: Bool
+    public let role: ButtonRole?
+}
+
+@MainActor @preconcurrency
+public protocol ButtonStyle {
+    associatedtype Body: View
+    @ViewBuilder func makeBody(configuration: ButtonStyleConfiguration) -> Body
+    typealias Configuration = ButtonStyleConfiguration
+}
+
+protocol _OIBuiltinButtonStyle { var kind: Int { get } }
+
+public struct AutomaticButtonStyle: ButtonStyle, _OIBuiltinButtonStyle {
+    var kind: Int { 1 }
+    public init() {}
+    public func makeBody(configuration: Configuration) -> some View { configuration.label }
+}
+public struct BorderlessButtonStyle: ButtonStyle, _OIBuiltinButtonStyle {
+    var kind: Int { 1 }
+    public init() {}
+    public func makeBody(configuration: Configuration) -> some View { configuration.label }
+}
+public struct PlainButtonStyle: ButtonStyle, _OIBuiltinButtonStyle {
+    var kind: Int { 2 }
+    public init() {}
+    public func makeBody(configuration: Configuration) -> some View { configuration.label }
+}
+public struct BorderedButtonStyle: ButtonStyle, _OIBuiltinButtonStyle {
+    var kind: Int { 3 }
+    public init() {}
+    public func makeBody(configuration: Configuration) -> some View { configuration.label }
+}
+public struct BorderedProminentButtonStyle: ButtonStyle, _OIBuiltinButtonStyle {
+    var kind: Int { 4 }
+    public init() {}
+    public func makeBody(configuration: Configuration) -> some View { configuration.label }
+}
+
+extension ButtonStyle where Self == AutomaticButtonStyle {
+    public static var automatic: AutomaticButtonStyle { AutomaticButtonStyle() }
+}
+extension ButtonStyle where Self == BorderlessButtonStyle {
+    public static var borderless: BorderlessButtonStyle { BorderlessButtonStyle() }
+}
+extension ButtonStyle where Self == PlainButtonStyle {
+    public static var plain: PlainButtonStyle { PlainButtonStyle() }
+}
+extension ButtonStyle where Self == BorderedButtonStyle {
+    public static var bordered: BorderedButtonStyle { BorderedButtonStyle() }
+}
+extension ButtonStyle where Self == BorderedProminentButtonStyle {
+    public static var borderedProminent: BorderedProminentButtonStyle { BorderedProminentButtonStyle() }
 }
 
 // MARK: modifiers
@@ -250,6 +510,20 @@ struct _Modified<Content: View>: View, _Primitive {
     }
 }
 
+/// Like `_Modified`, but the wrapper also sees the environment (for colors
+/// that depend on the color scheme and for presentation).
+struct _EnvModified<Content: View>: View, _Primitive {
+    let content: Content
+    let apply: (_Env) -> _Env
+    let wrap: ([Node], _Env) -> [Node]
+    typealias Body = Never
+    var body: Never { fatalError() }
+    func _nodes(_ env: _Env) -> [Node] {
+        let inner = apply(env)
+        return wrap(_oiResolve(content, inner), inner)
+    }
+}
+
 extension View {
     public func padding(_ edges: Edge.Set = .all, _ length: CGFloat? = nil) -> some View {
         let l = Float(length ?? 16)
@@ -260,6 +534,12 @@ extension View {
         })
     }
     public func padding(_ length: CGFloat) -> some View { padding(.all, length) }
+    public func padding(_ insets: EdgeInsets) -> some View {
+        _Modified(content: self, apply: { $0 }, wrap: { nodes in
+            [Node(.padding(top: Float(insets.top), left: Float(insets.leading),
+                           bottom: Float(insets.bottom), right: Float(insets.trailing)), nodes)]
+        })
+    }
 
     public func font(_ font: Font?) -> some View {
         _Modified(content: self, apply: { env in
@@ -273,10 +553,9 @@ extension View {
     }
 
     public func foregroundStyle<S: ShapeStyle>(_ style: S) -> some View {
-        let color = (style as? Color)?.rgba
-        return _Modified(content: self, apply: { env in
+        _Modified(content: self, apply: { env in
             var env = env
-            if let color { env.color = color; env.colorSet = true }
+            if let color = _oiSolid(style, env) { env.color = color; env.colorSet = true }
             return env
         }, wrap: nil)
     }
@@ -284,4 +563,39 @@ extension View {
     public func foregroundColor(_ color: Color?) -> some View {
         foregroundStyle(color ?? .primary)
     }
+}
+
+extension Text {
+    private func tweaked(_ tweak: @escaping (inout _Env) -> Void) -> Text {
+        var copy = self
+        copy.tweaks.append(tweak)
+        return copy
+    }
+    public func font(_ font: Font?) -> Text {
+        tweaked { env in
+            if let font {
+                env.size = font.size
+                if let weight = font.weight { env.weight = weight }
+            }
+        }
+    }
+    public func fontWeight(_ weight: Font.Weight?) -> Text { tweaked { if let weight { $0.weight = weight.value } } }
+    public func bold() -> Text { tweaked { $0.weight = 700 } }
+    public func foregroundStyle<S: ShapeStyle>(_ style: S) -> Text {
+        tweaked { env in
+            if let color = _oiSolidNoActor(style, env) { env.color = color; env.colorSet = true }
+        }
+    }
+    public func foregroundColor(_ color: Color?) -> Text { foregroundStyle(color ?? .primary) }
+    public func italic(_ isActive: Bool = true) -> Text { self }
+    public func underline(_ isActive: Bool = true) -> Text { self }
+    public func strikethrough(_ isActive: Bool = true) -> Text { self }
+    public func kerning(_ kerning: CGFloat) -> Text { self }
+    public func tracking(_ tracking: CGFloat) -> Text { self }
+    public func baselineOffset(_ offset: CGFloat) -> Text { self }
+    public func monospacedDigit() -> Text { self }
+}
+
+func _oiSolidNoActor<S: ShapeStyle>(_ style: S, _ env: _Env) -> RGBA? {
+    MainActor.assumeIsolated { _oiSolid(style, env) }
 }
