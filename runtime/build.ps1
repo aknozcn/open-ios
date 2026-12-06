@@ -23,20 +23,26 @@ $inc = Join-Path $PSScriptRoot 'Sources\COpenIOSHost\include'
 $hostLib = Join-Path $HostDir 'openios_sim_host.dll.lib'
 
 $sw = [Diagnostics.Stopwatch]::StartNew()
-if (-not $SkipRuntime) {
-    $srcs = Get-ChildItem (Join-Path $PSScriptRoot 'Sources\SwiftUI') -Filter *.swift | ForEach-Object FullName
+# Every folder under Sources\ (except the C host header) is one module, built
+# in the order listed in modules.txt so that later modules can import earlier ones.
+$modules = Get-Content (Join-Path $PSScriptRoot 'modules.txt') | Where-Object { $_ -and -not $_.StartsWith('#') }
+$libs = @()
+foreach ($m in $modules) {
+    $libs += "$Out\$m.lib"
+    if ($SkipRuntime) { continue }
+    $srcs = Get-ChildItem (Join-Path $PSScriptRoot "Sources\$m") -Filter *.swift -Recurse | ForEach-Object FullName
     # An object plus llvm-lib: swiftc's own static-library step needs MSVC link.exe on PATH.
-    & $swiftc -target $target -sdk $sdk -parse-as-library -wmo -static -module-name SwiftUI -emit-module `
-        -emit-module-path "$Out\SwiftUI.swiftmodule" -c -o "$Out\SwiftUI.obj" `
-        -I $inc -Xcc "-I$inc" $srcs
+    & $swiftc -target $target -sdk $sdk -parse-as-library -wmo -static -module-name $m -emit-module `
+        -emit-module-path "$Out\$m.swiftmodule" -c -o "$Out\$m.obj" `
+        -I $Out -I $inc -Xcc "-I$inc" $srcs
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    & (Join-Path (Split-Path $swiftc) 'llvm-lib.exe') "/OUT:$Out\SwiftUI.lib" "$Out\SwiftUI.obj"
+    & (Join-Path (Split-Path $swiftc) 'llvm-lib.exe') "/OUT:$Out\$m.lib" "$Out\$m.obj"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 $runtimeMs = $sw.ElapsedMilliseconds
 $sw.Restart()
 & $swiftc -target $target -sdk $sdk -parse-as-library -module-name App -I $Out -I $inc -Xcc "-I$inc" `
-    -static -L $Out -Xlinker (Join-Path $Out "SwiftUI.lib") -Xlinker $hostLib $App -o "$Out\app.exe"
+    -static -L $Out @($libs | ForEach-Object { "-Xlinker"; $_ }) -Xlinker $hostLib $App -o "$Out\app.exe"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $appMs = $sw.ElapsedMilliseconds
 Copy-Item (Join-Path $HostDir 'openios_sim_host.dll') $Out -Force
