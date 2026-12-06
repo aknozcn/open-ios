@@ -203,7 +203,7 @@ mod tests {
     #[test]
     fn reads_comments_strings_arrays_and_dicts() {
         let text = "// !$*UTF8*$!\n{\n a = b; /* note */ \"c d\" = \"e\\\"f\\n\";\n\
-                    list = ( x, \"y z\", /* c */ w, );\n nested = { k = Cue/Res.swift; }; }";
+                    list = ( x, \"y z\", /* c */ w, );\n nested = { k = App/Res.swift; }; }";
         let dict = parse(text).unwrap();
         assert_eq!(dict["a"].as_str(), Some("b"));
         assert_eq!(dict["c d"].as_str(), Some("e\"f\n"));
@@ -216,7 +216,7 @@ mod tests {
         assert_eq!(list, ["x", "y z", "w"]);
         assert_eq!(
             dict["nested"].as_dict().unwrap()["k"].as_str(),
-            Some("Cue/Res.swift")
+            Some("App/Res.swift")
         );
     }
 
