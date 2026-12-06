@@ -12,7 +12,7 @@ enum _OIRuntime {
     nonisolated(unsafe) static var windowed = false
     nonisolated(unsafe) static var trace = false
 
-    static func run<A: App>(_ type: A.Type) {
+    @MainActor static func run<A: App>(_ type: A.Type) {
         let environment = ProcessInfo.processInfo.environment
         trace = environment["OPENIOS_SIM_TRACE"] != nil
         app = A()
@@ -27,7 +27,7 @@ enum _OIRuntime {
         }
         let title = Array("OpenIOS simulator - preview approximation, not iOS".utf8)
         let callback: OiEventFn = { kind, x, y, _ in
-            DispatchQueue.main.async { _OIRuntime.handle(kind, x, y) }
+            DispatchQueue.main.async { MainActor.assumeIsolated { _OIRuntime.handle(kind, x, y) } }
         }
         let status = title.withUnsafeBufferPointer {
             oi_host_start_window(host, device.width_pt, device.height_pt, $0.baseAddress, $0.count, callback, nil)
@@ -44,12 +44,12 @@ enum _OIRuntime {
     static func invalidate() {
         guard windowed, !pending else { return }
         pending = true
-        DispatchQueue.main.async { update() }
+        DispatchQueue.main.async { MainActor.assumeIsolated { update() } }
     }
 
     // MARK: input
 
-    static func handle(_ kind: UInt32, _ x: Float, _ y: Float) {
+    @MainActor static func handle(_ kind: UInt32, _ x: Float, _ y: Float) {
         switch kind {
         case 1: pressed = hitButton(x, y)
         case 2:
@@ -74,11 +74,16 @@ enum _OIRuntime {
 
     // MARK: frame
 
-    static func update() {
+    @MainActor static func update(_ depth: Int = 0) {
         pending = false
         guard let app else { return }
         var nodes: [Node] = []
-        if let view = (sceneRoot(app.body)) { nodes = _oiResolve(view, _Env()) }
+        _OIContext.path = ""
+        _OIContext.counters = [0]
+        // Reads of @Observable models while resolving schedule the next frame.
+        withObservationTracking({
+            if let view = (sceneRoot(app.body)) { nodes = _oiResolve(view, _Env()) }
+        }, onChange: { _OIRuntime.invalidate() })
         let top = nodes.count == 1 ? nodes[0] : Node(.stack(vertical: true, spacing: 0, cross: 0.5), nodes)
         let safeW = device.width_pt
         let safeH = device.height_pt - device.safe_top - device.safe_bottom
@@ -101,7 +106,7 @@ enum _OIRuntime {
         }
     }
 
-    static func sceneRoot(_ scene: any Scene) -> (any View)? {
+    @MainActor static func sceneRoot(_ scene: any Scene) -> (any View)? {
         if let group = scene as? _SceneContent { return group._rootView() }
         if scene is Never { return nil }
         return sceneRoot(scene.body)
@@ -253,7 +258,7 @@ enum _OIRuntime {
 
     // MARK: headless script ("shot:path;tapbutton:0;tap:x,y")
 
-    static func runScript(_ script: String) {
+    @MainActor static func runScript(_ script: String) {
         update()
         for step in script.split(separator: ";") {
             let parts = step.split(separator: ":", maxSplits: 1).map(String.init)
@@ -279,7 +284,7 @@ enum _OIRuntime {
         print("STATS raster_us=\(raster) present_us=\(present)")
     }
 
-    static func tap(_ x: Float, _ y: Float) {
+    @MainActor static func tap(_ x: Float, _ y: Float) {
         handle(1, x, y)
         handle(2, x, y)
         update()
@@ -316,6 +321,7 @@ enum _OIRuntime {
         if let root { walk(root, &lines) }
         print("SHOT \(path)")
         lines.forEach { print($0) }
+        _OIContext.notes.forEach { print("NOTE|\($0)") }
     }
 }
 
