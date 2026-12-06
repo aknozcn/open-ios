@@ -159,6 +159,9 @@ mod tests {
     #[test]
     fn recognizes_its_own_name() {
         assert!(invoked_as_plugin(Path::new("/x/openios-macros")));
+        assert!(invoked_as_plugin(Path::new("/x/openios-macros.exe")));
+        // Backslash separates folders only on Windows.
+        #[cfg(windows)]
         assert!(invoked_as_plugin(Path::new(r"C:\x\openios-macros.exe")));
         assert!(!invoked_as_plugin(Path::new("/x/openios")));
     }
