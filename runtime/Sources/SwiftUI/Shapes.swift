@@ -153,16 +153,16 @@ public struct Circle: Shape, _Primitive, _OIRounded {
     public init() {}
     public typealias Body = Never
     public var body: Never { fatalError() }
-    var _radius: Float { -1 }
-    func _nodes(_ env: _Env) -> [Node] { [Node(.fill(env.tinted(env.color), radius: -1))] }
+    var _radius: Float { -2 }
+    func _nodes(_ env: _Env) -> [Node] { [Node(.fill(env.tinted(env.color), radius: -2))] }
 }
 
 public struct Ellipse: Shape, _Primitive, _OIRounded {
     public init() {}
     public typealias Body = Never
     public var body: Never { fatalError() }
-    var _radius: Float { -1 }
-    func _nodes(_ env: _Env) -> [Node] { [Node(.fill(env.tinted(env.color), radius: -1))] }
+    var _radius: Float { -3 }
+    func _nodes(_ env: _Env) -> [Node] { [Node(.fill(env.tinted(env.color), radius: -3))] }
 }
 
 // MARK: ForEach
@@ -181,8 +181,10 @@ public struct ForEach<Data: RandomAccessCollection, ID: Hashable, Content: View>
     public var body: Never { fatalError() }
     func _nodes(_ env: _Env) -> [Node] {
         var out: [Node] = []
+        _OIContext.keys(at: _OIContext.path, ids.map { "\($0)" })
         for (item, id) in zip(items, ids) {
-            let nodes = _oiResolve(item, env)
+            // Each item is its own identity, whatever its position.
+            let nodes = _OIContext.keyed("#id:\(id);") { _oiResolve(item, env) }
             // The id doubles as the Picker tag unless `.tag` already set one.
             for node in nodes where node.tag == nil { node.tag = id }
             out += nodes

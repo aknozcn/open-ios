@@ -212,10 +212,12 @@ fn cards_app_draws_backgrounds_shapes_and_clipped_corners() {
     assert_eq!(texts_of(second), ["Row 0", "Row 1", "Row 2", "Taps: 1"]);
 
     // The Divider is a thin full-width line; the Button fills the width.
+    // P3b: the engine draws a hairline of one device pixel (1/3 pt at 3x), as
+    // `openios preview` does; the old Swift layout used a fixed 0.5 pt.
     let fills: Vec<&Frame> = first.iter().filter(|f| f.kind == "fill").collect();
     assert!(fills
         .iter()
-        .any(|f| (f.h - 0.5).abs() < 0.01 && f.w > 300.0));
+        .any(|f| (f.h - 1.0 / 3.0).abs() < 0.01 && f.w > 300.0));
     let button = first
         .iter()
         .find(|f| f.kind == "frame" && f.w > 300.0 && f.h > 30.0)

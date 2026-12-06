@@ -90,6 +90,15 @@ pub struct LayoutNode {
 }
 
 impl LayoutNode {
+    /// The placed node of scene node `id`, if it has one (environment
+    /// modifiers add no layout node).
+    pub fn find(&self, id: NodeId) -> Option<&LayoutNode> {
+        if self.node == id {
+            return Some(self);
+        }
+        self.children.iter().find_map(|child| child.find(id))
+    }
+
     /// The id of the innermost button whose frame contains the point (screen
     /// points); later siblings are on top and win. `None` if there is none.
     pub fn hit_button(&self, x: f32, y: f32) -> Option<NodeId> {

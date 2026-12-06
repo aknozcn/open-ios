@@ -137,7 +137,9 @@ public struct Form<Content: View>: View, _Primitive {
         let padded = Node(.padding(top: 16, left: 16, bottom: 16, right: 16), [column])
         let page = env.values.colorScheme == .dark ? RGBA.black : pageGray
         let top = Node(.frame(w: nil, h: nil, maxW: .infinity, maxH: .infinity, ax: 0.5, ay: 0), [padded])
-        return [Node(.layer(back: true), [top, Node(.fill(page, radius: 0))])]
+        let backdrop = Node(.fill(page, radius: 0))
+        backdrop.colorView = true
+        return [Node(.layer(back: true), [top, backdrop])]
     }
 }
 
@@ -234,7 +236,9 @@ public struct TabView<SelectionValue: Hashable, Content: View>: View, _Primitive
         }
         let bar = Node(.stack(vertical: false, spacing: 0, cross: 0.5), items)
         let barBg = env.values.colorScheme == .dark ? RGBA(r: 28, g: 28, b: 30, a: 240) : RGBA(r: 249, g: 249, b: 249, a: 240)
-        let framedBar = Node(.layer(back: true), [bar, Node(.fill(barBg, radius: 0))])
+        let barBackdrop = Node(.fill(barBg, radius: 0))
+        barBackdrop.colorView = true
+        let framedBar = Node(.layer(back: true), [bar, barBackdrop])
         let body = Node(.frame(w: nil, h: nil, maxW: .infinity, maxH: .infinity, ax: 0.5, ay: 0.5), [page])
         return [Node(.stack(vertical: true, spacing: 0, cross: 0.5), [body, framedBar])]
     }

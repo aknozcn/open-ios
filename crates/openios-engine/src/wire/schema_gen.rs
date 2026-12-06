@@ -686,7 +686,7 @@ pub fn swift(schema: &Schema) -> String {
         let name = format!("Wire{}", decl.name);
         match &decl.body {
             Body::Struct(fields) => {
-                let _ = writeln!(out, "struct {name} {{");
+                let _ = writeln!(out, "struct {name}: Equatable {{");
                 for f in fields {
                     let _ = writeln!(
                         out,
@@ -698,7 +698,7 @@ pub fn swift(schema: &Schema) -> String {
                 out.push_str("}\n\n");
             }
             Body::Union(variants) => {
-                let _ = writeln!(out, "enum {name} {{");
+                let _ = writeln!(out, "enum {name}: Equatable {{");
                 for v in variants {
                     let case = swift_ident(&lower_first(&v.name));
                     match &v.payload {

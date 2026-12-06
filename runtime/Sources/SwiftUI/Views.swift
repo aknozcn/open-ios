@@ -45,7 +45,8 @@ final class Node {
         case stack(vertical: Bool, spacing: Float?, cross: Float)
         case spacer
         case padding(top: Float, left: Float, bottom: Float, right: Float)
-        /// A colored rectangle; radius < 0 means a pill (half the short side).
+        /// A colored shape. Radius -1 is a capsule, -2 a circle, -3 an ellipse (the
+        /// engine has none: a placeholder).
         case fill(RGBA, radius: Float)
         /// Fixed and/or maximum size around one child; align = (x, y) factors.
         case frame(w: Float?, h: Float?, maxW: Float?, maxH: Float?, ax: Float, ay: Float)
@@ -66,8 +67,14 @@ final class Node {
     var tabItem: [Node]?
     var lineLimit: Int?
     var hitDisabled = false
-    var x: Float = 0, y: Float = 0, w: Float = 0, h: Float = 0
+    /// Identity across updates: the path of the view that made the node.
+    let key: String
+    /// A `Color` view (not a shape): it may extend into the safe area as a background.
+    var colorView = false
+    /// The scene node that holds this node's frame after layout.
+    var frameId: UInt64 = 0
     init(_ kind: Kind, _ children: [Node] = [], action: (() -> Void)? = nil) {
+        key = _OIContext.nodeKey()
         self.kind = kind
         self.children = children
         self.action = action
@@ -90,7 +97,11 @@ final class Node {
 public struct Color: ShapeStyle, View, _Primitive {
     public typealias Body = Never
     public var body: Never { fatalError() }
-    func _nodes(_ env: _Env) -> [Node] { [Node(.fill(env.tinted(resolved(env)), radius: 0))] }
+    func _nodes(_ env: _Env) -> [Node] {
+        let node = Node(.fill(env.tinted(resolved(env)), radius: 0))
+        node.colorView = true
+        return [node]
+    }
     let rgba: RGBA
     /// Used instead of `rgba` when the color scheme is dark.
     let darkRGBA: RGBA?

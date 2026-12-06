@@ -3,58 +3,58 @@
 
 import Foundation
 
-struct WireSpan {
+struct WireSpan: Equatable {
     var line: UInt32
     var col: UInt32
 }
 
-struct WireAlignment {
+struct WireAlignment: Equatable {
     var x: Float
     var y: Float
 }
 
-struct WireInsets {
+struct WireInsets: Equatable {
     var top: Float
     var leading: Float
     var bottom: Float
     var trailing: Float
 }
 
-struct WireColor {
+struct WireColor: Equatable {
     var r: UInt8
     var g: UInt8
     var b: UInt8
     var a: UInt8
 }
 
-struct WireFont {
+struct WireFont: Equatable {
     var size: Float
     var weight: UInt16
 }
 
-enum WireAxis {
+enum WireAxis: Equatable {
     case horizontal
     case vertical
 }
 
-enum WireShapeKind {
+enum WireShapeKind: Equatable {
     case rectangle
     case roundedRectangle(radius: Float)
     case circle
     case capsule
 }
 
-enum WireFrameDim {
+enum WireFrameDim: Equatable {
     case fixed(Float)
     case flexible(min: Float?, ideal: Float?, max: Float?)
 }
 
-enum WireColorValue {
+enum WireColorValue: Equatable {
     case fixed(WireColor)
     case accent(opacity: Float)
 }
 
-enum WireEnvValue {
+enum WireEnvValue: Equatable {
     case foreground(WireColorValue)
     case tint(WireColorValue)
     case font(WireFont)
@@ -63,7 +63,7 @@ enum WireEnvValue {
     case lineLimit(UInt32?)
 }
 
-enum WireModifier {
+enum WireModifier: Equatable {
     case padding(WireInsets)
     case frame(width: WireFrameDim, height: WireFrameDim, alignment: WireAlignment)
     case background(alignment: WireAlignment, bleeds: Bool)
@@ -74,7 +74,7 @@ enum WireModifier {
     case environment(WireEnvValue)
 }
 
-enum WireKind {
+enum WireKind: Equatable {
     case text(content: String)
     case stack(axis: WireAxis, spacing: Float?, alignment: WireAlignment)
     case zStack(alignment: WireAlignment)
@@ -87,7 +87,7 @@ enum WireKind {
     case placeholder(name: String)
 }
 
-struct WireSceneNode {
+struct WireSceneNode: Equatable {
     var id: UInt64
     var kind: WireKind
     var children: [UInt64]
@@ -95,7 +95,7 @@ struct WireSceneNode {
     var viewName: String?
 }
 
-enum WireOp {
+enum WireOp: Equatable {
     case create(WireSceneNode)
     case setProps(id: UInt64, kind: WireKind, span: WireSpan, viewName: String?)
     case setChildren(id: UInt64, children: [UInt64])

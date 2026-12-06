@@ -85,6 +85,12 @@ extension ShapeStyle where Self == Material {
 
 /// A node that paints the whole rect with `paint`.
 func _oiPaintNode(_ paint: _Paint, _ env: _Env, radius: Float) -> Node {
+    let node = _oiPaintNodeRaw(paint, env, radius: radius)
+    node.colorView = radius == 0
+    return node
+}
+
+private func _oiPaintNodeRaw(_ paint: _Paint, _ env: _Env, radius: Float) -> Node {
     switch paint {
     case .solid(let color):
         return Node(.fill(env.tinted(color.resolved(env)), radius: radius))

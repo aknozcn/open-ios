@@ -247,6 +247,36 @@ pub unsafe extern "C" fn oi_scene_hit_test(host: *mut OiHost, x: f32, y: f32) ->
     })
 }
 
+/// Writes the frame of scene node `id` from the last render (x, y, w, h in
+/// device points, screen space) to `out`, which points to four floats.
+/// Returns 0, or -3 if the node was not placed (it does not exist, or it is an
+/// environment modifier, which adds no layout node).
+///
+/// # Safety
+/// `host` from `oi_host_create`; `out` is null or points to four writable floats.
+#[no_mangle]
+pub unsafe extern "C" fn oi_scene_frame(host: *mut OiHost, id: u64, out: *mut f32) -> i32 {
+    // SAFETY: caller guarantees `host` is live.
+    let Some(host) = (unsafe { host.as_ref() }) else {
+        return -1;
+    };
+    if out.is_null() {
+        return -1;
+    }
+    guarded(-9, || match host.scene.lock() {
+        Ok(state) => match state.layout.as_ref().and_then(|layout| layout.find(id)) {
+            Some(node) => {
+                let f = node.frame;
+                // SAFETY: `out` is non-null and the caller guarantees four floats.
+                unsafe { std::ptr::copy_nonoverlapping([f.x, f.y, f.w, f.h].as_ptr(), out, 4) };
+                0
+            }
+            None => -3,
+        },
+        Err(_) => -2,
+    })
+}
+
 /// Copies the layout of the last render as JSON, the same text as
 /// `openios preview --dump-layout`. Returns its full length in bytes, 0 if
 /// nothing was rendered.
