@@ -771,7 +771,10 @@ dependencies = [
  "rmcp",
  "serde",
  "serde_json",
+ "thiserror",
  "tokio",
+ "tree-sitter",
+ "tree-sitter-swift",
 ]
 
 [[package]]

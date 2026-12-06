@@ -1,4 +1,5 @@
 mod base64;
+mod build;
 mod debug;
 mod doctor;
 mod dump;
@@ -31,6 +32,8 @@ enum Command {
     },
     /// Render a SwiftUI file to PNG (approximate, not real iOS)
     Preview(preview::PreviewArgs),
+    /// Compile SwiftUI into an unsigned iPhone arm64 executable (experimental)
+    Build(build::BuildArgs),
     /// Run the MCP server on stdin/stdout (previews are approximate, not real iOS)
     Mcp {
         /// Directory `.swift` paths must be inside (default: current directory)
@@ -47,6 +50,7 @@ fn main() -> anyhow::Result<ExitCode> {
     match Cli::parse().command {
         Command::Doctor { json } => doctor::run(json),
         Command::Preview(args) => preview::run(&args),
+        Command::Build(args) => build::run(&args),
         Command::Mcp { root } => mcp::run(root),
         Command::Debug(command) => debug::run(&command),
     }

@@ -75,6 +75,62 @@ claude mcp add openios -- C:\path\to\OpeniOS\target\release\openios.exe mcp --ro
 
 The server writes no files and refuses UNC and device paths from the client. Sources are limited to 1 MiB and a call to 10 seconds.
 
+## Experimental: iPhone builds on Windows
+
+```
+openios build <file.swift>... [-o <out>] [--sdk <Developer dir>] [--min-ios 17.0]
+              [--module-name <Name>]
+```
+
+Compiles SwiftUI sources into an **unsigned iPhone arm64 Mach-O executable**. It is not an
+installable app: there is no `.app` bundle and no signature, and the output has not been run on a
+device.
+
+**You supply Apple's SDK yourself.** OpenIOS ships no Apple files and downloads none. Apple's SDK
+license restricts its use on non-Apple hardware; read it and decide whether you may use it.
+
+You need:
+
+- the `Xcode.app/Contents/Developer` folder of your own unpacked copy of Xcode, given with `--sdk`
+  or `OPENIOS_SDK`;
+- a Swift toolchain with `swiftc` on `PATH` (or `OPENIOS_SWIFTC`);
+- a Mach-O linker: the `rust-lld` of your Rust toolchain, found through `rustc` (or `OPENIOS_LLD`).
+
+Apple ships most SwiftUI macro plugins only for macOS. Temporary copies of your sources (never the
+originals) are therefore rewritten, and each rewrite is reported: `@State` becomes an alias of the
+`SwiftUI.State` property wrapper, and top-level `#Preview` blocks are removed. `@Entry`,
+`@Animatable` and SwiftData's `@Model` are not handled and fail to compile. The default output name
+is the module name (`OpenIOSApp`). Exit codes are as for `preview`.
+
+### SwiftPM packages
+
+```
+openios build <package-dir | Package.swift> [-o <out>] [--sdk <Developer dir>]
+              [--product <Name>] [--release]
+```
+
+**Building a package runs its manifest and build plugins, and those of its dependencies,
+unsandboxed on your machine.** Build only packages you trust.
+
+SwiftPM from the folder of `swiftc` does the build, with `swift` and `llvm-ar` taken from there and
+a Swift SDK bundle that `openios` generates for your Apple SDK. It uses
+`--build-system native`, which SwiftPM has deprecated and may remove. On Windows `SDKROOT` must name
+the toolchain's Windows SDK (the Swift installer sets it), because the manifest is compiled for your
+machine. SwiftPM may also warn that it cannot create a `debug` or `release` symbolic link.
+
+- Your files are not modified. A copy of the package, the SDK bundle and SwiftPM's build folder live
+  in `<package>/.build/openios/`. The same `@State` and `#Preview` rewrites are applied to that copy
+  and to SwiftPM's dependency checkouts there; manifests are never rewritten. A dependency that
+  declares its own attribute named `State` would be rewritten wrongly and fail to compile.
+- SwiftPM fetches remote dependencies over the network. Your `Package.resolved` is used if present;
+  otherwise the one in the copy is kept between builds.
+- `.git`, `.build`, symbolic links and junctions are not copied; skipped links are reported.
+- The output is the executable of the one executable product (`--product` if there are several),
+  named after it unless `-o` says otherwise. Resource `*.bundle` folders are copied next to it.
+- Not supported, with an error: packages without an executable product, local path dependencies
+  outside the package folder (or given as absolute paths), registry dependencies, and `--min-ios` or
+  `--module-name` (the manifest decides).
+
 ## Build
 
 ```
