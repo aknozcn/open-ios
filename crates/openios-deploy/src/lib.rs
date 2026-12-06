@@ -1,10 +1,11 @@
-//! Signing and checking of iOS app bundles, offline. The P0 smoke functions
-//! below only prove that the device dependencies link.
+//! Offline signing and checking of iOS app bundles, and read-only device
+//! info. The P0 smoke functions below only prove that the dependencies link.
 #![forbid(unsafe_code)]
 
 mod account;
 mod asc;
 mod check;
+pub mod devices;
 mod install;
 mod jwt;
 mod profile;
