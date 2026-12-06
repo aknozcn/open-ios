@@ -16,7 +16,7 @@ mod text;
 use std::path::{Path, PathBuf};
 
 pub use device::{Device, DeviceInfo};
-pub use diag::{Diagnostic, Severity};
+pub use diag::{Diagnostic, Severity, CANNOT_WATCH, CANNOT_WRITE, INTERNAL_ERROR, PATH_CONFLICT};
 pub use layout::{LayoutNode, Rect};
 pub use parse::debug_ast;
 
@@ -63,6 +63,19 @@ pub enum Error {
     /// Rasterizing or PNG encoding failed.
     #[error("internal render error: {0}")]
     Render(String),
+}
+
+impl Error {
+    /// The failure as diagnostics; `file` is the source that was being
+    /// rendered. Never empty.
+    pub fn into_diagnostics(self, file: &str) -> Vec<Diagnostic> {
+        let code = match self {
+            Error::Source { diagnostics } => return diagnostics,
+            Error::Read { .. } => diag::CANNOT_READ,
+            Error::Parser(_) | Error::Render(_) => INTERNAL_ERROR,
+        };
+        vec![Diagnostic::file_error(code, file, self.to_string())]
+    }
 }
 
 /// Renders a view from a SwiftUI source file to PNG.
@@ -131,6 +144,17 @@ mod tests {
     fn missing_file_is_a_read_error() {
         let result = render_file(Path::new("does-not-exist.swift"), &Options::default());
         assert!(matches!(result, Err(Error::Read { .. })));
+    }
+
+    #[test]
+    fn every_error_becomes_diagnostics() {
+        let read = render_file(Path::new("does-not-exist.swift"), &Options::default());
+        let diagnostics = read.unwrap_err().into_diagnostics("does-not-exist.swift");
+        assert_eq!(diagnostics[0].code, "OI1005");
+        assert!(diagnostics[0].message.starts_with("cannot read"));
+        assert_eq!((diagnostics[0].line, diagnostics[0].col), (1, 1));
+        let internal = Error::Render("boom".into()).into_diagnostics("a.swift");
+        assert_eq!(internal[0].code, "OI9001");
     }
 
     #[test]

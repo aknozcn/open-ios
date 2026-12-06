@@ -1,5 +1,8 @@
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
 
 fn openios(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_openios"))
@@ -142,19 +145,288 @@ fn preview_errors_write_nothing() {
 fn preview_missing_file_fails() {
     let out = openios(&["preview", "does-not-exist.swift"]);
     assert_eq!(out.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("cannot read"));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.starts_with("error[OI1005]: cannot read does-not-exist.swift: "));
+    assert!(
+        stderr.ends_with("\n  --> does-not-exist.swift:1:1\n"),
+        "{stderr}"
+    );
 }
 
 #[test]
-fn unimplemented_flags_are_rejected() {
-    for (name, extra) in [("json", &["--json"][..]), ("watch", &["--watch"][..])] {
-        let (out, png) = preview(name, HELLO, extra);
+fn human_diagnostics_are_rustc_style_on_stderr() {
+    let source = HELLO.replace("\")\n", "\").shadow(radius: 2)\n");
+    let (out, png) = preview("rustc-style", &source, &[]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stdout.is_empty());
+    let input = png.with_file_name("ContentView.swift");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        format!(
+            "warning[OI2002]: unsupported modifier '.shadow' (ignored)\n  --> {}:3:24\n",
+            input.display()
+        )
+    );
+}
+
+/// The keys of a JSON object, sorted.
+fn keys(value: &Value) -> Vec<&str> {
+    let object = value.as_object().expect("JSON object");
+    let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    keys
+}
+
+fn assert_device(value: &Value) {
+    assert_eq!(keys(value), ["height_pt", "name", "scale", "width_pt"]);
+    assert!(value["name"].is_string());
+    for key in ["width_pt", "height_pt", "scale"] {
+        assert!(value[key].is_u64(), "{key}");
+    }
+}
+
+/// Checks that stdout is exactly one `--json` object with exactly the
+/// contract's keys, and that nothing went to stderr.
+fn report(out: &Output) -> Value {
+    assert!(
+        out.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = std::str::from_utf8(&out.stdout).expect("utf-8 stdout");
+    assert_eq!(stdout.matches('\n').count(), 1, "{stdout}");
+    assert!(stdout.ends_with('\n'));
+    let json: Value = serde_json::from_str(stdout).expect("invalid JSON");
+    assert_eq!(
+        keys(&json),
+        [
+            "device",
+            "diagnostics",
+            "duration_ms",
+            "ok",
+            "output",
+            "view"
+        ]
+    );
+    assert!(json["ok"].is_boolean());
+    assert!(json["duration_ms"].is_u64());
+    assert_device(&json["device"]);
+    for diagnostic in json["diagnostics"].as_array().expect("diagnostics array") {
+        assert_eq!(
+            keys(diagnostic),
+            ["code", "col", "file", "line", "message", "severity"]
+        );
+        assert!(["error", "warning", "info"]
+            .iter()
+            .any(|s| diagnostic["severity"] == *s));
+        for key in ["code", "message", "file"] {
+            assert!(diagnostic[key].is_string(), "{key}");
+        }
+        for key in ["line", "col"] {
+            assert!(diagnostic[key].as_u64().is_some_and(|n| n >= 1), "{key}");
+        }
+    }
+    json
+}
+
+#[test]
+fn json_reports_a_successful_render() {
+    let source = HELLO.replace("\")\n", "\").shadow(radius: 2)\n");
+    let (out, png) = preview("json-ok", &source, &["--json", "--device", "iphone-se"]);
+    assert_eq!(out.status.code(), Some(0));
+    let json = report(&out);
+    assert_eq!(json["ok"], true);
+    assert_eq!(json["output"], png.to_str().expect("utf-8 path"));
+    assert_eq!(json["view"], "ContentView");
+    assert_eq!(json["device"]["name"], "iphone-se");
+    assert_eq!(json["diagnostics"][0]["severity"], "warning");
+    assert_eq!(json["diagnostics"][0]["code"], "OI2002");
+    assert_eq!(json["diagnostics"][0]["line"], 3);
+    assert_eq!(json["diagnostics"][0]["col"], 24);
+    assert!(png.exists());
+}
+
+#[test]
+fn json_reports_source_errors() {
+    for (name, source, view, code) in [
+        (
+            "json-syntax",
+            "struct ContentView: View {",
+            "ContentView",
+            "OI1001",
+        ),
+        ("json-noview", HELLO, "Other", "OI1002"),
+    ] {
+        let (out, png) = preview(name, source, &["--json", "--view", view]);
         assert_eq!(out.status.code(), Some(1), "{name}");
-        assert!(out.stdout.is_empty());
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(stderr.contains(&format!("{} is not implemented yet", extra[0])));
+        let json = report(&out);
+        assert_eq!(json["ok"], false);
+        assert_eq!(json["output"], Value::Null);
+        assert_eq!(json["view"], Value::Null);
+        assert_eq!(json["diagnostics"][0]["severity"], "error");
+        assert_eq!(json["diagnostics"][0]["code"], code);
         assert!(!png.exists(), "{name}");
     }
+}
+
+#[test]
+fn json_reports_a_missing_file() {
+    let out = openios(&["preview", "does-not-exist.swift", "--json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let json = report(&out);
+    assert_eq!(json["ok"], false);
+    assert_eq!(json["output"], Value::Null);
+    assert_eq!(json["view"], Value::Null);
+    assert_eq!(json["diagnostics"][0]["code"], "OI1005");
+    assert_eq!(json["diagnostics"][0]["file"], "does-not-exist.swift");
+}
+
+#[test]
+fn json_reports_an_unwritable_output() {
+    let dir = scratch("json-unwritable");
+    let input = dir.join("ContentView.swift");
+    std::fs::write(&input, HELLO).expect("write source");
+    let input = input.to_str().expect("utf-8 path");
+    // A missing directory, and a directory where the file should go.
+    for target in [dir.join("missing/out.png"), dir.clone()] {
+        let target = target.to_str().expect("utf-8 path");
+        let out = openios(&["preview", input, "-o", target, "--json"]);
+        assert_eq!(out.status.code(), Some(1), "{target}");
+        let json = report(&out);
+        assert_eq!(json["ok"], false);
+        assert_eq!(json["output"], Value::Null);
+        assert_eq!(json["view"], "ContentView");
+        assert_eq!(json["diagnostics"][0]["code"], "OI9002");
+        assert_eq!(json["diagnostics"][0]["file"], target);
+    }
+}
+
+#[test]
+fn json_reports_a_failed_layout_dump_after_the_png() {
+    let extra = ["--json", "--dump-layout", "no-such-dir/layout.json"];
+    let (out, png) = preview("json-dump-error", HELLO, &extra);
+    assert_eq!(out.status.code(), Some(1));
+    let json = report(&out);
+    assert_eq!(json["ok"], false);
+    assert_eq!(json["output"], png.to_str().expect("utf-8 path"));
+    assert_eq!(json["diagnostics"][0]["code"], "OI9002");
+    assert!(png.exists());
+}
+
+#[test]
+fn json_with_watch_reports_an_unwatchable_path() {
+    let out = openios(&["preview", "no-such-dir/a.swift", "--json", "--watch"]);
+    assert_eq!(out.status.code(), Some(1));
+    let json = report(&out);
+    assert_eq!(json["ok"], false);
+    assert_eq!(json["diagnostics"][0]["code"], "OI9003");
+}
+
+/// Runs openios in `dir` and fails, rather than hangs, if it keeps running.
+fn openios_exits(dir: &Path, args: &[&str]) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_openios"))
+        .args(args)
+        .current_dir(dir)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to run openios");
+    let end = Instant::now() + Duration::from_secs(60);
+    while child.try_wait().expect("wait").is_none() {
+        if Instant::now() > end {
+            let _ = child.kill();
+            panic!("openios did not exit: {args:?}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    child.wait_with_output().expect("output")
+}
+
+#[test]
+fn outputs_never_overwrite_the_input_or_each_other() {
+    let dir = scratch("path-conflict");
+    std::fs::create_dir(dir.join("sub")).expect("create dir");
+    let input = dir.join("ContentView.swift");
+    std::fs::write(&input, HELLO).expect("write source");
+    let absolute = input.to_str().expect("utf-8 path");
+    let png = dir.join("same.out");
+    let png = png.to_str().expect("utf-8 path");
+
+    let mut cases: Vec<Vec<&str>> = vec![
+        vec!["-o", "ContentView.swift"],
+        vec!["-o", absolute],
+        vec!["-o", "sub/../ContentView.swift"],
+        vec!["-o", "ok.png", "--dump-layout", absolute],
+        vec!["-o", "same.out", "--dump-layout", png],
+        vec!["--dump-layout", "preview.png"],
+    ];
+    if cfg!(windows) {
+        cases.push(vec!["-o", "CONTENTVIEW.SWIFT"]);
+        cases.push(vec!["-o", "ok.png", "--dump-layout", "contentview.Swift"]);
+    }
+    for case in &cases {
+        for mode in [&[][..], &["--json"], &["--watch"], &["--json", "--watch"]] {
+            let mut args = vec!["preview", "ContentView.swift"];
+            args.extend(case);
+            args.extend(mode);
+            let out = openios_exits(&dir, &args);
+            assert_eq!(out.status.code(), Some(1), "{args:?}");
+            if mode.contains(&"--json") {
+                let json = report(&out);
+                assert_eq!(json["ok"], false);
+                assert_eq!(json["output"], Value::Null);
+                assert_eq!(json["view"], Value::Null);
+                assert_eq!(json["diagnostics"][0]["code"], "OI9004");
+            } else {
+                assert!(out.stdout.is_empty(), "{args:?}");
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                assert!(stderr.starts_with("error[OI9004]: "), "{stderr}");
+            }
+            assert_eq!(
+                std::fs::read(&input).expect("input"),
+                HELLO.as_bytes(),
+                "{args:?}"
+            );
+            // Nothing else was written either.
+            let count = std::fs::read_dir(&dir).expect("read dir").count();
+            assert_eq!(count, 2, "{args:?}");
+        }
+    }
+}
+
+#[test]
+fn login_fixture_output_matches_both_schemas() {
+    let dir = scratch("schema-login");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/18-login.swift");
+    let (png, layout) = (dir.join("o.png"), dir.join("o.json"));
+    let out = openios(&[
+        "preview",
+        source.to_str().expect("utf-8 path"),
+        "--json",
+        "-o",
+        png.to_str().expect("utf-8 path"),
+        "--dump-layout",
+        layout.to_str().expect("utf-8 path"),
+    ]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(report(&out)["ok"], true);
+    let dump = read_json(&layout);
+    assert_eq!(keys(&dump), ["device", "root"]);
+    assert_device(&dump["device"]);
+    let mut nodes = vec![&dump["root"]];
+    let mut count = 0;
+    while let Some(node) = nodes.pop() {
+        count += 1;
+        assert_eq!(keys(node), ["children", "frame", "kind", "line"]);
+        assert!(node["kind"].is_string());
+        assert!(node["line"].is_u64());
+        assert_eq!(keys(&node["frame"]), ["h", "w", "x", "y"]);
+        for key in ["x", "y", "w", "h"] {
+            assert!(node["frame"][key].is_number(), "{key}");
+        }
+        nodes.extend(node["children"].as_array().expect("children array"));
+    }
+    assert!(count > 1);
 }
 
 #[test]
@@ -243,13 +515,16 @@ fn debug_ast_prints_s_expression_and_is_hidden() {
 
 #[test]
 fn usage_errors_exit_2() {
-    let cases: [&[&str]; 4] = [
+    let cases: [&[&str]; 5] = [
         &[],
         &["preview"],
         &["preview", "a.swift", "--device", "ipad"],
         &["doctor", "--bogus"],
+        &["preview", "--json", "--watch"],
     ];
     for args in cases {
-        assert_eq!(openios(args).status.code(), Some(2), "args: {args:?}");
+        let out = openios(args);
+        assert_eq!(out.status.code(), Some(2), "args: {args:?}");
+        assert!(out.stdout.is_empty(), "args: {args:?}");
     }
 }
