@@ -48,6 +48,25 @@ pub enum Modifier {
     /// An environment value; it has no layout node of its own. Children:
     /// `[child]`.
     Environment(EnvValue),
+    /// `.layoutPriority(n)`: a layout value read by the enclosing stack. It has
+    /// no layout node of its own. Children: `[child]`.
+    LayoutPriority(f32),
+    /// `.fixedSize()`: the child is proposed its ideal size on the fixed axes.
+    /// Children: `[child]`.
+    FixedSize { horizontal: bool, vertical: bool },
+    /// `.ignoresSafeArea(_, edges:)`: grows the view over the safe area on
+    /// the edges (a bit set, see [`edges`]) where it touches it. Children:
+    /// `[child]`.
+    IgnoresSafeArea { edges: u8 },
+}
+
+/// Bits of `Modifier::IgnoresSafeArea::edges`.
+pub mod edges {
+    pub const TOP: u8 = 1;
+    pub const LEADING: u8 = 2;
+    pub const BOTTOM: u8 = 4;
+    pub const TRAILING: u8 = 8;
+    pub const ALL: u8 = 15;
 }
 
 /// What a node is, with its typed properties.
@@ -82,6 +101,10 @@ pub enum Kind {
     Modified(Modifier),
     /// Unsupported input, drawn as a visible dashed box. Children: none.
     Placeholder { name: String },
+    /// `ViewThatFits(in:)`: the first child whose ideal size fits the proposal
+    /// on the checked axes, else the last. Only that child is placed.
+    /// Children: the alternatives, in order.
+    ViewThatFits { horizontal: bool, vertical: bool },
 }
 
 impl Kind {
@@ -89,7 +112,7 @@ impl Kind {
     /// allowed.
     pub fn child_count(&self) -> Option<usize> {
         match self {
-            Kind::Stack { .. } | Kind::ZStack { .. } => None,
+            Kind::Stack { .. } | Kind::ZStack { .. } | Kind::ViewThatFits { .. } => None,
             Kind::Button => Some(1),
             Kind::Modified(Modifier::Background { .. } | Modifier::Overlay { .. }) => Some(2),
             Kind::Modified(_) => Some(1),

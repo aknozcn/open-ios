@@ -40,6 +40,16 @@ pub enum Modifier {
     },
     /// An environment value; it has no layout node of its own.
     Environment(EnvValue),
+    /// `.layoutPriority(n)`.
+    LayoutPriority(f32),
+    FixedSize {
+        horizontal: bool,
+        vertical: bool,
+    },
+    /// Edges as a bit set (`scene::edges`).
+    IgnoresSafeArea {
+        edges: u8,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -86,6 +96,12 @@ pub enum NodeKind {
     /// Unsupported input, drawn as a visible dashed box.
     Placeholder {
         name: String,
+    },
+    /// `ViewThatFits(in:)`.
+    ViewThatFits {
+        horizontal: bool,
+        vertical: bool,
+        children: Vec<Node>,
     },
 }
 
@@ -172,6 +188,17 @@ impl Node {
             NodeKind::Placeholder { name } => {
                 (Kind::Placeholder { name: name.clone() }, Vec::new())
             }
+            NodeKind::ViewThatFits {
+                horizontal,
+                vertical,
+                children,
+            } => (
+                Kind::ViewThatFits {
+                    horizontal: *horizontal,
+                    vertical: *vertical,
+                },
+                children.iter().collect(),
+            ),
         };
         let children: Vec<NodeId> = views.iter().map(|v| v.lower(next, ops)).collect();
         if let Some(Op::Create(node)) = ops.get_mut(slot) {
@@ -218,6 +245,20 @@ impl Modifier {
             Modifier::Opacity(opacity) => (SceneModifier::Opacity(*opacity), None),
             Modifier::Offset { x, y } => (SceneModifier::Offset { x: *x, y: *y }, None),
             Modifier::Environment(value) => (SceneModifier::Environment(*value), None),
+            Modifier::LayoutPriority(value) => (SceneModifier::LayoutPriority(*value), None),
+            Modifier::FixedSize {
+                horizontal,
+                vertical,
+            } => (
+                SceneModifier::FixedSize {
+                    horizontal: *horizontal,
+                    vertical: *vertical,
+                },
+                None,
+            ),
+            Modifier::IgnoresSafeArea { edges } => {
+                (SceneModifier::IgnoresSafeArea { edges: *edges }, None)
+            }
         }
     }
 }

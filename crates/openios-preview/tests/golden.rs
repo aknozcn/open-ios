@@ -280,3 +280,28 @@ fn missing_golden_fails_without_creating_it() {
     assert!(check_golden(&golden, &png, false).is_err());
     assert!(!golden.exists());
 }
+
+#[test]
+fn layout_priority() {
+    snapshot("20-layout-priority");
+}
+
+#[test]
+fn fixed_size() {
+    snapshot("21-fixed-size");
+}
+
+#[test]
+fn text_truncation() {
+    snapshot("22-text-truncation");
+}
+
+#[test]
+fn view_that_fits() {
+    snapshot("23-view-that-fits");
+}
+
+#[test]
+fn ignores_safe_area() {
+    snapshot("24-ignores-safe-area");
+}

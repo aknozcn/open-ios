@@ -460,6 +460,7 @@ impl<'a> Evaluator<'a> {
             "Color" => self.rgb(suffix).map(|color| NodeKind::Color(color.into())),
             "Button" => return self.button(span, suffix),
             "Divider" => self.divider(suffix),
+            "ViewThatFits" => self.view_that_fits(suffix),
             _ => return self.unsupported_view(call, name),
         };
         match kind {
@@ -537,6 +538,38 @@ impl<'a> Evaluator<'a> {
                 alignment,
                 children,
             },
+        })
+    }
+
+    /// `ViewThatFits { ... }` or `ViewThatFits(in: .horizontal) { ... }`.
+    fn view_that_fits(&mut self, suffix: Syntax) -> Option<NodeKind> {
+        let arguments = self.arguments(suffix)?;
+        let lambda = arguments.closure?;
+        let (mut horizontal, mut vertical) = (true, true);
+        match arguments.values[..] {
+            [] => {}
+            [(Some("in"), value)] => {
+                let items = if value.kind() == "array_literal" {
+                    named_children(value)
+                } else {
+                    vec![value]
+                };
+                (horizontal, vertical) = (false, false);
+                for item in items {
+                    match member_of(self.text(item), &["Axis.Set", "Axis"])? {
+                        "horizontal" => horizontal = true,
+                        "vertical" => vertical = true,
+                        _ => return None,
+                    }
+                }
+            }
+            _ => return None,
+        }
+        let children = self.closure(lambda)?;
+        Some(NodeKind::ViewThatFits {
+            horizontal,
+            vertical,
+            children,
         })
     }
 

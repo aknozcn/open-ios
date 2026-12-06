@@ -62,6 +62,14 @@ final class Node {
         case opacity(Float)
         /// Moves the child without changing its layout size.
         case offset(x: Float, y: Float)
+        /// `.layoutPriority`: read by the enclosing stack.
+        case layoutPriority(Float)
+        /// `.fixedSize`: ideal size on the fixed axes.
+        case fixedSize(horizontal: Bool, vertical: Bool)
+        /// Edge bits as in `Edge.Set`: grows over the safe area where the view touches it.
+        case ignoresSafeArea(UInt8)
+        /// The first child whose ideal size fits on the checked axes; only it is laid out.
+        case viewThatFits(horizontal: Bool, vertical: Bool)
     }
     let kind: Kind
     var children: [Node]
