@@ -77,6 +77,7 @@ enum WireModifier: Equatable {
     case layoutPriority(Float)
     case fixedSize(horizontal: Bool, vertical: Bool)
     case ignoresSafeArea(edges: UInt8)
+    case alignmentGuide(axis: WireAxis, key: Float, offset: Float, width: Float, height: Float)
 }
 
 enum WireGridSize: Equatable {
@@ -341,6 +342,13 @@ bytes.append(contentsOf: utf8)
         case .ignoresSafeArea(let f_edges):
             putU8(10)
             putU8(f_edges)
+        case .alignmentGuide(let f_axis, let f_key, let f_offset, let f_width, let f_height):
+            putU8(11)
+            put(f_axis)
+            putF32(f_key)
+            putF32(f_offset)
+            putF32(f_width)
+            putF32(f_height)
         }
     }
 

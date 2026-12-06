@@ -296,6 +296,7 @@ enum _OIRuntime {
             case .scrollView: kind = "scrollview"
             case .lazyStack(let v, _, _): kind = v ? "lazyvstack" : "lazyhstack"
             case .grid(let v, _, _, _): kind = v ? "lazyvgrid" : "lazyhgrid"
+            case .alignmentGuide: kind = "guide"
             }
             let f = frame(of: n) ?? (0, 0, 0, 0)
             out.append("FRAME|\(kind)|\(f.x)|\(f.y)|\(f.w)|\(f.h)|\(text)")

@@ -330,3 +330,13 @@ fn lazy_grids() {
 fn scroll_options() {
     snapshot("44-scroll-options");
 }
+
+#[test]
+fn baseline_alignment() {
+    snapshot("25-baseline-alignment");
+}
+
+#[test]
+fn alignment_guides() {
+    snapshot("26-alignment-guide");
+}

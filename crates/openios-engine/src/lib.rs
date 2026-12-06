@@ -10,6 +10,7 @@ pub mod diag;
 pub mod display;
 pub mod dump;
 pub mod fonts;
+pub mod icons;
 pub mod layout;
 pub mod render;
 pub mod scene;
@@ -20,6 +21,10 @@ pub mod wire;
 pub use device::{Device, DeviceInfo};
 pub use diag::{Diagnostic, Diagnostics, Severity};
 pub use layout::{LayoutNode, Rect};
+
+/// Licence notices for everything bundled in the engine (Phosphor icons,
+/// Inter font). A front end can print this for a `--licenses` flag.
+pub const THIRD_PARTY_NOTICES: &str = include_str!("../../../THIRD_PARTY_NOTICES");
 
 /// Why layout or rendering failed.
 #[derive(Debug, thiserror::Error)]

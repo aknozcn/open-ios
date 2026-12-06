@@ -34,10 +34,48 @@ pub struct Stack<'a> {
 /// The result of dividing a stack's proposal among its children.
 pub struct Allocation {
     pub size: Size,
+    axis: Axis,
     /// Per child, the proposal it was last measured with and the result.
     items: Vec<(Proposal, Size)>,
     /// Space before each child; zero for the first.
     gaps: Vec<f32>,
+    /// With guide alignment: each child's offset across the stack, and the
+    /// guide value the children are lined up on.
+    aligned: Option<(Vec<f32>, f32)>,
+}
+
+impl Allocation {
+    /// The proposal and size of child `index`.
+    pub(super) fn item(&self, index: usize) -> (Proposal, Size) {
+        self.items[index]
+    }
+
+    /// The guide value the children were lined up on, with guide alignment.
+    pub(super) fn line(&self) -> Option<f32> {
+        self.aligned.as_ref().map(|(_, line)| *line)
+    }
+
+    /// Where child `index` starts along the stack.
+    pub(super) fn along_offset(&self, index: usize) -> f32 {
+        let mut offset = 0.0;
+        for i in 0..=index {
+            offset += self.gaps[i];
+            if i < index {
+                offset += self.axis.order(self.items[i].1.w, self.items[i].1.h).0;
+            }
+        }
+        offset
+    }
+
+    /// Where child `index` starts across the stack, for the alignment `key`.
+    pub(super) fn cross_offset(&self, index: usize, stack: Size, child: Size, key: f32) -> f32 {
+        if let Some((offsets, _)) = &self.aligned {
+            return offsets[index];
+        }
+        let (_, room) = self.axis.order(stack.w, stack.h);
+        let (_, used) = self.axis.order(child.w, child.h);
+        (room - used) * super::guides::plain(key)
+    }
 }
 
 impl Layout<'_> {
@@ -54,7 +92,8 @@ impl Layout<'_> {
                 | Modifier::Opacity(_)
                 | Modifier::Offset { .. }
                 | Modifier::Environment(_)
-                | Modifier::LayoutPriority(_),
+                | Modifier::LayoutPriority(_)
+                | Modifier::AlignmentGuide { .. },
             ) => node.children.first().is_some_and(|&c| self.spacer_like(c)),
             _ => false,
         }
@@ -122,11 +161,32 @@ impl Layout<'_> {
             length += a;
             breadth = breadth.max(c);
         }
+        // Baselines and `.alignmentGuide` line the children up by guide values.
+        let mut aligned = None;
+        if self.stack_needs_guides(&stack) {
+            let (cross, key) = match axis {
+                Axis::Horizontal => (Axis::Vertical, stack.alignment.y),
+                Axis::Vertical => (Axis::Horizontal, stack.alignment.x),
+            };
+            let mut guides = Vec::with_capacity(children.len());
+            for (&child, (proposal, _)) in children.iter().zip(&items) {
+                guides.push(self.guide(child, *proposal, &env, cross, key)?);
+            }
+            let line = guides.iter().copied().fold(0.0, f32::max);
+            let offsets: Vec<f32> = guides.iter().map(|g| line - g).collect();
+            breadth = 0.0;
+            for (offset, (_, size)) in offsets.iter().zip(&items) {
+                breadth = breadth.max(offset + axis.order(size.w, size.h).1);
+            }
+            aligned = Some((offsets, line));
+        }
         let (w, h) = axis.order(length.max(0.0), breadth);
         Ok(Allocation {
             size: Size { w, h },
+            axis,
             items,
             gaps,
+            aligned,
         })
     }
 
@@ -207,16 +267,21 @@ impl Layout<'_> {
         env: &Env,
     ) -> Result<Vec<LayoutNode>, EngineError> {
         let allocation = self.allocate(stack, proposal, env)?;
+        let offsets = allocation.aligned.as_ref().map(|(o, _)| o.clone());
         let env = env.within(Some(stack.axis));
         let mut offset = 0.0;
         let mut placed = Vec::with_capacity(stack.children.len());
         let items = allocation.items.into_iter().zip(allocation.gaps);
-        for (&child, ((proposal, size), gap)) in stack.children.iter().zip(items) {
+        for (index, (&child, ((proposal, size), gap))) in
+            stack.children.iter().zip(items).enumerate()
+        {
             offset += gap;
             let (x, y) = bounds.aligned(size, stack.alignment);
-            let origin = match stack.axis {
-                Axis::Horizontal => (bounds.x + offset, y),
-                Axis::Vertical => (x, bounds.y + offset),
+            let origin = match (stack.axis, &offsets) {
+                (Axis::Horizontal, Some(o)) => (bounds.x + offset, bounds.y + o[index]),
+                (Axis::Vertical, Some(o)) => (bounds.x + o[index], bounds.y + offset),
+                (Axis::Horizontal, None) => (bounds.x + offset, y),
+                (Axis::Vertical, None) => (x, bounds.y + offset),
             };
             placed.push(self.place(child, origin, proposal, &env)?);
             offset += stack.axis.order(size.w, size.h).0;
