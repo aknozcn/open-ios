@@ -23,10 +23,12 @@ use std::time::Instant;
 use openios_engine::compose::{Compositor, Frame, Input};
 use openios_engine::diag::Diagnostics;
 use openios_engine::display::{paint_frame, rasterize};
-use openios_engine::layout::layout_root;
+use openios_engine::geometry::{Report, Tracker};
+use openios_engine::layout::{layout_root_with, LayoutCallbacks};
 use openios_engine::scene::Scene;
 use openios_engine::{dump, wire, Device, DeviceInfo, LayoutNode};
 
+use crate::layout_abi::{Callbacks, MeasureFn, PlaceFn};
 use crate::{present, OiHost};
 
 /// `oi_scene_input` kind: a wheel or touchpad scroll.
@@ -49,6 +51,12 @@ pub struct SceneState {
     dirty: bool,
     diagnostics: Vec<String>,
     last_error: String,
+    /// The front-end's custom layouts (see `layout_abi`).
+    callbacks: Option<Callbacks>,
+    /// Which `GeometryReader` proxy the front-end built its content for.
+    geometry: Tracker,
+    /// Readers whose proxy changed, not yet taken by the front-end.
+    pending_geometry: Vec<Report>,
 }
 
 impl SceneState {
@@ -65,6 +73,9 @@ impl SceneState {
             dirty: false,
             diagnostics: Vec::new(),
             last_error: String::new(),
+            callbacks: None,
+            geometry: Tracker::new(),
+            pending_geometry: Vec::new(),
         }
     }
 }
@@ -130,14 +141,27 @@ fn render(host: &OiHost) -> i32 {
     // A layout pass only when the scene changed; scrolling only repaints.
     if state.dirty || state.frame.is_none() {
         let mut diags = Diagnostics::new("scene");
-        let fresh = layout_root(&state.scene, &state.device, text.system(), &mut diags).and_then(
-            |layout| {
-                let frame = paint_frame(&layout, &state.device, text.system())?;
-                Ok((layout, frame))
-            },
-        );
+        let callbacks = state.callbacks;
+        let hooks = callbacks.as_ref().map(|c| c as &dyn LayoutCallbacks);
+        let fresh = layout_root_with(
+            &state.scene,
+            &state.device,
+            text.system(),
+            &mut diags,
+            hooks,
+        )
+        .and_then(|layout| {
+            let frame = paint_frame(&layout, &state.device, text.system())?;
+            Ok((layout, frame))
+        });
         match fresh {
             Ok((layout, frame)) => {
+                // GeometryReaders whose content must be rebuilt for a new
+                // proxy: the front-end takes them with `oi_scene_geometry_next`.
+                for report in state.geometry.changed(&layout, &state.device, &mut diags) {
+                    state.pending_geometry.retain(|p| p.id != report.id);
+                    state.pending_geometry.push(report);
+                }
                 state.diagnostics = diags
                     .into_vec()
                     .iter()
@@ -460,6 +484,85 @@ pub unsafe extern "C" fn oi_scene_dump(host: *mut OiHost, buf: *mut u8, cap: usi
             None => 0,
         },
         Err(_) => 0,
+    })
+}
+
+/// Registers the functions that run custom `Layout` containers (see the
+/// `layout_abi` module for the contract); null `measure` or `place` removes
+/// them. The scene is laid out again at the next `oi_scene_render`. Returns 0.
+///
+/// # Safety
+/// `host` from `oi_host_create`; the functions and `ctx` stay valid until they
+/// are replaced or the host is stopped.
+#[no_mangle]
+pub unsafe extern "C" fn oi_scene_set_layout_callbacks(
+    host: *mut OiHost,
+    measure: Option<MeasureFn>,
+    place: Option<PlaceFn>,
+    ctx: *mut std::ffi::c_void,
+) -> i32 {
+    // SAFETY: caller guarantees `host` is live.
+    let Some(host) = (unsafe { host.as_ref() }) else {
+        return -1;
+    };
+    guarded(-9, || {
+        let Ok(mut state) = host.scene.lock() else {
+            return -2;
+        };
+        state.callbacks = match (measure, place) {
+            (Some(measure), Some(place)) => Some(Callbacks {
+                measure,
+                place,
+                ctx,
+            }),
+            _ => None,
+        };
+        state.dirty = true;
+        0
+    })
+}
+
+/// Takes the next `GeometryReader` whose proxy changed in the last layout
+/// pass (and was not taken yet): returns its scene node id and writes eight
+/// floats to `out`: width, height, x and y of the frame in screen space, then
+/// the safe area insets top, leading, bottom, trailing. Returns 0 when there
+/// is none (the readers are settled). The front-end rebuilds the content of
+/// each reader it takes from these values, commits, and renders again; the
+/// engine stops reporting after 8 such rounds and says so in the diagnostics.
+///
+/// # Safety
+/// `host` from `oi_host_create`; `out` is null or points to eight writable floats.
+#[no_mangle]
+pub unsafe extern "C" fn oi_scene_geometry_next(host: *mut OiHost, out: *mut f32) -> u64 {
+    // SAFETY: caller guarantees `host` is live.
+    let Some(host) = (unsafe { host.as_ref() }) else {
+        return 0;
+    };
+    if out.is_null() {
+        return 0;
+    }
+    guarded(0, || {
+        let Ok(mut state) = host.scene.lock() else {
+            return 0;
+        };
+        if state.pending_geometry.is_empty() {
+            return 0;
+        }
+        let report = state.pending_geometry.remove(0);
+        let p = report.proxy;
+        let values = [
+            p.size.0,
+            p.size.1,
+            p.origin.0,
+            p.origin.1,
+            p.safe.top,
+            p.safe.leading,
+            p.safe.bottom,
+            p.safe.trailing,
+        ];
+        // SAFETY: `out` is non-null and the caller guarantees eight floats.
+        unsafe { std::ptr::copy_nonoverlapping(values.as_ptr(), out, 8) };
+        report.id
     })
 }
 

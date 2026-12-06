@@ -8,6 +8,7 @@
 // The C ABI needs raw pointers; every unsafe block states its contract.
 #![allow(unsafe_code)]
 
+mod layout_abi;
 pub mod live;
 mod scene_abi;
 mod shared;
