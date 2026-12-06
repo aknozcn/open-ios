@@ -1,2 +1,3 @@
 # Build order of the runtime modules (one folder per module under Sources/).
 SwiftUI
+SwiftData
