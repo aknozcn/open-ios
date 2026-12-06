@@ -1,5 +1,6 @@
 //! Syntax tree → [`Node`] tree, evaluating literals only (spec §5).
 
+mod chrome;
 mod controls;
 mod guide_expr;
 mod literal;
@@ -38,6 +39,7 @@ pub(crate) fn eval_file(
         source,
         diags,
         state: State::default(),
+        chrome: chrome::Pending::default(),
     };
     let root = tree.root_node();
     if root.has_error() {
@@ -154,6 +156,9 @@ struct Evaluator<'a> {
     diags: &'a mut Diagnostics,
     /// `@State` properties of the view being evaluated.
     state: State<'a>,
+    /// What a `NavigationStack` or `TabView` reads from the modifiers of the
+    /// views inside it.
+    chrome: chrome::Pending,
 }
 
 impl<'a> Evaluator<'a> {
@@ -469,6 +474,11 @@ impl<'a> Evaluator<'a> {
                     None => self.bad_arguments(name, span),
                 }
             }
+            "NavigationStack" | "NavigationView" => {
+                return self.navigation_stack(name, span, suffix)
+            }
+            "NavigationLink" => return self.navigation_link(span, suffix),
+            "TabView" => return self.tab_view(span, suffix),
             "LazyVStack" | "LazyHStack" => self.lazy_stack(name, span, suffix),
             "LazyVGrid" | "LazyHGrid" => self.grid(name, span, suffix),
             _ => return self.unsupported_view(call, name),

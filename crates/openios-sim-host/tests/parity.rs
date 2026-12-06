@@ -26,12 +26,20 @@ use std::process::Command;
 
 /// `(fixture, node, A vs B, reason)`. Every entry starts with `known difference:`
 /// in the report. Class (b) = interpreter, class (c) = engine gap.
-const KNOWN: &[(&str, &str, &str, &str)] = &[(
-    "sim/07-graph/observable",
-    "node 0 (the whole panel)",
-    "A Placeholder 40.3x30.3 vs B Text 70.7x20.7",
-    "class (b): the interpreter cannot evaluate `@State` holding an `@Observable` model and shows a placeholder",
-)];
+const KNOWN: &[(&str, &str, &str, &str)] = &[
+    (
+        "sim/07-graph/observable",
+        "node 0 (the whole panel)",
+        "A Placeholder 40.3x30.3 vs B Text 70.7x20.7",
+        "class (b): the interpreter cannot evaluate `@State` holding an `@Observable` model and shows a placeholder",
+    ),
+    (
+        "sim/07-graph/navpath",
+        "node 0 (the root text)",
+        "A Placeholder 40.3x30.3 vs B Text 64.0x20.7",
+        "class (b): the interpreter cannot evaluate `@State` holding a `NavigationPath` (`path.count`) and shows a placeholder",
+    ),
+];
 
 fn swiftc_available() -> bool {
     Command::new("swiftc")

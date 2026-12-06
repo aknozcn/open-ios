@@ -62,6 +62,12 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// The source text of the literal initial value of the `@State` property `name`.
+    pub(super) fn state_literal(&self, name: &str) -> Option<&'a str> {
+        let range = self.state.values.get(name)?;
+        self.source.get(range.clone())
+    }
+
     /// The initial value if `node` names a `@State` property, else `node`.
     /// Anything unknown stays as it is and is diagnosed where it is used.
     pub(super) fn resolve<'t>(&self, node: Syntax<'t>) -> Syntax<'t> {

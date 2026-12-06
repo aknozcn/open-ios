@@ -475,3 +475,56 @@ fn scroll_and_grid_kinds_round_trip_with_their_wire_tags() {
     assert_eq!(kind_tag(kinds[1].clone()), 21);
     assert_eq!(kind_tag(kinds[2].clone()), 22);
 }
+
+#[test]
+fn chrome_kinds_round_trip_with_their_wire_tags() {
+    use crate::scene::ModalStyle;
+    let kinds = [
+        Kind::NavPage {
+            title: Some("Home".into()),
+            large: true,
+            leading: true,
+            trailing: false,
+        },
+        Kind::NavBack { label: None },
+        Kind::TabView { selected: 2 },
+        Kind::TabItem {
+            title: "Search".into(),
+            icon: Some("magnifyingglass".into()),
+            selected: true,
+        },
+        Kind::Modal {
+            style: ModalStyle::ActionSheet,
+            detent: 0.5,
+            dismiss: true,
+        },
+        Kind::Dialog {
+            action_sheet: false,
+            title: true,
+            message: true,
+            cancel_last: false,
+        },
+    ];
+    let ops: Vec<Op> = kinds
+        .iter()
+        .enumerate()
+        .map(|(i, kind)| Op::Create(node(i as u64 + 1, kind.clone(), &[])))
+        .collect();
+    let original = Transaction { ops };
+    assert_eq!(decode(&encode(&original).unwrap()).unwrap(), original);
+    // Tags 50 to 55 are part of the contract with the Swift runtime.
+    let kind_tag = |kind: Kind| {
+        encode(&Transaction {
+            ops: vec![Op::SetProps {
+                id: 1,
+                kind,
+                span: SPAN,
+                view_name: None,
+            }],
+        })
+        .unwrap()[12 + 1 + 8]
+    };
+    for (i, kind) in kinds.iter().enumerate() {
+        assert_eq!(kind_tag(kind.clone()), 50 + i as u8);
+    }
+}

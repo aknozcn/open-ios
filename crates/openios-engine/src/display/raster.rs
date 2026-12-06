@@ -5,6 +5,7 @@ use tiny_skia::{
 };
 
 use super::{DisplayList, Op, Shape};
+use crate::icons;
 use crate::layout::Rect;
 use crate::style::{Color, Font};
 use crate::text::{TextOptions, TextSystem};
@@ -220,6 +221,31 @@ pub fn rasterize(
                     return Err(unbalanced());
                 };
                 offset = before;
+            }
+            Op::Icon {
+                origin,
+                size,
+                bold,
+                rgba,
+                name,
+            } => {
+                let weight = if *bold {
+                    icons::Weight::Bold
+                } else {
+                    icons::Weight::Regular
+                };
+                let path = icons::lookup(name, weight).and_then(|icon| {
+                    icon.to_path_at(origin.0 + offset.0, origin.1 + offset.1, *size)
+                });
+                if let Some(path) = path {
+                    target.fill_path(
+                        &path,
+                        &paint_of(*rgba),
+                        FillRule::Winding,
+                        Transform::from_scale(scale, scale),
+                        None,
+                    );
+                }
             }
             Op::PushScroll { .. } | Op::PopScroll => {
                 return Err(EngineError::Render(

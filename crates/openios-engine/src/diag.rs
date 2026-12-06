@@ -22,6 +22,9 @@ pub const INVALID_DIMENSION: &str = "OI3003";
 pub const LAZY_APPROXIMATED: &str = "OI3050";
 /// `ScrollViewReader` / `scrollTo` and similar: accepted, no effect.
 pub const SCROLL_UNSUPPORTED: &str = "OI3051";
+/// A navigation link, or a presentation whose state is not a literal: the
+/// static preview shows the root view and what is presented by a literal.
+pub const NAVIGATION_STATIC: &str = "OI3060";
 /// The parser or renderer failed.
 pub const INTERNAL_ERROR: &str = "OI9001";
 /// An output file could not be written.

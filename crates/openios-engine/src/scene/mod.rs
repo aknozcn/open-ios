@@ -11,11 +11,13 @@ use std::collections::{HashMap, HashSet};
 
 use crate::style::{ColorValue, EnvValue};
 
+mod chrome;
 mod grid;
 pub mod nested;
 mod props;
 mod scroll;
 
+pub use chrome::ModalStyle;
 pub use grid::{GridSize, GridTrack};
 pub use props::{Alignment, Axis, FrameDim, Insets, ShapeKind, Span};
 pub use scroll::truncated_row_id;
@@ -155,6 +157,51 @@ pub enum Kind {
         spacing: Option<f32>,
         alignment: Alignment,
     },
+    /// A page of a `NavigationStack`: the engine draws the navigation bar
+    /// (inline title, or a large title under the bar) and places the content
+    /// below it. `leading` and `trailing` say whether bar item views follow
+    /// the content in the children. Children: `[content, leading?, trailing?]`.
+    NavPage {
+        title: Option<String>,
+        large: bool,
+        leading: bool,
+        trailing: bool,
+    },
+    /// The back button's chevron and label. It is drawn in the tint color; wrap
+    /// it in a [`Kind::Button`] to make it tappable. Children: none.
+    NavBack { label: Option<String> },
+    /// `TabView`: the shown tab's content above a tab bar. Children:
+    /// `[content, tab button 0, tab button 1, ...]` (buttons wrapping
+    /// [`Kind::TabItem`]); `selected` is the index of the tab shown.
+    TabView { selected: u32 },
+    /// One entry of the tab bar. `icon` is an SF Symbol name (drawn with the
+    /// stand-in icon set). Wrap it in a [`Kind::Button`]. Children: none.
+    TabItem {
+        title: String,
+        icon: Option<String>,
+        selected: bool,
+    },
+    /// A presentation (`sheet`, `fullScreenCover`, `alert`,
+    /// `confirmationDialog`) over the whole screen. Taps never reach `base`
+    /// while the modal is shown. `detent` is a sheet's height as a fraction
+    /// of the screen (0 = the full height). With `dismiss`, a tap outside the
+    /// presented view hits the modal node itself. Children: `[base,
+    /// presented]`.
+    Modal {
+        style: ModalStyle,
+        detent: f32,
+        dismiss: bool,
+    },
+    /// The body of an alert or confirmation dialog: the engine draws the card,
+    /// the separators and the button rows. Children: `[title?, message?,
+    /// buttons...]`; the last button is the cancel button of an action sheet
+    /// when `cancel_last` is set.
+    Dialog {
+        action_sheet: bool,
+        title: bool,
+        message: bool,
+        cancel_last: bool,
+    },
 }
 
 /// A lazy container lays out this many children at most (v1 is eager).
@@ -175,6 +222,12 @@ impl Kind {
             | Kind::LazyStack { .. }
             | Kind::Grid { .. } => None,
             Kind::Button | Kind::Scroll { .. } => Some(1),
+            Kind::NavPage {
+                leading, trailing, ..
+            } => Some(1 + usize::from(*leading) + usize::from(*trailing)),
+            Kind::Modal { .. } => Some(2),
+            Kind::TabView { .. } | Kind::Dialog { .. } => None,
+            Kind::NavBack { .. } | Kind::TabItem { .. } => Some(0),
             Kind::Modified(Modifier::Background { .. } | Modifier::Overlay { .. }) => Some(2),
             Kind::Modified(_) => Some(1),
             Kind::Text { .. }

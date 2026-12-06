@@ -217,7 +217,7 @@ fn unsupported_controls_stay_visible() {
     snapshot_with(
         "19-unsupported-controls",
         &[
-            "OI2001", "OI2001", "OI2001", "OI2002", "OI2002", "OI2003", "OI2003", "OI2003",
+            "OI2001", "OI2001", "OI2001", "OI2002", "OI2002", "OI2003", "OI2003",
         ],
     );
 }
@@ -339,4 +339,39 @@ fn baseline_alignment() {
 #[test]
 fn alignment_guides() {
     snapshot("26-alignment-guide");
+}
+
+#[test]
+fn navigation_large_title() {
+    snapshot_with("60-navigation", &["OI3060"]);
+}
+
+#[test]
+fn navigation_inline_title() {
+    snapshot("61-navigation-inline");
+}
+
+#[test]
+fn tab_view() {
+    snapshot("62-tabview");
+}
+
+#[test]
+fn sheet() {
+    snapshot("63-sheet");
+}
+
+#[test]
+fn alert() {
+    snapshot("64-alert");
+}
+
+#[test]
+fn confirmation_dialog() {
+    snapshot("65-confirmation-dialog");
+}
+
+#[test]
+fn tabs_with_navigation() {
+    snapshot_with("66-tabs-navigation", &["OI3060"]);
 }

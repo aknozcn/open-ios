@@ -138,6 +138,13 @@ pub enum NodeKind {
         alignment: Alignment,
         children: Vec<Node>,
     },
+    /// A navigation or presentation node (`Kind::NavPage`, `Kind::TabView`,
+    /// `Kind::Modal`, ...) with its children in scene order. `kind` must be one
+    /// of those kinds; its child count is checked when the scene is committed.
+    Chrome {
+        kind: Kind,
+        children: Vec<Node>,
+    },
 }
 
 impl Node {
@@ -277,6 +284,7 @@ impl Node {
                 },
                 children.iter().collect(),
             ),
+            NodeKind::Chrome { kind, children } => (kind.clone(), children.iter().collect()),
         };
         let children: Vec<NodeId> = views.iter().map(|v| v.lower(next, ops)).collect();
         if let Some(Op::Create(node)) = ops.get_mut(slot) {

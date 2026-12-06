@@ -3,7 +3,7 @@
 use super::{DisplayList, Op, Shape};
 use crate::compose::{self, Compositor, Frame};
 use crate::device::DeviceInfo;
-use crate::layout::{Content, LayoutNode, Rect};
+use crate::layout::{Content, Deco, LayoutNode, Rect};
 use crate::render::status_bar;
 use crate::scene::ShapeKind;
 use crate::style::Color;
@@ -88,6 +88,17 @@ fn walk(node: &LayoutNode, ops: &mut Vec<Op>) {
             ops.push(Op::PopClip);
             return;
         }
+        Content::Chrome(chrome) => {
+            for slot in 0..=node.children.len() {
+                for (_, deco) in chrome.decos.iter().filter(|(at, _)| *at == slot) {
+                    deco_op(deco, ops);
+                }
+                if let Some(child) = node.children.get(slot) {
+                    walk(child, ops);
+                }
+            }
+            return;
+        }
         Content::Scroll(_) => {
             ops.push(Op::PushScroll { region: node.node });
             node.children.iter().for_each(|child| walk(child, ops));
@@ -140,4 +151,45 @@ fn walk(node: &LayoutNode, ops: &mut Vec<Op>) {
         }
     }
     node.children.iter().for_each(|child| walk(child, ops));
+}
+
+/// What a chrome node draws itself.
+fn deco_op(deco: &Deco, ops: &mut Vec<Op>) {
+    match deco {
+        Deco::Rect {
+            rect: frame,
+            radius,
+            color,
+        } => ops.push(if *radius > 0.0 {
+            Op::FillRRect {
+                rect: rect(*frame),
+                radius: *radius,
+                rgba: rgba(*color),
+            }
+        } else {
+            Op::FillShape {
+                rect: rect(*frame),
+                shape: Shape::Rectangle,
+                rgba: rgba(*color),
+            }
+        }),
+        Deco::Text {
+            block,
+            origin,
+            color,
+        } => ops.extend(text_op(block, *origin, *color)),
+        Deco::Icon {
+            name,
+            bold,
+            origin,
+            size,
+            color,
+        } => ops.push(Op::Icon {
+            origin: *origin,
+            size: *size,
+            bold: *bold,
+            rgba: rgba(*color),
+            name: name.clone(),
+        }),
+    }
 }

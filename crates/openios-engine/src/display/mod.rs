@@ -26,6 +26,7 @@
 //! | 12 StrokeRRect | f32 x, y, w, h, radius, line width; rgba |
 //! | 13 PushScroll (v3) | u64 region (the scene node id of the scroll view) |
 //! | 14 PopScroll (v3) | |
+//! | 19 Icon (v3) | f32 x, y, size (the icon's square box); u8 bold; rgba; u32 length; UTF-8 SF Symbol name |
 //! | 15 to 18 | reserved (PushLayer, PopLayer, PushTransform, PopTransform); not implemented |
 //!
 //! `PushScroll`/`PopScroll` wrap content drawn in content coordinates. The
@@ -161,12 +162,25 @@ pub enum Op {
         region: u64,
     },
     PopScroll,
+    /// The stand-in icon of an SF Symbol name (a `.fill` suffix selects the
+    /// solid shape), in the `size` x `size` box at `origin`. Nothing is drawn
+    /// for a name without a stand-in.
+    Icon {
+        origin: (f32, f32),
+        size: f32,
+        bold: bool,
+        rgba: [u8; 4],
+        name: String,
+    },
 }
 
 impl Op {
     /// Whether the op needs version 3.
     fn is_v3(&self) -> bool {
-        matches!(self, Op::PushScroll { .. } | Op::PopScroll)
+        matches!(
+            self,
+            Op::PushScroll { .. } | Op::PopScroll | Op::Icon { .. }
+        )
     }
 
     /// Whether version 1 can express the op.
@@ -372,6 +386,19 @@ impl DisplayList {
                     w.u64(*region);
                 }
                 Op::PopScroll => w.u8(14),
+                Op::Icon {
+                    origin,
+                    size,
+                    bold,
+                    rgba,
+                    name,
+                } => {
+                    w.u8(19);
+                    w.f32s(&[origin.0, origin.1, *size]);
+                    w.u8(u8::from(*bold));
+                    w.rgba(*rgba);
+                    w.text(name);
+                }
             }
         }
         w.0
@@ -479,6 +506,13 @@ impl DisplayList {
                 },
                 13 => Op::PushScroll { region: r.u64()? },
                 14 => Op::PopScroll,
+                19 => Op::Icon {
+                    origin: (r.f32()?, r.f32()?),
+                    size: r.f32()?,
+                    bold: r.u8()? != 0,
+                    rgba: r.rgba()?,
+                    name: r.text()?,
+                },
                 other => return Err(DisplayListError::UnknownOp(other)),
             });
         }

@@ -297,6 +297,7 @@ enum _OIRuntime {
             case .lazyStack(let v, _, _): kind = v ? "lazyvstack" : "lazyhstack"
             case .grid(let v, _, _, _): kind = v ? "lazyvgrid" : "lazyhgrid"
             case .alignmentGuide: kind = "guide"
+            case .chrome(let spec): (kind, text) = spec.dump
             }
             let f = frame(of: n) ?? (0, 0, 0, 0)
             out.append("FRAME|\(kind)|\(f.x)|\(f.y)|\(f.w)|\(f.h)|\(text)")

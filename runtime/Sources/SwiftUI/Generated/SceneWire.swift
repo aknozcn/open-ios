@@ -92,6 +92,13 @@ struct WireGridTrack: Equatable {
     var alignment: WireAlignment?
 }
 
+enum WireModalStyle: Equatable {
+    case sheet
+    case cover
+    case alert
+    case actionSheet
+}
+
 enum WireKind: Equatable {
     case text(content: String)
     case stack(axis: WireAxis, spacing: Float?, alignment: WireAlignment)
@@ -107,6 +114,12 @@ enum WireKind: Equatable {
     case scroll(horizontal: Bool, vertical: Bool, indicators: Bool, keyHash: UInt64)
     case lazyStack(axis: WireAxis, spacing: Float?, alignment: WireAlignment)
     case grid(axis: WireAxis, tracks: [WireGridTrack], spacing: Float?, alignment: WireAlignment)
+    case navPage(title: String?, large: Bool, leading: Bool, trailing: Bool)
+    case navBack(label: String?)
+    case tabView(selected: UInt32)
+    case tabItem(title: String, icon: String?, selected: Bool)
+    case modal(style: WireModalStyle, detent: Float, dismiss: Bool)
+    case dialog(actionSheet: Bool, title: Bool, message: Bool, cancelLast: Bool)
 }
 
 struct WireSceneNode: Equatable {
@@ -384,6 +397,19 @@ bytes.append(contentsOf: utf8)
         }
     }
 
+    private mutating func put(_ v: WireModalStyle) {
+        switch v {
+        case .sheet:
+            putU8(0)
+        case .cover:
+            putU8(1)
+        case .alert:
+            putU8(2)
+        case .actionSheet:
+            putU8(3)
+        }
+    }
+
     private mutating func put(_ v: WireKind) {
         switch v {
         case .text(let f_content):
@@ -466,6 +492,49 @@ bytes.append(contentsOf: utf8)
                 putU8(0)
             }
             put(f_alignment)
+        case .navPage(let f_title, let f_large, let f_leading, let f_trailing):
+            putU8(50)
+            if let o0 = f_title {
+                putU8(1)
+                putString(o0)
+            } else {
+                putU8(0)
+            }
+            putBool(f_large)
+            putBool(f_leading)
+            putBool(f_trailing)
+        case .navBack(let f_label):
+            putU8(51)
+            if let o0 = f_label {
+                putU8(1)
+                putString(o0)
+            } else {
+                putU8(0)
+            }
+        case .tabView(let f_selected):
+            putU8(52)
+            putU32(f_selected)
+        case .tabItem(let f_title, let f_icon, let f_selected):
+            putU8(53)
+            putString(f_title)
+            if let o0 = f_icon {
+                putU8(1)
+                putString(o0)
+            } else {
+                putU8(0)
+            }
+            putBool(f_selected)
+        case .modal(let f_style, let f_detent, let f_dismiss):
+            putU8(54)
+            put(f_style)
+            putF32(f_detent)
+            putBool(f_dismiss)
+        case .dialog(let f_action_sheet, let f_title, let f_message, let f_cancel_last):
+            putU8(55)
+            putBool(f_action_sheet)
+            putBool(f_title)
+            putBool(f_message)
+            putBool(f_cancel_last)
         }
     }
 

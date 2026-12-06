@@ -1,18 +1,9 @@
 import Foundation
 
-// Navigation, toolbars and presentation. Approximations (no layout engine
-// changes): a NavigationStack shows its root view under a title bar, never the
-// pushed destinations (a NavigationLink is a button that reports a note);
-// toolbar items sit in the title bar; sheets, full screen covers and alerts
-// are drawn over the view they are attached to when presented, with no
-// animation. Gestures and animations are accepted and ignored.
-
-enum _NavMeta {
-    nonisolated(unsafe) static var title: String?
-    nonisolated(unsafe) static var large = true
-    nonisolated(unsafe) static var leading: [Node] = []
-    nonisolated(unsafe) static var trailing: [Node] = []
-}
+// Toolbar types, gestures, animation and the other accepted-and-ignored
+// modifiers. NavigationStack and NavigationLink are in NavStack.swift, sheets,
+// alerts and confirmation dialogs in Presentation.swift, TabView in
+// TabBar.swift. Gestures and animations are accepted and ignored.
 
 public struct NavigationPath {
     var items: [AnyHashable] = []
@@ -21,59 +12,6 @@ public struct NavigationPath {
     public var isEmpty: Bool { items.isEmpty }
     public mutating func append<V: Hashable>(_ value: V) { items.append(AnyHashable(value)) }
     public mutating func removeLast(_ k: Int = 1) { items.removeLast(min(k, items.count)) }
-}
-
-public struct NavigationStack<Root: View>: View, _Primitive {
-    let root: Root
-    public init(@ViewBuilder root: () -> Root) { self.root = root() }
-    public init<D: MutableCollection & RandomAccessCollection & RangeReplaceableCollection>(
-        path: Binding<D>, @ViewBuilder root: () -> Root
-    ) where D.Element: Hashable {
-        self.root = root()
-    }
-    public init(path: Binding<NavigationPath>, @ViewBuilder root: () -> Root) { self.root = root() }
-    public typealias Body = Never
-    public var body: Never { fatalError() }
-    func _nodes(_ env: _Env) -> [Node] {
-        let saved = (_NavMeta.title, _NavMeta.large, _NavMeta.leading, _NavMeta.trailing)
-        _NavMeta.title = nil; _NavMeta.large = true; _NavMeta.leading = []; _NavMeta.trailing = []
-        defer { (_NavMeta.title, _NavMeta.large, _NavMeta.leading, _NavMeta.trailing) = saved }
-        let content = _oiResolve(root, env)
-        var top: [Node] = []
-        if !_NavMeta.leading.isEmpty || !_NavMeta.trailing.isEmpty {
-            let bar = Node(.stack(vertical: false, spacing: 12, cross: 0.5),
-                           _NavMeta.leading + [Node(.spacer)] + _NavMeta.trailing)
-            top.append(Node(.padding(top: 8, left: 16, bottom: 8, right: 16), [bar]))
-        }
-        if let title = _NavMeta.title {
-            let size: Float = _NavMeta.large ? 34 : 17
-            let text = Node(.text(title, size: size, weight: 700, color: env.tinted(env.color)))
-            let row = Node(.frame(w: nil, h: nil, maxW: .infinity, maxH: nil, ax: _NavMeta.large ? 0 : 0.5, ay: 0.5),
-                           [Node(.padding(top: 4, left: 16, bottom: 8, right: 16), [text])])
-            top.append(row)
-        }
-        let body = Node(.frame(w: nil, h: nil, maxW: .infinity, maxH: .infinity, ax: 0.5, ay: 0), [_oiGroup(content)])
-        return [Node(.stack(vertical: true, spacing: 0, cross: 0.5), top + [body])]
-    }
-}
-
-public struct NavigationLink<Label: View, Destination: View>: View, _Primitive {
-    let label: Label
-    public init(destination: Destination, @ViewBuilder label: () -> Label) { self.label = label() }
-    public init(@ViewBuilder destination: () -> Destination, @ViewBuilder label: () -> Label) { self.label = label() }
-    public typealias Body = Never
-    public var body: Never { fatalError() }
-    func _nodes(_ env: _Env) -> [Node] {
-        _OIContext.note("navigation", "pushed destinations are not shown")
-        return [Node(.button, [_oiGroup(_oiResolve(label, env))], action: {})]
-    }
-}
-
-extension NavigationLink where Destination == Never {
-    public init<V: Hashable>(value: V?, @ViewBuilder label: () -> Label) { self.label = label() }
-}
-extension NavigationLink where Label == Text, Destination == Never {
-    public init<V: Hashable>(_ title: LocalizedStringKey, value: V?) { label = Text(title) }
 }
 
 public enum Visibility { case automatic, visible, hidden }
@@ -158,159 +96,13 @@ public struct NavigationBarItem {
 }
 
 extension View {
-    public func navigationTitle(_ title: LocalizedStringKey) -> some View { _title(title.value) }
-    public func navigationTitle<S: StringProtocol>(_ title: S) -> some View { _title(String(title)) }
-    func _title(_ title: String) -> some View {
-        _EnvModified(content: self, apply: { $0 }, wrap: { nodes, _ in
-            _NavMeta.title = title
-            return nodes
-        })
-    }
-    public func navigationBarTitleDisplayMode(_ mode: TitleDisplayMode) -> some View {
-        _EnvModified(content: self, apply: { $0 }, wrap: { nodes, _ in
-            _NavMeta.large = mode == .large || mode == .automatic
-            return nodes
-        })
-    }
-    public func toolbar<C: ToolbarContent>(@ToolbarContentBuilder content: () -> C) -> some View {
-        let toolbar = content()
-        return _EnvModified(content: self, apply: { $0 }, wrap: { nodes, env in
-            for item in (toolbar as? _OIToolbarSource)?._oiItems(env) ?? [] {
-                if item.leading { _NavMeta.leading += item.nodes } else { _NavMeta.trailing += item.nodes }
-            }
-            return nodes
-        })
-    }
-    public func navigationDestination<D: Hashable, C: View>(
-        for data: D.Type, @ViewBuilder destination: @escaping (D) -> C
-    ) -> some View { self }
-    public func navigationDestination<C: View>(
-        isPresented: Binding<Bool>, @ViewBuilder destination: () -> C
-    ) -> some View { self }
-    public func navigationBarBackButtonHidden(_ hidden: Bool = true) -> some View { self }
     public func toolbarColorScheme(_ scheme: ColorScheme?, for bars: ToolbarPlacement...) -> some View { self }
     public func toolbarBackground<S: ShapeStyle>(_ style: S, for bars: ToolbarPlacement...) -> some View { self }
     public func toolbarBackground(_ visibility: Visibility, for bars: ToolbarPlacement...) -> some View { self }
     public func toolbar(_ visibility: Visibility, for bars: ToolbarPlacement...) -> some View { self }
 }
 
-// MARK: presentation
-
-@MainActor private func presented(
-    _ nodes: [Node], over content: [Node], dim: Bool, _ env: _Env, dismiss: @escaping () -> Void
-) -> [Node] {
-    let scrim = Node(.button, [Node(.fill(RGBA(r: 0, g: 0, b: 0, a: dim ? 100 : 0), radius: 0))], action: dismiss)
-    let page = env.values.colorScheme == .dark ? RGBA(r: 28, g: 28, b: 30, a: 255) : RGBA.white
-    let panel = Node(.layer(back: true), [_oiGroup(nodes), Node(.fill(page, radius: 14))])
-    let top = Node(.frame(w: nil, h: nil, maxW: .infinity, maxH: .infinity, ax: 0.5, ay: 1), [panel])
-    return [Node(.layer(back: false), [_oiGroup(content), scrim, top])]
-}
-
-func _oiPresenting<T>(_ isPresented: Binding<Bool>, _ data: T?) -> Binding<Bool> {
-    Binding(get: { isPresented.wrappedValue && data != nil }, set: { isPresented.wrappedValue = $0 })
-}
-
 extension View {
-    public func sheet<C: View>(
-        isPresented: Binding<Bool>, onDismiss: (() -> Void)? = nil, @ViewBuilder content: @escaping () -> C
-    ) -> some View {
-        _present(isPresented: isPresented, dim: true, content: content)
-    }
-    public func fullScreenCover<C: View>(
-        isPresented: Binding<Bool>, onDismiss: (() -> Void)? = nil, @ViewBuilder content: @escaping () -> C
-    ) -> some View {
-        _present(isPresented: isPresented, dim: false, content: content)
-    }
-    public func sheet<I: Identifiable, C: View>(
-        item: Binding<I?>, onDismiss: (() -> Void)? = nil, @ViewBuilder content: @escaping (I) -> C
-    ) -> some View {
-        _present(item: item, dim: true, content: content)
-    }
-    public func fullScreenCover<I: Identifiable, C: View>(
-        item: Binding<I?>, onDismiss: (() -> Void)? = nil, @ViewBuilder content: @escaping (I) -> C
-    ) -> some View {
-        _present(item: item, dim: false, content: content)
-    }
-
-    func _present<C: View>(isPresented: Binding<Bool>, dim: Bool, content: @escaping () -> C) -> some View {
-        _EnvModified(content: self, apply: { $0 }, wrap: { nodes, env in
-            guard isPresented.wrappedValue else { return nodes }
-            var inner = env
-            inner.values.dismiss = DismissAction { isPresented.wrappedValue = false }
-            let shown = _oiResolve(content(), inner)
-            return presented(shown, over: nodes, dim: dim, env) { isPresented.wrappedValue = false }
-        })
-    }
-
-    func _present<I: Identifiable, C: View>(item: Binding<I?>, dim: Bool, content: @escaping (I) -> C) -> some View {
-        _EnvModified(content: self, apply: { $0 }, wrap: { nodes, env in
-            guard let value = item.wrappedValue else { return nodes }
-            var inner = env
-            inner.values.dismiss = DismissAction { item.wrappedValue = nil }
-            let shown = _oiResolve(content(value), inner)
-            return presented(shown, over: nodes, dim: dim, env) { item.wrappedValue = nil }
-        })
-    }
-
-    public func alert<A: View>(
-        _ title: LocalizedStringKey, isPresented: Binding<Bool>, @ViewBuilder actions: () -> A
-    ) -> some View {
-        _alert(title.value, isPresented: isPresented, actions: actions(), message: EmptyView())
-    }
-    public func alert<A: View, M: View>(
-        _ title: LocalizedStringKey, isPresented: Binding<Bool>, @ViewBuilder actions: () -> A,
-        @ViewBuilder message: () -> M
-    ) -> some View {
-        _alert(title.value, isPresented: isPresented, actions: actions(), message: message())
-    }
-    /// Shown while `isPresented` is set and `data` is non-nil.
-    public func alert<T, A: View>(
-        _ title: LocalizedStringKey, isPresented: Binding<Bool>, presenting data: T?,
-        @ViewBuilder actions: (T) -> A
-    ) -> some View {
-        _alert(title.value, isPresented: _oiPresenting(isPresented, data), actions: data.map(actions), message: EmptyView())
-    }
-    public func alert<T, A: View, M: View>(
-        _ title: LocalizedStringKey, isPresented: Binding<Bool>, presenting data: T?,
-        @ViewBuilder actions: (T) -> A, @ViewBuilder message: (T) -> M
-    ) -> some View {
-        _alert(title.value, isPresented: _oiPresenting(isPresented, data), actions: data.map(actions), message: data.map(message))
-    }
-    public func confirmationDialog<A: View>(
-        _ title: LocalizedStringKey, isPresented: Binding<Bool>, titleVisibility: Visibility = .automatic,
-        @ViewBuilder actions: () -> A
-    ) -> some View {
-        _alert(title.value, isPresented: isPresented, actions: actions(), message: EmptyView())
-    }
-
-    func _alert<A: View, M: View>(_ title: String, isPresented: Binding<Bool>, actions: A, message: M) -> some View {
-        _EnvModified(content: self, apply: { $0 }, wrap: { nodes, env in
-            guard isPresented.wrappedValue else { return nodes }
-            var inner = env
-            inner.buttonStyle = nil
-            let heading = Node(.text(title, size: 17, weight: 600, color: env.tinted(env.color)))
-            let rows = Node(.stack(vertical: true, spacing: 8, cross: 0.5),
-                            [heading] + _oiResolve(message, inner) + _oiResolve(actions, inner))
-            let pad = Node(.padding(top: 16, left: 16, bottom: 16, right: 16), [rows])
-            let page = env.values.colorScheme == .dark ? RGBA(r: 44, g: 44, b: 46, a: 255) : RGBA(r: 250, g: 250, b: 250, a: 255)
-            let box = Node(.layer(back: true), [pad, Node(.fill(page, radius: 14))])
-            let scrim = Node(.fill(RGBA(r: 0, g: 0, b: 0, a: 100), radius: 0))
-            let center = Node(.frame(w: 270, h: nil, maxW: nil, maxH: nil, ax: 0.5, ay: 0.5), [box])
-            return [Node(.layer(back: false), [_oiGroup(nodes), scrim, _oiAligned([center], .center)])]
-        })
-    }
-
-    public func fileImporter<T>(
-        isPresented: Binding<Bool>, allowedContentTypes: [T], allowsMultipleSelection: Bool = false,
-        onCompletion: @escaping (Result<[URL], Error>) -> Void
-    ) -> some View { self }
-    public func fileImporter<T>(
-        isPresented: Binding<Bool>, allowedContentTypes: [T], onCompletion: @escaping (Result<URL, Error>) -> Void
-    ) -> some View { self }
-    public func presentationDetents(_ detents: Set<PresentationDetent>) -> some View { self }
-    public func presentationDragIndicator(_ visibility: Visibility) -> some View { self }
-    public func presentationBackground<S: ShapeStyle>(_ style: S) -> some View { self }
-    public func interactiveDismissDisabled(_ disabled: Bool = true) -> some View { self }
     public func contextMenu<M: View>(@ViewBuilder menuItems: () -> M) -> some View { self }
     public func swipeActions<T: View>(
         edge: HorizontalEdge = .trailing, allowsFullSwipe: Bool = true, @ViewBuilder content: () -> T

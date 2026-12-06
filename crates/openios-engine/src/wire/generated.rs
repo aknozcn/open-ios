@@ -362,6 +362,26 @@ pub fn decode_grid_track(r: &mut Reader) -> Result<crate::scene::GridTrack, Wire
     Ok(crate::scene::GridTrack { size: decode_grid_size(r)?, spacing: if r.bool()? { Some(r.f32()?) } else { None }, alignment: if r.bool()? { Some(decode_alignment(r)?) } else { None } })
 }
 
+pub fn encode_modal_style(w: &mut Writer, v: &crate::scene::ModalStyle) -> Result<(), WireError> {
+    match v {
+        crate::scene::ModalStyle::Sheet => w.u8(0),
+        crate::scene::ModalStyle::Cover => w.u8(1),
+        crate::scene::ModalStyle::Alert => w.u8(2),
+        crate::scene::ModalStyle::ActionSheet => w.u8(3),
+    }
+    Ok(())
+}
+
+pub fn decode_modal_style(r: &mut Reader) -> Result<crate::scene::ModalStyle, WireError> {
+    Ok(match r.u8()? {
+        0 => crate::scene::ModalStyle::Sheet,
+        1 => crate::scene::ModalStyle::Cover,
+        2 => crate::scene::ModalStyle::Alert,
+        3 => crate::scene::ModalStyle::ActionSheet,
+        tag => return Err(WireError::UnknownTag { ty: "ModalStyle", tag }),
+    })
+}
+
 pub fn encode_kind(w: &mut Writer, v: &crate::scene::Kind) -> Result<(), WireError> {
     match v {
         crate::scene::Kind::Text { content: f_content } => {
@@ -459,6 +479,58 @@ pub fn encode_kind(w: &mut Writer, v: &crate::scene::Kind) -> Result<(), WireErr
             }
             encode_alignment(w, f_alignment)?;
         }
+        crate::scene::Kind::NavPage { title: f_title, large: f_large, leading: f_leading, trailing: f_trailing } => {
+            w.u8(50);
+            match f_title {
+                Some(o0) => {
+                    w.u8(1);
+                    w.string(o0)?;
+                }
+                None => w.u8(0),
+            }
+            w.bool(*f_large);
+            w.bool(*f_leading);
+            w.bool(*f_trailing);
+        }
+        crate::scene::Kind::NavBack { label: f_label } => {
+            w.u8(51);
+            match f_label {
+                Some(o0) => {
+                    w.u8(1);
+                    w.string(o0)?;
+                }
+                None => w.u8(0),
+            }
+        }
+        crate::scene::Kind::TabView { selected: f_selected } => {
+            w.u8(52);
+            w.u32(*f_selected);
+        }
+        crate::scene::Kind::TabItem { title: f_title, icon: f_icon, selected: f_selected } => {
+            w.u8(53);
+            w.string(f_title)?;
+            match f_icon {
+                Some(o0) => {
+                    w.u8(1);
+                    w.string(o0)?;
+                }
+                None => w.u8(0),
+            }
+            w.bool(*f_selected);
+        }
+        crate::scene::Kind::Modal { style: f_style, detent: f_detent, dismiss: f_dismiss } => {
+            w.u8(54);
+            encode_modal_style(w, f_style)?;
+            w.f32(*f_detent);
+            w.bool(*f_dismiss);
+        }
+        crate::scene::Kind::Dialog { action_sheet: f_action_sheet, title: f_title, message: f_message, cancel_last: f_cancel_last } => {
+            w.u8(55);
+            w.bool(*f_action_sheet);
+            w.bool(*f_title);
+            w.bool(*f_message);
+            w.bool(*f_cancel_last);
+        }
     }
     Ok(())
 }
@@ -479,6 +551,12 @@ pub fn decode_kind(r: &mut Reader) -> Result<crate::scene::Kind, WireError> {
         20 => crate::scene::Kind::Scroll { horizontal: r.bool()?, vertical: r.bool()?, indicators: r.bool()?, key_hash: r.u64()? },
         21 => crate::scene::Kind::LazyStack { axis: decode_axis(r)?, spacing: if r.bool()? { Some(r.f32()?) } else { None }, alignment: decode_alignment(r)? },
         22 => crate::scene::Kind::Grid { axis: decode_axis(r)?, tracks: { let n = r.count(7)?; let mut items = Vec::with_capacity(n); for _ in 0..n { items.push(decode_grid_track(r)?); } items }, spacing: if r.bool()? { Some(r.f32()?) } else { None }, alignment: decode_alignment(r)? },
+        50 => crate::scene::Kind::NavPage { title: if r.bool()? { Some(r.string()?) } else { None }, large: r.bool()?, leading: r.bool()?, trailing: r.bool()? },
+        51 => crate::scene::Kind::NavBack { label: if r.bool()? { Some(r.string()?) } else { None } },
+        52 => crate::scene::Kind::TabView { selected: r.u32()? },
+        53 => crate::scene::Kind::TabItem { title: r.string()?, icon: if r.bool()? { Some(r.string()?) } else { None }, selected: r.bool()? },
+        54 => crate::scene::Kind::Modal { style: decode_modal_style(r)?, detent: r.f32()?, dismiss: r.bool()? },
+        55 => crate::scene::Kind::Dialog { action_sheet: r.bool()?, title: r.bool()?, message: r.bool()?, cancel_last: r.bool()? },
         tag => return Err(WireError::UnknownTag { ty: "Kind", tag }),
     })
 }

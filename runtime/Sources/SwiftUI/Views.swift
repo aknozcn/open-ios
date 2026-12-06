@@ -27,6 +27,8 @@ struct _Env {
     var enabled = true
     var iconOnly = false
     var hideLabels = false
+    /// Inside an alert or confirmation dialog: a cancel button is drawn bold.
+    var dialogButtons = false
     /// 0 menu, 1 segmented, 2 inline, 3 wheel.
     var pickerStyle = 0
     var pageStyle = false
@@ -80,13 +82,18 @@ final class Node {
         case grid(vertical: Bool, tracks: [GridTrackSpec], spacing: Float?, cross: Float)
         /// `.alignmentGuide`: guide `key` on an axis is offset + width * w + height * h.
         case alignmentGuide(vertical: Bool, key: Float, offset: Float, width: Float, height: Float)
+        /// Navigation and presentation chrome the engine draws (see Chrome.swift).
+        case chrome(_ChromeSpec)
     }
     let kind: Kind
     var children: [Node]
     var action: (() -> Void)?
     var tag: AnyHashable?
-    /// Tab bar content of a TabView child (set by `.tabItem`).
-    var tabItem: [Node]?
+    /// Tab bar title and icon (SF Symbol name) of a TabView child (set by `.tabItem`).
+    var tabTitle: String?
+    var tabIcon: String?
+    /// The role of a button, for dialogs that order and style their buttons.
+    var buttonRole: ButtonRole?
     var lineLimit: Int?
     /// For a scroll view: the environment it was built in.
     var scrollIndicators = true
@@ -463,6 +470,7 @@ public struct Button<Label: View>: View, _Primitive {
         let kind = (env.buttonStyle as? _OIBuiltinButtonStyle)?.kind ?? (env.buttonStyle == nil ? 1 : 0)
         let tap: () -> Void = env.enabled ? action : {}
         if role == .destructive, !env.colorSet { inner.color = Color.red.rgba }
+        if env.dialogButtons, role == .cancel { inner.weight = 600 }
         switch kind {
         case 1, 3, 4:  // automatic / bordered / prominent: the label takes the tint
             if !env.colorSet, role != .destructive { inner.color = env.tintColor }
@@ -471,7 +479,9 @@ public struct Button<Label: View>: View, _Primitive {
         if let style = env.buttonStyle, kind == 0 {
             let config = ButtonStyleConfiguration(label: .init(content: label), isPressed: false, role: role)
             let styled = _oiStyledBody(style, config)
-            return [Node(.button, [_oiGroup(_oiResolve(styled, inner))], action: tap)]
+            let node = Node(.button, [_oiGroup(_oiResolve(styled, inner))], action: tap)
+            node.buttonRole = role
+            return [node]
         }
         var parts = _oiResolve(label, inner)
         if kind == 3 || kind == 4 {
@@ -482,7 +492,9 @@ public struct Button<Label: View>: View, _Primitive {
             parts = [Node(.layer(back: true), [padded, Node(.fill(env.tinted(bg), radius: -1))])]
         }
         if !env.enabled { parts = parts.map { n in Node(.layer(back: false), [n]) } }
-        return [Node(.button, [_oiGroup(parts)], action: tap)]
+        let node = Node(.button, [_oiGroup(parts)], action: tap)
+        node.buttonRole = role
+        return [node]
     }
 }
 

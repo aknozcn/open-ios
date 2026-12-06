@@ -3,6 +3,9 @@
 //! Sizing runs on unrounded values; frames are snapped to device pixels only
 //! when a [`LayoutNode`] is emitted.
 
+mod chrome;
+#[cfg(test)]
+mod chrome_tests;
 mod grid;
 mod guides;
 mod scroll;
@@ -25,6 +28,7 @@ use crate::scene::{
 use crate::style::{Color, Env, Font};
 use crate::text::{TextBlock, TextOptions, TextSystem};
 use crate::EngineError;
+pub use chrome::{Chrome, Deco};
 pub use scroll::ScrollInfo;
 use stack::Stack;
 
@@ -114,6 +118,14 @@ impl LayoutNode {
     /// The id of the innermost button whose frame contains the point (screen
     /// points); later siblings are on top and win. `None` if there is none.
     pub fn hit_button(&self, x: f32, y: f32) -> Option<NodeId> {
+        // A modal is on top of everything: only the presented view (the second
+        // child) takes taps, and a tap outside it may dismiss the modal.
+        if let Content::Chrome(chrome) = &self.content {
+            if let Some(dismiss) = chrome.modal {
+                let hit = self.children.get(1).and_then(|view| view.hit_button(x, y));
+                return hit.or(dismiss.then_some(self.node));
+            }
+        }
         // What a scroll view scrolled out of its viewport cannot be hit.
         if let Content::Scroll(info) = &self.content {
             let v = info.viewport;
@@ -160,6 +172,9 @@ pub enum Content {
     Opacity(f32),
     /// A scroll view: children are in content coordinates (see `compose`).
     Scroll(ScrollInfo),
+    /// Bars, cards and glyphs that navigation and presentation nodes draw
+    /// themselves.
+    Chrome(Box<Chrome>),
 }
 
 /// Lays out the root view of `scene`, centered in the device's safe area. The
@@ -204,6 +219,12 @@ pub struct Layout<'a> {
     scale: f32,
     screen: Size,
     safe: Rect,
+    /// The safe area of the window (the device's), whatever the views being
+    /// placed treat as theirs (a sheet's card has its own).
+    window_safe: Rect,
+    /// The rect a bar or a color may bleed into: the screen, or the card of a
+    /// sheet while its content is placed.
+    canvas: Rect,
     cache: HashMap<CacheKey, Size>,
 }
 
@@ -219,17 +240,25 @@ impl<'a> Layout<'a> {
             w: device.width_pt as f32,
             h: device.height_pt as f32,
         };
+        let safe = Rect {
+            x: 0.0,
+            y: device.safe_top as f32,
+            w: screen.w,
+            h: (device.height_pt - device.safe_top - device.safe_bottom) as f32,
+        };
         Self {
             scene,
             text,
             diags,
             scale: device.scale as f32,
             screen,
-            safe: Rect {
+            safe,
+            window_safe: safe,
+            canvas: Rect {
                 x: 0.0,
-                y: device.safe_top as f32,
+                y: 0.0,
                 w: screen.w,
-                h: (device.height_pt - device.safe_top - device.safe_bottom) as f32,
+                h: screen.h,
             },
             cache: HashMap::new(),
         }
@@ -392,6 +421,14 @@ impl<'a> Layout<'a> {
                 }
                 size
             }
+            Kind::NavPage { .. }
+            | Kind::NavBack { .. }
+            | Kind::TabView { .. }
+            | Kind::TabItem { .. }
+            | Kind::Modal { .. }
+            | Kind::Dialog { .. } => self
+                .measure_chrome(node, proposal, env)?
+                .unwrap_or(Size { w: 0.0, h: 0.0 }),
             Kind::Modified(modifier) => {
                 let child = self.child(node, 0)?;
                 match modifier {
@@ -460,12 +497,12 @@ impl<'a> Layout<'a> {
     /// How far the safe area reaches in from each screen edge, in points:
     /// `(top, leading, bottom, trailing)`.
     fn safe_insets(&self) -> (f32, f32, f32, f32) {
-        let safe = self.safe;
+        let (safe, canvas) = (self.safe, self.canvas);
         (
-            safe.y,
-            safe.x,
-            self.screen.h - safe.y - safe.h,
-            self.screen.w - safe.x - safe.w,
+            safe.y - canvas.y,
+            safe.x - canvas.x,
+            canvas.y + canvas.h - safe.y - safe.h,
+            canvas.x + canvas.w - safe.x - safe.w,
         )
     }
 
@@ -632,6 +669,16 @@ impl<'a> Layout<'a> {
                     children.push(self.place(view, origin, proposal, &env)?);
                 }
                 ("ZStack", Content::Nothing)
+            }
+            Kind::NavPage { .. }
+            | Kind::NavBack { .. }
+            | Kind::TabView { .. }
+            | Kind::TabItem { .. }
+            | Kind::Modal { .. }
+            | Kind::Dialog { .. } => {
+                let (kind, content, placed) = self.place_chrome(node, bounds, proposal, env)?;
+                children = placed;
+                (kind, content)
             }
             Kind::Modified(modifier) => {
                 let child = self.child(node, 0)?;
@@ -801,17 +848,18 @@ impl<'a> Layout<'a> {
         let safe = self.safe;
         let (mut left, mut top) = (rect.x, rect.y);
         let (mut right, mut bottom) = (rect.x + rect.w, rect.y + rect.h);
+        let canvas = self.canvas;
         if on(left, safe.x) {
-            left = 0.0;
+            left = canvas.x;
         }
         if on(top, safe.y) {
-            top = 0.0;
+            top = canvas.y;
         }
         if on(right, safe.x + safe.w) {
-            right = self.screen.w;
+            right = canvas.x + canvas.w;
         }
         if on(bottom, safe.y + safe.h) {
-            bottom = self.screen.h;
+            bottom = canvas.y + canvas.h;
         }
         Rect {
             x: left,
