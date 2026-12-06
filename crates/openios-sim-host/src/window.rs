@@ -1,25 +1,17 @@
 //! The window thread: winit event loop plus softbuffer presentation.
 
 use std::num::NonZeroU32;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::Instant;
 
-use tiny_skia::Pixmap;
+use crate::shared::{EventFn, Shared, EVENT_CLOSE, EVENT_DOWN, EVENT_UP};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::platform::windows::EventLoopBuilderExtWindows;
 use winit::window::{Window, WindowId};
-
-/// Pointer events sent to the runtime.
-pub const EVENT_DOWN: u32 = 1;
-pub const EVENT_UP: u32 = 2;
-pub const EVENT_MOVE: u32 = 3;
-pub const EVENT_CLOSE: u32 = 9;
-
-pub type EventFn = extern "C" fn(kind: u32, x: f32, y: f32, ctx: *mut std::ffi::c_void);
 
 /// Pointer to caller data; the caller promises it stays valid and is usable
 /// from the window thread.
@@ -33,17 +25,6 @@ unsafe impl Send for Ctx {}
 pub enum UserEvent {
     Redraw,
     Close,
-}
-
-#[derive(Default)]
-pub struct Stats {
-    pub raster_us: AtomicU64,
-    pub present_us: AtomicU64,
-}
-
-pub struct Shared {
-    pub frame: Mutex<Option<Pixmap>>,
-    pub stats: Stats,
 }
 
 pub struct WindowHandle {
