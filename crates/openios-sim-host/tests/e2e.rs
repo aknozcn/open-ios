@@ -250,3 +250,41 @@ fn cards_app_draws_backgrounds_shapes_and_clipped_corners() {
     let blue = at(button.x + 8.0, button.y + button.h / 2.0);
     assert!(blue.0 < 80 && blue.2 > 200, "blue button, got {blue:?}");
 }
+
+#[test]
+fn ui_app_renders_controls_keeps_state_and_reports_symbols() {
+    let Some((stdout, _out)) =
+        build_and_run("fixtures/sim/05-ui/App.swift", "sim-e2e-ui", &|out| {
+            format!(
+                "shot:{};tapbutton:2;shot:{}",
+                out.join("ui0.png").display(),
+                out.join("ui1.png").display()
+            )
+        })
+    else {
+        return;
+    };
+    let shots = shots(&stdout);
+    assert_eq!(shots.len(), 2, "two frames expected:\n{stdout}");
+    let (first, second) = (texts_of(&shots[0].1), texts_of(&shots[1].1));
+    for expected in [
+        "Settings",
+        "PROMPTER",
+        "Focus line",
+        "Speed",
+        "Normal",
+        "Row: 0",
+    ] {
+        assert!(
+            first.iter().any(|t| t == expected),
+            "{expected} in {first:?}"
+        );
+    }
+    // @State survives the rebuild after the tap.
+    assert!(second.iter().any(|t| t == "Row: 1"), "{second:?}");
+    // Symbols are never drawn: a note is reported instead.
+    assert!(
+        stdout.contains("NOTE|unsupported-symbol|play.fill"),
+        "symbol note missing:\n{stdout}"
+    );
+}
