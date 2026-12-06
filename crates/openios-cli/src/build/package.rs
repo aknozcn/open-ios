@@ -10,7 +10,9 @@ use std::process::{Command, Output, Stdio};
 use openios_preview::{Diagnostic, PATH_CONFLICT};
 use serde::Deserialize;
 
+use super::app;
 use super::stage::{self, key, refused, RewrittenFiles, SUPPORT_NAME};
+use super::zip;
 use super::{
     internal, macro_hint, rewrite, setup, toolchain, var, BuildArgs, Built, BUILD_FAILED,
     BUILD_SETUP, NO_FILE,
@@ -375,7 +377,7 @@ fn check_output(output: &Path, package: &Path, target_dirs: &[PathBuf]) -> Resul
     if target_dirs.iter().any(|dir| path.starts_with(key(dir))) {
         return refuse("is inside the sources of a target");
     }
-    if output.is_file() && !is_macho(output) {
+    if output.is_file() && !is_macho(output) && !zip::is_ours(output) {
         return refuse("is an existing file of the package");
     }
     Ok(())
@@ -561,7 +563,11 @@ fn resolve(swift: &Swift, work: &Work, log: &mut dyn Write) -> Result<(), Diagno
     Ok(())
 }
 
-pub fn build(options: &BuildArgs, package: &Path) -> Result<Built, Diagnostic> {
+pub fn build(
+    options: &BuildArgs,
+    app: Option<&app::Options>,
+    package: &Path,
+) -> Result<Built, Diagnostic> {
     refused_options(options, package)?;
     // Checked before anything is written; again once the targets are known.
     if let Some(output) = &options.output {
@@ -647,7 +653,42 @@ pub fn build(options: &BuildArgs, package: &Path) -> Result<Built, Diagnostic> {
         stage::remove(&old).map_err(|e| stage::cannot_write(&old, &e))?;
     }
     swift.run("swift build", &command, &work.stage, true)?;
-    deliver(&bin, &product, output, package, &protected)
+    match app {
+        Some(app) => deliver_app(app, &bin, &product, &sdk.version, output),
+        None => deliver(&bin, &product, output, package, &protected),
+    }
+}
+
+fn read_executable(bin: &Path, product: &str) -> Result<Vec<u8>, Diagnostic> {
+    std::fs::read(bin.join(product))
+        .map_err(|e| internal(format!("cannot read the built executable: {e}")))
+}
+
+/// Packages the executable and its resource bundles as an app. SwiftPM's
+/// `Bundle.module` looks for them at the root of the app.
+fn deliver_app(
+    app: &app::Options,
+    bin: &Path,
+    product: &str,
+    sdk_version: &str,
+    output: PathBuf,
+) -> Result<Built, Diagnostic> {
+    let resources = resource_bundles(bin);
+    let contents = app::Contents {
+        name: product,
+        executable: read_executable(bin, product)?,
+        sdk_version,
+        resources: &resources,
+    };
+    app::write(app, contents, &output, &mut std::io::stderr())?;
+    Ok(Built {
+        output,
+        bundles: resources
+            .iter()
+            .filter_map(|path| path.file_name().map(PathBuf::from))
+            .collect(),
+        app: Some(app.kind),
+    })
 }
 
 /// Copies the executable and its resource bundles out of the build folder.
@@ -658,8 +699,7 @@ fn deliver(
     package: &Path,
     protected: &[PathBuf],
 ) -> Result<Built, Diagnostic> {
-    let bytes = std::fs::read(bin.join(product))
-        .map_err(|e| internal(format!("cannot read the built executable: {e}")))?;
+    let bytes = read_executable(bin, product)?;
     let beside = match output.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
@@ -681,6 +721,7 @@ fn deliver(
     Ok(Built {
         output,
         bundles: bundles.into_iter().map(|(_, to)| to).collect(),
+        app: None,
     })
 }
 
@@ -789,6 +830,9 @@ mod tests {
             let error = check_output(&bad, &dir, &targets).unwrap_err();
             assert_eq!(error.code, "OI9004", "{}", bad.display());
         }
+        let archive = dir.join("App.ipa");
+        std::fs::write(&archive, zip::archive(&[]).unwrap()).unwrap();
+        check_output(&archive, &dir, &targets).unwrap();
         let earlier = dir.join("App");
         std::fs::write(&earlier, 0xfeed_facf_u32.to_le_bytes()).unwrap();
         for good in [earlier, dir.join("new"), dir.join(".build/out")] {

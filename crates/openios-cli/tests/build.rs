@@ -123,6 +123,46 @@ fn a_manifest_is_never_overwritten() {
     assert!(!dir.join(".build").exists());
 }
 
+#[test]
+fn app_flags_are_checked_before_building() {
+    let dir = scratch("build-app-flags");
+    let ipa = dir.join("A.ipa");
+    let (out, text) = run(openios().arg(SAMPLE).arg("-o").arg(&ipa));
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text.contains("error[OI9009]") && text.contains("--bundle-id"),
+        "{text}"
+    );
+    for flag in ["--bundle-id", "--app-version", "--build-number"] {
+        let (out, text) = run(openios().arg(SAMPLE).args([flag, "1"]));
+        assert_eq!(out.status.code(), Some(1), "{flag}");
+        assert!(text.contains("error[OI9009]"), "{text}");
+    }
+    for bad in [["--bundle-id", "a..b"], ["--app-version", "v1"]] {
+        let (out, _) = run(openios().arg(SAMPLE).arg("-o").arg(&ipa).args(bad));
+        assert_eq!(out.status.code(), Some(2), "{bad:?}");
+    }
+    assert!(!ipa.exists());
+}
+
+#[test]
+fn a_foreign_app_folder_is_never_replaced() {
+    let dir = scratch("build-foreign-app");
+    let app = dir.join("A.app");
+    std::fs::create_dir(&app).expect("create dir");
+    std::fs::write(app.join("theirs"), "keep").expect("write");
+    for input in [SAMPLE, PACKAGE] {
+        let (out, text) = run(openios()
+            .arg(input)
+            .arg("-o")
+            .arg(&app)
+            .args(["--bundle-id", "com.example.a"]));
+        assert_eq!(out.status.code(), Some(1), "{text}");
+        assert!(text.contains("error[OI9004]"), "{text}");
+        assert_eq!(std::fs::read(app.join("theirs")).expect("read"), b"keep");
+    }
+}
+
 /// Whether the end-to-end tests can run here.
 fn have_sdk() -> bool {
     let set = std::env::var_os("OPENIOS_SDK").is_some_and(|v| !v.is_empty());
@@ -217,4 +257,46 @@ fn compiler_errors_point_at_the_original_file_and_line() {
     assert!(text.replace('\\', "/").contains(&location), "{text}");
     assert!(text.contains("error[OI9007]: swiftc failed"), "{text}");
     assert!(!output.exists());
+}
+
+fn contains(bytes: &[u8], part: &str) -> bool {
+    bytes.windows(part.len()).any(|w| w == part.as_bytes())
+}
+
+#[test]
+fn builds_the_package_into_an_unsigned_ipa() {
+    if !have_sdk() {
+        return;
+    }
+    let dir = scratch("build-ipa");
+    let package = dir.join("NotesPackage");
+    copy_tree(Path::new(PACKAGE), &package);
+    // Inside the package, so that the second round replaces our own archive.
+    let output = package.join("Notes.ipa");
+    for round in 0..2 {
+        let (out, text) = run(openios()
+            .arg(&package)
+            .arg("-o")
+            .arg(&output)
+            .args(["--bundle-id", "com.example.notes"]));
+        assert_eq!(out.status.code(), Some(0), "round {round}: {text}");
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            said.contains("will not install on an iPhone until signed"),
+            "{said}"
+        );
+        let bytes = std::fs::read(&output).expect("read archive");
+        assert!(bytes.starts_with(b"PK\x03\x04"));
+        // The archive is stored, so names and contents can be found as they are.
+        for part in [
+            "Payload/Notes.app/Notes",
+            "Payload/Notes.app/PkgInfo",
+            "Payload/Notes.app/Notes_NotesCore.bundle/greeting.txt",
+            "Hello from a resource",
+            "<string>com.example.notes</string>",
+            "<key>MinimumOSVersion</key>\n\t<string>17.0</string>",
+        ] {
+            assert!(contains(&bytes, part), "{part}");
+        }
+    }
 }

@@ -83,8 +83,8 @@ openios build <file.swift>... [-o <out>] [--sdk <Developer dir>] [--min-ios 17.0
 ```
 
 Compiles SwiftUI sources into an **unsigned iPhone arm64 Mach-O executable**. It is not an
-installable app: there is no `.app` bundle and no signature, and the output has not been run on a
-device.
+installable app: there is no signature, and the output has not been run on a device (see below for
+`.app` and `.ipa` outputs).
 
 **You supply Apple's SDK yourself.** OpenIOS ships no Apple files and downloads none. Apple's SDK
 license restricts its use on non-Apple hardware; read it and decide whether you may use it.
@@ -130,6 +130,24 @@ machine. SwiftPM may also warn that it cannot create a `debug` or `release` symb
 - Not supported, with an error: packages without an executable product, local path dependencies
   outside the package folder (or given as absolute paths), registry dependencies, and `--min-ios` or
   `--module-name` (the manifest decides).
+
+### Unsigned `.app` and `.ipa`
+
+```
+openios build <sources | package> -o <Name.app | Name.ipa> --bundle-id <ID>
+              [--app-version 1.0] [--build-number 1]
+```
+
+An `-o` ending in `.app` writes an app folder, one ending in `.ipa` an archive of it. Both are
+**unsigned: they will not install on an iPhone until you sign them, and have never been run on a
+device.** They hold the executable, a generated `Info.plist`, `PkgInfo` and, for a package, its
+resource bundles. The app is declared for iPhone only (`UIDeviceFamily` 1), because iPad support is
+unverified. There is no icon.
+
+An existing `.app` is replaced only if it is an unchanged earlier output of `openios build`,
+recognized by the `.openios-output` file list inside it; after signing or editing it, remove it
+yourself. A package build also compiles a fallback path into `Bundle.module` that points into your
+build folder, so the executable contains that local path.
 
 ## Build
 
