@@ -127,6 +127,9 @@ pub fn rasterize(
                 alignment,
                 text: content,
             } => {
+                if size.is_nan() || *size <= 0.0 || content.is_empty() {
+                    continue;
+                }
                 let options = TextOptions {
                     font: Font::new(*size, *weight),
                     max_width: *max_w,

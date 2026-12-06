@@ -1,11 +1,12 @@
 //! cosmic-text wrapper. Only the bundled Inter fonts are ever loaded, so
 //! output does not depend on the fonts installed on the machine.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use cosmic_text::{
-    fontdb, Align, Attrs, Buffer, Family, FontSystem, LayoutGlyph, Metrics, Shaping, SwashCache,
-    SwashContent, Weight, Wrap,
+    fontdb, Align, Attrs, Buffer, CacheKey, Family, FontSystem, LayoutGlyph, Metrics, Shaping,
+    SwashCache, SwashContent, Weight, Wrap,
 };
 use tiny_skia::{ColorU8, IntSize, Pixmap, PixmapPaint, Transform};
 
@@ -26,7 +27,7 @@ pub struct TextBlock {
     pub height: f32,
     /// Characters the bundled fonts cannot draw.
     pub missing: Vec<char>,
-    lines: Vec<Line>,
+    lines: Arc<Vec<Line>>,
     /// What was shaped and how; `None` for empty text. Shaping the same
     /// again gives the same block.
     pub source: Option<(String, TextOptions)>,
@@ -76,31 +77,74 @@ impl TextBlock {
     }
 }
 
+/// Entries kept before a cache is emptied. Layout asks for the same few
+/// strings again and again, so small caches already catch nearly everything.
+const BLOCK_CACHE_MAX: usize = 4096;
+const MASK_CACHE_MAX: usize = 8192;
+
+/// Text, size, weight, width, line limit and alignment, as bits.
+type BlockKey = (String, u32, u16, Option<u32>, Option<usize>, u32);
+
+/// A colored glyph coverage mask and where it goes relative to the glyph.
+struct GlyphMask {
+    pixmap: Pixmap,
+    left: i32,
+    top: i32,
+}
+
 pub struct TextSystem {
     fonts: FontSystem,
     cache: SwashCache,
+    /// Shaping is the slow part of measuring and drawing, and the same string
+    /// is measured in layout and shaped again for drawing.
+    blocks: HashMap<BlockKey, TextBlock>,
+    line_heights: HashMap<(u32, u16), f32>,
+    /// Premultiplied glyph masks by glyph and color; `None` = nothing to draw.
+    masks: HashMap<(CacheKey, [u8; 4]), Option<GlyphMask>>,
 }
 
-impl TextSystem {
-    pub fn new() -> Result<Self, EngineError> {
+impl Default for TextSystem {
+    /// Loads the bundled fonts without checking. If that failed, which it
+    /// cannot for the compiled-in fonts, every layout reports an error.
+    fn default() -> Self {
         let mut db = fontdb::Database::new();
         for font in bundled_fonts() {
             db.load_font_source(fontdb::Source::Binary(Arc::new(font.data)));
         }
-        if db.faces().next().is_none() {
+        Self {
+            // A fixed locale keeps shaping independent of the machine.
+            fonts: FontSystem::new_with_locale_and_db("en-US".to_string(), db),
+            cache: SwashCache::new(),
+            blocks: HashMap::new(),
+            line_heights: HashMap::new(),
+            masks: HashMap::new(),
+        }
+    }
+}
+
+impl TextSystem {
+    pub fn new() -> Result<Self, EngineError> {
+        let system = Self::default();
+        if system.fonts.db().faces().next().is_none() {
             return Err(EngineError::Render(
                 "bundled fonts could not be loaded".into(),
             ));
         }
-        Ok(Self {
-            // A fixed locale keeps shaping independent of the machine.
-            fonts: FontSystem::new_with_locale_and_db("en-US".to_string(), db),
-            cache: SwashCache::new(),
-        })
+        Ok(system)
     }
 
     /// Natural line height of `font`, from the font's own metrics.
     fn line_height(&mut self, font: Font) -> Result<f32, EngineError> {
+        let key = (font.size.to_bits(), font.weight);
+        if let Some(&height) = self.line_heights.get(&key) {
+            return Ok(height);
+        }
+        let height = self.query_line_height(font)?;
+        self.line_heights.insert(key, height);
+        Ok(height)
+    }
+
+    fn query_line_height(&mut self, font: Font) -> Result<f32, EngineError> {
         let weight = Weight(font.weight);
         let query = fontdb::Query {
             families: &[Family::Name(FAMILY)],
@@ -116,8 +160,32 @@ impl TextSystem {
         Ok(units * font.size / f32::from(metrics.units_per_em))
     }
 
-    /// Shapes `content` into lines.
+    /// Shapes `content` into lines. Results are cached.
     pub fn layout(
+        &mut self,
+        content: &str,
+        options: TextOptions,
+    ) -> Result<TextBlock, EngineError> {
+        let key = (
+            content.to_string(),
+            options.font.size.to_bits(),
+            options.font.weight,
+            options.max_width.map(f32::to_bits),
+            options.line_limit,
+            options.alignment.to_bits(),
+        );
+        if let Some(hit) = self.blocks.get(&key) {
+            return Ok(hit.clone());
+        }
+        let block = self.layout_uncached(content, options)?;
+        if self.blocks.len() >= BLOCK_CACHE_MAX {
+            self.blocks.clear();
+        }
+        self.blocks.insert(key, block.clone());
+        Ok(block)
+    }
+
+    fn layout_uncached(
         &mut self,
         content: &str,
         options: TextOptions,
@@ -152,7 +220,7 @@ impl TextSystem {
             width,
             height: lines.len() as f32 * line_height,
             missing,
-            lines,
+            lines: Arc::new(lines),
             source: Some((content.to_string(), options)),
         })
     }
@@ -250,36 +318,55 @@ impl TextSystem {
         for (line, glyph) in glyphs {
             let origin = ((x + line.x) * scale, ((y + line.baseline) * scale).round());
             let physical = glyph.physical(origin, scale);
-            let Some(image) = self.cache.get_image(&mut self.fonts, physical.cache_key) else {
+            let rgba = [color.r, color.g, color.b, color.a];
+            let Some(mask) = self.mask(physical.cache_key, rgba) else {
                 continue;
             };
-            // Inter has only outline glyphs, which rasterize to coverage masks.
-            if image.content != SwashContent::Mask {
-                continue;
-            }
-            let Some(size) = IntSize::from_wh(image.placement.width, image.placement.height) else {
-                continue; // blank glyph such as a space
-            };
-            let data = image
-                .data
-                .iter()
-                .flat_map(|&coverage| {
-                    let alpha = (u16::from(coverage) * u16::from(color.a) / 255) as u8;
-                    let p = ColorU8::from_rgba(color.r, color.g, color.b, alpha).premultiply();
-                    [p.red(), p.green(), p.blue(), p.alpha()]
-                })
-                .collect();
-            if let Some(mask) = Pixmap::from_vec(data, size) {
-                pixmap.draw_pixmap(
-                    physical.x + image.placement.left,
-                    physical.y - image.placement.top,
-                    mask.as_ref(),
-                    &PixmapPaint::default(),
-                    Transform::identity(),
-                    None,
-                );
-            }
+            pixmap.draw_pixmap(
+                physical.x + mask.left,
+                physical.y - mask.top,
+                mask.pixmap.as_ref(),
+                &PixmapPaint::default(),
+                Transform::identity(),
+                None,
+            );
         }
+    }
+
+    /// The colored mask of one glyph, built once per glyph and color.
+    fn mask(&mut self, key: CacheKey, rgba: [u8; 4]) -> Option<&GlyphMask> {
+        if !self.masks.contains_key(&(key, rgba)) {
+            if self.masks.len() >= MASK_CACHE_MAX {
+                self.masks.clear();
+            }
+            let built = self.build_mask(key, rgba);
+            self.masks.insert((key, rgba), built);
+        }
+        self.masks.get(&(key, rgba)).and_then(Option::as_ref)
+    }
+
+    fn build_mask(&mut self, key: CacheKey, rgba: [u8; 4]) -> Option<GlyphMask> {
+        let image = self.cache.get_image(&mut self.fonts, key).as_ref()?;
+        // Inter has only outline glyphs, which rasterize to coverage masks.
+        if image.content != SwashContent::Mask {
+            return None;
+        }
+        // A blank glyph such as a space has no size.
+        let size = IntSize::from_wh(image.placement.width, image.placement.height)?;
+        let data = image
+            .data
+            .iter()
+            .flat_map(|&coverage| {
+                let alpha = (u16::from(coverage) * u16::from(rgba[3]) / 255) as u8;
+                let p = ColorU8::from_rgba(rgba[0], rgba[1], rgba[2], alpha).premultiply();
+                [p.red(), p.green(), p.blue(), p.alpha()]
+            })
+            .collect();
+        Some(GlyphMask {
+            pixmap: Pixmap::from_vec(data, size)?,
+            left: image.placement.left,
+            top: image.placement.top,
+        })
     }
 }
 

@@ -2961,10 +2961,8 @@ dependencies = [
 name = "openios-sim-host"
 version = "0.1.0"
 dependencies = [
- "cosmic-text",
- "openios-preview",
+ "openios-engine",
  "softbuffer",
- "thiserror 2.0.21",
  "tiny-skia",
  "winit",
 ]

@@ -9,9 +9,7 @@ description = "Window and rasterizer host for the OpenIOS simulator (C ABI)"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-cosmic-text.workspace = true
-openios-preview.workspace = true
-thiserror.workspace = true
+openios-engine.workspace = true
 tiny-skia.workspace = true
 
 # The window host is Windows-only for now.
