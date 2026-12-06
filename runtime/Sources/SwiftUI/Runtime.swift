@@ -123,25 +123,54 @@ enum _OIRuntime {
         return (w, h)
     }
 
+    /// True when `n` takes leftover space along the stack's main axis.
+    static func flex(_ n: Node, _ vertical: Bool) -> Bool {
+        switch n.kind {
+        case .spacer, .fill: return true
+        case .frame(_, _, let maxW, let maxH, _, _): return (vertical ? maxH : maxW) == .infinity
+        case .padding, .layer, .clip: return n.children.count >= 1 && flex(n.children[0], vertical)
+        default: return false
+        }
+    }
+
     static func measure(_ n: Node, _ pw: Float?, _ ph: Float?) -> (Float, Float) {
         switch n.kind {
         case .text(let s, let size, let weight, _): return measureText(s, size, weight, pw)
         case .spacer: return (0, 0)
+        case .fill: return (pw ?? 0, ph ?? 0)
         case .button: return n.children.first.map { measure($0, pw, ph) } ?? (0, 0)
+        case .layer, .clip: return n.children.first.map { measure($0, pw, ph) } ?? (0, 0)
+        case .frame(let w, let h, let maxW, let maxH, _, _):
+            let cw = w ?? maxW.flatMap { m in pw.map { min($0, m) } } ?? pw
+            let ch = h ?? maxH.flatMap { m in ph.map { min($0, m) } } ?? ph
+            let inner = n.children.first.map { measure($0, cw, ch) } ?? (0, 0)
+            func pick(_ fixed: Float?, _ cap: Float?, _ proposed: Float?, _ own: Float) -> Float {
+                if let fixed { return fixed }
+                if let cap { return cap == .infinity ? (proposed ?? own) : min(proposed ?? cap, cap) }
+                return own
+            }
+            return (pick(w, maxW, pw, inner.0), pick(h, maxH, ph, inner.1))
+        case .zstack:
+            var size: (Float, Float) = (0, 0)
+            for c in n.children {
+                let s = measure(c, pw, ph)
+                size = (max(size.0, s.0), max(size.1, s.1))
+            }
+            return size
         case .padding(let t, let l, let b, let r):
-            let inner = n.children.count == 1 ? n.children[0] : Node(.stack(vertical: true, spacing: 0, cross: 0.5), n.children)
+            let inner = _oiGroup(n.children)
             let s = measure(inner, pw.map { $0 - l - r }, ph.map { $0 - t - b })
             return (s.0 + l + r, s.1 + t + b)
         case .stack(let vertical, let spacing, _):
-            var main: Float = 0, cross: Float = 0, spacers = 0
+            var main: Float = 0, cross: Float = 0, flexible = 0
             for c in n.children {
-                if case .spacer = c.kind { spacers += 1; continue }
                 let s = measure(c, pw, ph)
-                main += vertical ? s.1 : s.0
                 cross = max(cross, vertical ? s.0 : s.1)
+                if flex(c, vertical) { flexible += 1; continue }
+                main += vertical ? s.1 : s.0
             }
             main += Float(max(n.children.count - 1, 0)) * (spacing ?? 8)
-            if spacers > 0, let proposed = vertical ? ph : pw { main = max(main, proposed) }
+            if flexible > 0, let proposed = vertical ? ph : pw { main = max(main, proposed) }
             return vertical ? (cross, main) : (main, cross)
         }
     }
@@ -149,28 +178,34 @@ enum _OIRuntime {
     static func place(_ n: Node, _ x: Float, _ y: Float, _ w: Float, _ h: Float) {
         n.x = x; n.y = y; n.w = w; n.h = h
         switch n.kind {
-        case .text, .spacer: break
-        case .button:
+        case .text, .spacer, .fill: break
+        case .button, .clip:
             if let c = n.children.first { placeCentered(c, x, y, w, h) }
+        case .layer:
+            for (i, c) in n.children.enumerated() {
+                if i == 0 { placeCentered(c, x, y, w, h) } else { place(c, x, y, w, h) }
+            }
+        case .frame(_, _, _, _, let ax, let ay):
+            if let c = n.children.first { placeAligned(c, x, y, w, h, ax, ay) }
+        case .zstack(let ax, let ay):
+            for c in n.children { placeAligned(c, x, y, w, h, ax, ay) }
         case .padding(let t, let l, let b, let r):
-            let inner = n.children.count == 1 ? n.children[0] : nil
-            if let inner { placeCentered(inner, x + l, y + t, w - l - r, h - t - b) }
+            placeCentered(_oiGroup(n.children), x + l, y + t, w - l - r, h - t - b)
         case .stack(let vertical, let spacing, let crossFactor):
             let gap = spacing ?? 8
             var sizes: [(Float, Float)] = []
-            var used: Float = 0, spacers = 0
+            var used: Float = 0, flexible = 0
             for c in n.children {
-                if case .spacer = c.kind { spacers += 1; sizes.append((0, 0)); continue }
                 let s = measure(c, w, h)
                 sizes.append(s)
-                used += vertical ? s.1 : s.0
+                if flex(c, vertical) { flexible += 1 } else { used += vertical ? s.1 : s.0 }
             }
             used += Float(max(n.children.count - 1, 0)) * gap
-            let extra = spacers > 0 ? max(0, (vertical ? h : w) - used) / Float(spacers) : 0
+            let extra = flexible > 0 ? max(0, (vertical ? h : w) - used) / Float(flexible) : 0
             var cursor: Float = 0
             for (c, s) in zip(n.children, sizes) {
                 var size = s
-                if case .spacer = c.kind { if vertical { size.1 = extra } else { size.0 = extra } }
+                if flex(c, vertical) { if vertical { size.1 = extra } else { size.0 = extra } }
                 if vertical {
                     place(c, x + (w - size.0) * crossFactor, y + cursor, size.0, size.1)
                     cursor += size.1 + gap
@@ -183,17 +218,37 @@ enum _OIRuntime {
     }
 
     static func placeCentered(_ c: Node, _ x: Float, _ y: Float, _ w: Float, _ h: Float) {
+        placeAligned(c, x, y, w, h, 0.5, 0.5)
+    }
+
+    static func placeAligned(_ c: Node, _ x: Float, _ y: Float, _ w: Float, _ h: Float, _ ax: Float, _ ay: Float) {
         let s = measure(c, w, h)
-        place(c, x + (w - s.0) / 2, y + (h - s.1) / 2, s.0, s.1)
+        place(c, x + (w - s.0) * ax, y + (h - s.1) * ay, s.0, s.1)
     }
 
     // MARK: display list
 
-    static func emit(_ n: Node, _ list: inout DisplayListWriter) {
-        if case .text(let s, let size, let weight, let color) = n.kind {
+    static func emit(_ n: Node, _ list: inout DisplayListWriter, clip: (Node, Float)? = nil) {
+        switch n.kind {
+        case .text(let s, let size, let weight, let color):
             list.text(s, x: n.x, y: n.y, size: size, weight: weight, color: color, maxW: n.w + 0.5)
+        case .fill(let color, let radius):
+            var r = radius < 0 ? min(n.w, n.h) / 2 : radius
+            if let (box, cr) = clip, abs(box.w - n.w) < 0.5, abs(box.h - n.h) < 0.5 { r = max(r, cr) }
+            list.rect(n.x, n.y, n.w, n.h, radius: r, color: color)
+        case .layer(let back):
+            guard let primary = n.children.first else { return }
+            let others = n.children.dropFirst()
+            if back { for c in others { emit(c, &list, clip: clip) } }
+            emit(primary, &list, clip: clip)
+            if !back { for c in others { emit(c, &list, clip: clip) } }
+            return
+        case .clip(let radius):
+            for c in n.children { emit(c, &list, clip: (n, radius)) }
+            return
+        default: break
         }
-        for c in n.children { emit(c, &list) }
+        for c in n.children { emit(c, &list, clip: clip) }
     }
 
     // MARK: headless script ("shot:path;tapbutton:0;tap:x,y")
@@ -248,6 +303,11 @@ enum _OIRuntime {
             case .stack(let v, _, _): kind = v ? "vstack" : "hstack"
             case .spacer: kind = "spacer"
             case .padding: kind = "padding"
+            case .fill: kind = "fill"
+            case .frame: kind = "frame"
+            case .zstack: kind = "zstack"
+            case .layer: kind = "layer"
+            case .clip: kind = "clip"
             }
             out.append("FRAME|\(kind)|\(n.x)|\(n.y)|\(n.w)|\(n.h)|\(text)")
             for c in n.children { walk(c, &out) }
@@ -270,6 +330,12 @@ struct DisplayListWriter {
     mutating func u32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { bytes += $0 } }
     mutating func f32(_ v: Float) { u32(v.bitPattern) }
     mutating func u16(_ v: UInt16) { withUnsafeBytes(of: v.littleEndian) { bytes += $0 } }
+
+    mutating func rect(_ x: Float, _ y: Float, _ w: Float, _ h: Float, radius: Float, color: RGBA) {
+        bytes.append(1)
+        f32(x); f32(y); f32(w); f32(h); f32(radius)
+        u32(UInt32(color.r) << 24 | UInt32(color.g) << 16 | UInt32(color.b) << 8 | UInt32(color.a))
+    }
 
     mutating func text(_ s: String, x: Float, y: Float, size: Float, weight: Int, color: RGBA, maxW: Float) {
         let utf8 = Array(s.utf8)

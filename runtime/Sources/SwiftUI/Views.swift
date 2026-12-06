@@ -10,6 +10,14 @@ struct _Env {
     var size: Float = 17
     var weight: Int = 400
     var color: RGBA = .black
+    var opacity: Float = 1
+    /// True once foregroundStyle chose a color (a Button then keeps it).
+    var colorSet = false
+    func tinted(_ c: RGBA) -> RGBA {
+        var c = c
+        c.a = UInt8((Float(c.a) * opacity).rounded())
+        return c
+    }
 }
 
 final class Node {
@@ -19,6 +27,17 @@ final class Node {
         case stack(vertical: Bool, spacing: Float?, cross: Float)
         case spacer
         case padding(top: Float, left: Float, bottom: Float, right: Float)
+        /// A colored rectangle; radius < 0 means a pill (half the short side).
+        case fill(RGBA, radius: Float)
+        /// Fixed and/or maximum size around one child; align = (x, y) factors.
+        case frame(w: Float?, h: Float?, maxW: Float?, maxH: Float?, ax: Float, ay: Float)
+        /// Children share one rect, aligned by (ax, ay).
+        case zstack(ax: Float, ay: Float)
+        /// children[0] decides the size; the rest fill the same rect, drawn
+        /// behind it (back) or on top of it.
+        case layer(back: Bool)
+        /// Fills that cover the whole rect get rounded corners.
+        case clip(radius: Float)
     }
     let kind: Kind
     var children: [Node]
@@ -41,7 +60,10 @@ func _oiResolve(_ view: any View, _ env: _Env) -> [Node] {
 
 // MARK: values
 
-public struct Color: ShapeStyle {
+public struct Color: ShapeStyle, View, _Primitive {
+    public typealias Body = Never
+    public var body: Never { fatalError() }
+    func _nodes(_ env: _Env) -> [Node] { [Node(.fill(env.tinted(rgba), radius: 0))] }
     let rgba: RGBA
     public init(red: Double, green: Double, blue: Double, opacity: Double = 1) {
         func byte(_ v: Double) -> UInt8 { UInt8(max(0, min(255, (v * 255).rounded()))) }
@@ -60,6 +82,11 @@ extension ShapeStyle where Self == Color {
     public static var gray: Color { Color(142, 142, 147) }
     public static var black: Color { Color(0, 0, 0) }
     public static var white: Color { Color(255, 255, 255) }
+    public static var yellow: Color { Color(255, 204, 0) }
+    public static var purple: Color { Color(175, 82, 222) }
+    public static var pink: Color { Color(255, 45, 85) }
+    public static var teal: Color { Color(48, 176, 199) }
+    public static var accentColor: Color { Color(0, 122, 255) }
     public static var primary: Color { Color(0, 0, 0) }
     public static var secondary: Color { Color(60, 60, 67, 153) }
     public static var clear: Color { Color(0, 0, 0, 0) }
@@ -136,7 +163,7 @@ public struct Text: View, _Primitive {
     public typealias Body = Never
     public var body: Never { fatalError() }
     func _nodes(_ env: _Env) -> [Node] {
-        [Node(.text(content, size: env.size, weight: env.weight, color: env.color))]
+        [Node(.text(content, size: env.size, weight: env.weight, color: env.tinted(env.color)))]
     }
 }
 
@@ -196,7 +223,7 @@ public struct Button<Label: View>: View, _Primitive {
     public var body: Never { fatalError() }
     func _nodes(_ env: _Env) -> [Node] {
         var inner = env
-        inner.color = Color.blue.rgba  // default tint
+        if !env.colorSet { inner.color = Color.blue.rgba }  // default tint
         let parts = _oiResolve(label, inner)
         let child = parts.count == 1 ? parts[0] : Node(.stack(vertical: true, spacing: 0, cross: 0.5), parts)
         return [Node(.button, [child], action: action)]
@@ -249,7 +276,7 @@ extension View {
         let color = (style as? Color)?.rgba
         return _Modified(content: self, apply: { env in
             var env = env
-            if let color { env.color = color }
+            if let color { env.color = color; env.colorSet = true }
             return env
         }, wrap: nil)
     }
