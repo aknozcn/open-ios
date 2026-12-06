@@ -288,7 +288,8 @@ pub fn bundle_files(
         "schemaVersion": "1.0",
         "librarian": { "path": json_path(librarian)? },
         "swiftCompiler": { "extraCLIOptions": options },
-        "linker": { "extraCLIOptions": ["-rpath", "/usr/lib/swift"] },
+        // `-S` leaves out the debug map, which names object files on this host.
+        "linker": { "extraCLIOptions": ["-rpath", "/usr/lib/swift", "-S"] },
     });
     let text = |value: serde_json::Value| format!("{value:#}\n");
     Ok([
@@ -394,6 +395,8 @@ pub fn linker_args(job: &Job) -> Vec<OsString> {
             &"-rpath",
             &"/usr/lib/swift",
             &"-ObjC",
+            // No debug map: it would name files on this host.
+            &"-S",
             &job.object,
             &"-o",
             &job.executable,
@@ -518,7 +521,7 @@ pub mod tests {
         assert!(line.contains("-Xclang-linker|-isysroot|-Xclang-linker|/dev/iPhoneOS27.1.sdk"));
         assert!(line.contains("-F|/dev/iPhoneOS27.1.sdk/System/Library/SubFrameworks"));
         let rpath = &toolset["linker"]["extraCLIOptions"];
-        assert_eq!(*rpath, json!(["-rpath", "/usr/lib/swift"]));
+        assert_eq!(*rpath, json!(["-rpath", "/usr/lib/swift", "-S"]));
     }
 
     #[test]
@@ -583,7 +586,7 @@ pub mod tests {
              -L|/s d k/usr/lib/swift|-L|/res/iphoneos|-F|/s d k/System/Library/Frameworks|\
              -F|/s d k/System/Library/SubFrameworks|-lSystem|-lobjc|-lswiftCore|\
              -framework|SwiftUI|-framework|Foundation|/rt.a|-rpath|/usr/lib/swift|-ObjC|\
-             /main.o|-o|/app"
+             -S|/main.o|-o|/app"
         );
     }
 }

@@ -208,6 +208,9 @@ fn builds_the_sample_into_an_ios_executable() {
     assert_eq!(word(&bytes, 4), 0x0100_000c, "arm64");
     assert_eq!(word(&bytes, 12), 2, "executable");
     assert_eq!(build_version(&bytes).map(|v| v.0), Some(2), "iOS");
+    for host in host_paths(Path::new(env!("CARGO_TARGET_TMPDIR"))) {
+        assert!(!contains_path(&bytes, &host), "{host}");
+    }
 }
 
 #[test]
@@ -259,6 +262,28 @@ fn compiler_errors_point_at_the_original_file_and_line() {
     assert!(!output.exists());
 }
 
+/// The home folder and the package folder of this build.
+fn host_paths(package: &Path) -> Vec<String> {
+    let home = ["USERPROFILE", "HOME"]
+        .into_iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .filter(|value| value.len() > 1);
+    let package = package.display().to_string();
+    home.chain([package]).collect()
+}
+
+/// Whether the path occurs, in either slash style and, on Windows, any case.
+fn contains_path(bytes: &[u8], path: &str) -> bool {
+    let normal = |b: u8| match b {
+        b'\\' => b'/',
+        b if cfg!(windows) => b.to_ascii_lowercase(),
+        b => b,
+    };
+    let path: Vec<u8> = path.bytes().map(normal).collect();
+    let bytes: Vec<u8> = bytes.iter().copied().map(normal).collect();
+    bytes.windows(path.len()).any(|w| w == path)
+}
+
 fn contains(bytes: &[u8], part: &str) -> bool {
     bytes.windows(part.len()).any(|w| w == part.as_bytes())
 }
@@ -287,6 +312,12 @@ fn builds_the_package_into_an_unsigned_ipa() {
         );
         let bytes = std::fs::read(&output).expect("read archive");
         assert!(bytes.starts_with(b"PK\x03\x04"));
+        // Stored, so this covers the names and contents of all entries.
+        for host in host_paths(&package) {
+            assert!(!contains_path(&bytes, &host), "round {round}: {host}");
+        }
+        assert!(text.contains("info[OI2013]"), "{text}");
+        assert!(!text.contains("OI2014"), "{text}");
         // The archive is stored, so names and contents can be found as they are.
         for part in [
             "Payload/Notes.app/Notes",

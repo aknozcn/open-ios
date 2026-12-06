@@ -146,8 +146,16 @@ unverified. There is no icon.
 
 An existing `.app` is replaced only if it is an unchanged earlier output of `openios build`,
 recognized by the `.openios-output` file list inside it; after signing or editing it, remove it
-yourself. A package build also compiles a fallback path into `Bundle.module` that points into your
-build folder, so the executable contains that local path.
+yourself.
+
+### Paths of your machine
+
+Every executable `openios build` writes is linked without debug symbols, so it cannot be debugged or
+symbolicated. Remaining paths of your machine (the home, package, source, temporary, SDK and
+toolchain folders, as in `#filePath` or the build-folder fallback of `Bundle.module`) are then
+overwritten in the binary with a neutral text of the same length, and the count is reported. A user
+name that is still part of some path afterwards is reported as a warning. Resource files are your
+content and are copied unchanged; check them yourself.
 
 ## Build
 

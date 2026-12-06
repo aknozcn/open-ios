@@ -11,6 +11,7 @@ use openios_preview::{Diagnostic, PATH_CONFLICT};
 use serde::Deserialize;
 
 use super::app;
+use super::scrub::HostPaths;
 use super::stage::{self, key, refused, RewrittenFiles, SUPPORT_NAME};
 use super::zip;
 use super::{
@@ -653,15 +654,27 @@ pub fn build(
         stage::remove(&old).map_err(|e| stage::cannot_write(&old, &e))?;
     }
     swift.run("swift build", &command, &work.stage, true)?;
+    let mut dirs = vec![
+        package,
+        &work.stage,
+        &work.scratch,
+        &sdk.root,
+        &sdk.resources,
+    ];
+    dirs.extend(swiftc.parent());
+    let executable = read_executable(&bin, &product, &HostPaths::new(&dirs, var))?;
     match app {
-        Some(app) => deliver_app(app, &bin, &product, &sdk.version, output),
-        None => deliver(&bin, &product, output, package, &protected),
+        Some(app) => deliver_app(app, &bin, &product, executable, &sdk.version, output),
+        None => deliver(&bin, executable, output, package, &protected),
     }
 }
 
-fn read_executable(bin: &Path, product: &str) -> Result<Vec<u8>, Diagnostic> {
-    std::fs::read(bin.join(product))
-        .map_err(|e| internal(format!("cannot read the built executable: {e}")))
+/// The built executable, without the paths of this host.
+fn read_executable(bin: &Path, product: &str, host: &HostPaths) -> Result<Vec<u8>, Diagnostic> {
+    let mut bytes = std::fs::read(bin.join(product))
+        .map_err(|e| internal(format!("cannot read the built executable: {e}")))?;
+    host.scrub(&mut bytes, &mut std::io::stderr());
+    Ok(bytes)
 }
 
 /// Packages the executable and its resource bundles as an app. SwiftPM's
@@ -670,13 +683,14 @@ fn deliver_app(
     app: &app::Options,
     bin: &Path,
     product: &str,
+    executable: Vec<u8>,
     sdk_version: &str,
     output: PathBuf,
 ) -> Result<Built, Diagnostic> {
     let resources = resource_bundles(bin);
     let contents = app::Contents {
         name: product,
-        executable: read_executable(bin, product)?,
+        executable,
         sdk_version,
         resources: &resources,
     };
@@ -694,12 +708,11 @@ fn deliver_app(
 /// Copies the executable and its resource bundles out of the build folder.
 fn deliver(
     bin: &Path,
-    product: &str,
+    bytes: Vec<u8>,
     output: PathBuf,
     package: &Path,
     protected: &[PathBuf],
 ) -> Result<Built, Diagnostic> {
-    let bytes = read_executable(bin, product)?;
     let beside = match output.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),

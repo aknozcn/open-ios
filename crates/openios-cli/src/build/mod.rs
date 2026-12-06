@@ -5,6 +5,7 @@
 mod app;
 mod package;
 mod rewrite;
+mod scrub;
 mod stage;
 mod toolchain;
 mod zip;
@@ -196,8 +197,16 @@ fn build_files(args: &BuildArgs, app: Option<&app::Options>) -> Result<Built, Di
         temp.path(),
     )?;
 
-    let bytes = std::fs::read(job.executable)
+    let mut bytes = std::fs::read(job.executable)
         .map_err(|e| internal(format!("cannot read the linked executable: {e}")))?;
+    let mut dirs = vec![temp.path(), sdk.root.as_path(), sdk.resources.as_path()];
+    let sources: Vec<PathBuf> = args
+        .files
+        .iter()
+        .filter_map(|file| std::path::absolute(file).ok())
+        .collect();
+    dirs.extend(sources.iter().filter_map(|file| file.parent()));
+    scrub::HostPaths::new(&dirs, var).scrub(&mut bytes, &mut std::io::stderr());
     match app {
         Some(options) => {
             let contents = app::Contents {
