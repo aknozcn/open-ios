@@ -50,6 +50,14 @@ pub enum Modifier {
     IgnoresSafeArea {
         edges: u8,
     },
+    /// `.alignmentGuide`; see `scene::Modifier::AlignmentGuide`.
+    AlignmentGuide {
+        axis: Axis,
+        key: f32,
+        offset: f32,
+        width: f32,
+        height: f32,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -253,6 +261,22 @@ impl Modifier {
                 SceneModifier::FixedSize {
                     horizontal: *horizontal,
                     vertical: *vertical,
+                },
+                None,
+            ),
+            Modifier::AlignmentGuide {
+                axis,
+                key,
+                offset,
+                width,
+                height,
+            } => (
+                SceneModifier::AlignmentGuide {
+                    axis: *axis,
+                    key: *key,
+                    offset: *offset,
+                    width: *width,
+                    height: *height,
                 },
                 None,
             ),

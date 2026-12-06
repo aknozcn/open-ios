@@ -71,6 +71,16 @@ impl TextOptions {
 }
 
 impl TextBlock {
+    /// Distance from the top of the block to the first line's baseline.
+    pub fn first_baseline(&self) -> f32 {
+        self.lines.first().map_or(self.height, |l| l.baseline)
+    }
+
+    /// Distance from the top of the block to the last line's baseline.
+    pub fn last_baseline(&self) -> f32 {
+        self.lines.last().map_or(self.height, |l| l.baseline)
+    }
+
     #[doc(hidden)]
     pub fn line_count(&self) -> usize {
         self.lines.len()

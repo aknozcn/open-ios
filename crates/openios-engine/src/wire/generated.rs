@@ -270,6 +270,14 @@ pub fn encode_modifier(w: &mut Writer, v: &crate::scene::Modifier) -> Result<(),
             w.u8(10);
             w.u8(*f_edges);
         }
+        crate::scene::Modifier::AlignmentGuide { axis: f_axis, key: f_key, offset: f_offset, width: f_width, height: f_height } => {
+            w.u8(11);
+            encode_axis(w, f_axis)?;
+            w.f32(*f_key);
+            w.f32(*f_offset);
+            w.f32(*f_width);
+            w.f32(*f_height);
+        }
     }
     Ok(())
 }
@@ -287,6 +295,7 @@ pub fn decode_modifier(r: &mut Reader) -> Result<crate::scene::Modifier, WireErr
         8 => crate::scene::Modifier::LayoutPriority(r.f32()?),
         9 => crate::scene::Modifier::FixedSize { horizontal: r.bool()?, vertical: r.bool()? },
         10 => crate::scene::Modifier::IgnoresSafeArea { edges: r.u8()? },
+        11 => crate::scene::Modifier::AlignmentGuide { axis: decode_axis(r)?, key: r.f32()?, offset: r.f32()?, width: r.f32()?, height: r.f32()? },
         tag => return Err(WireError::UnknownTag { ty: "Modifier", tag }),
     })
 }

@@ -1,6 +1,7 @@
 //! Syntax tree → [`Node`] tree, evaluating literals only (spec §5).
 
 mod controls;
+mod guide_expr;
 mod literal;
 mod modifiers;
 mod state;
@@ -13,7 +14,7 @@ use crate::diag::{self, Diagnostics};
 use crate::style::ColorValue;
 use literal::{member_of, MAX_DIMENSION};
 use openios_engine::scene::nested::{Node, NodeKind};
-use openios_engine::scene::{Alignment, Axis, ShapeKind, Span};
+use openios_engine::scene::{Alignment, Axis, ShapeKind, Span, FIRST_BASELINE, LAST_BASELINE};
 use state::State;
 
 /// The evaluated body of one view struct.
@@ -452,7 +453,7 @@ impl<'a> Evaluator<'a> {
         let span = self.span(call);
         let kind = match name {
             "Text" => return self.text_view(span, suffix),
-            "VStack" | "HStack" | "ZStack" => self.stack(name, span, suffix),
+            "VStack" | "HStack" | "ZStack" => self.stack(name, suffix),
             "Spacer" => self.spacer(span, suffix),
             "Rectangle" | "RoundedRectangle" | "Circle" | "Capsule" => {
                 self.shape(name, span, suffix)
@@ -476,7 +477,7 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    fn stack(&mut self, name: &str, span: Span, suffix: Syntax) -> Option<NodeKind> {
+    fn stack(&mut self, name: &str, suffix: Syntax) -> Option<NodeKind> {
         let arguments = self.arguments(suffix)?;
         let lambda = arguments.closure?;
         let axis = match name {
@@ -486,7 +487,6 @@ impl<'a> Evaluator<'a> {
         };
         let mut alignment = Alignment::CENTER;
         let mut spacing = None;
-        let mut baseline = false;
         for &(label, value) in &arguments.values {
             match (label?, axis) {
                 ("alignment", None) => alignment = self.alignment_value(value)?,
@@ -503,10 +503,8 @@ impl<'a> Evaluator<'a> {
                         "top" => 0.0,
                         "center" => 0.5,
                         "bottom" => 1.0,
-                        "firstTextBaseline" | "lastTextBaseline" => {
-                            baseline = true;
-                            0.5
-                        }
+                        "firstTextBaseline" => FIRST_BASELINE,
+                        "lastTextBaseline" => LAST_BASELINE,
                         _ => return None,
                     };
                 }
@@ -518,13 +516,6 @@ impl<'a> Evaluator<'a> {
                 }
                 _ => return None,
             }
-        }
-        if baseline {
-            self.diags.warning(
-                diag::UNSUPPORTED_ARGUMENT,
-                span,
-                "baseline alignment is unsupported (using .center)",
-            );
         }
         let children = self.closure(lambda)?;
         Some(match axis {
@@ -998,11 +989,12 @@ mod tests {
             NodeKind::Stack {
                 axis: Axis::Horizontal,
                 spacing: Some(s),
-                alignment: Alignment::CENTER,
+                alignment,
                 ..
-            } if s == 3.0
+            } if s == 3.0 && alignment.y == FIRST_BASELINE
         ));
-        assert_eq!(diags, [("OI2003", 3, 1)]);
+        // P6b: baseline alignment is supported now (it used to warn and centre).
+        assert_eq!(diags, []);
         for body in [
             "VStack(alignment: .top) { }",
             "VStack(spacing: gap) { }",
