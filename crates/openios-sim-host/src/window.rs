@@ -5,9 +5,9 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::shared::{EventFn, Shared, EVENT_CLOSE, EVENT_DOWN, EVENT_UP};
+use crate::shared::{parse_pos, EventFn, Shared, WindowOptions, EVENT_CLOSE, EVENT_DOWN, EVENT_UP};
 use winit::application::ApplicationHandler;
-use winit::dpi::PhysicalSize;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::platform::windows::EventLoopBuilderExtWindows;
@@ -25,6 +25,8 @@ unsafe impl Send for Ctx {}
 pub enum UserEvent {
     Redraw,
     Close,
+    /// Shows (at the saved position, in front) or hides the window.
+    Visible(bool),
 }
 
 pub struct WindowHandle {
@@ -42,9 +44,16 @@ struct App {
     window: Option<Arc<Window>>,
     surface: Option<softbuffer::Surface<Arc<Window>, Arc<Window>>>,
     cursor: (f32, f32),
+    opts: WindowOptions,
+    ready_written: bool,
 }
 
 impl App {
+    fn saved_position(&self) -> Option<PhysicalPosition<i32>> {
+        let text = std::fs::read_to_string(self.opts.pos_file.as_ref()?).ok()?;
+        parse_pos(&text).map(|(x, y)| PhysicalPosition::new(x, y))
+    }
+
     fn emit(&self, kind: u32) {
         (self.callback)(kind, self.cursor.0, self.cursor.1, self.ctx.0);
     }
@@ -78,6 +87,12 @@ impl App {
         }
         window.pre_present_notify();
         let _ = buffer.present();
+        if !self.ready_written {
+            self.ready_written = true;
+            if let Some(file) = &self.opts.ready_file {
+                let _ = std::fs::write(file, "1");
+            }
+        }
         self.shared
             .stats
             .present_us
@@ -90,14 +105,23 @@ impl ApplicationHandler<UserEvent> for App {
         if self.window.is_some() {
             return;
         }
-        let attrs = Window::default_attributes()
+        let mut attrs = Window::default_attributes()
             .with_title(self.title.clone())
             .with_inner_size(self.size)
             .with_resizable(false);
+        if let Some(position) = self.saved_position() {
+            attrs = attrs.with_position(position);
+        }
         let Ok(window) = event_loop.create_window(attrs) else {
             event_loop.exit();
             return;
         };
+        // The first window of a session decides where later ones open.
+        if let (Some(file), Ok(position)) = (&self.opts.pos_file, window.outer_position()) {
+            if !file.exists() && parse_pos(&format!("{},{}", position.x, position.y)).is_some() {
+                let _ = std::fs::write(file, format!("{},{}", position.x, position.y));
+            }
+        }
         let window = Arc::new(window);
         if let Ok(context) = softbuffer::Context::new(window.clone()) {
             self.surface = softbuffer::Surface::new(&context, window.clone()).ok();
@@ -110,6 +134,22 @@ impl ApplicationHandler<UserEvent> for App {
         match event {
             UserEvent::Redraw => self.present(),
             UserEvent::Close => event_loop.exit(),
+            UserEvent::Visible(show) => {
+                let position = self.saved_position();
+                let Some(window) = self.window.as_ref() else {
+                    return;
+                };
+                if show {
+                    if let Some(position) = position {
+                        window.set_outer_position(position);
+                    }
+                    window.set_visible(true);
+                    window.focus_window();
+                    window.request_redraw();
+                } else {
+                    window.set_visible(false);
+                }
+            }
         }
     }
 
@@ -120,6 +160,17 @@ impl ApplicationHandler<UserEvent> for App {
                 event_loop.exit();
             }
             WindowEvent::RedrawRequested => self.present(),
+            WindowEvent::Moved(position) => {
+                let visible = self
+                    .window
+                    .as_ref()
+                    .is_none_or(|w| w.is_visible() != Some(false));
+                if let (Some(file), true) = (&self.opts.pos_file, visible) {
+                    if parse_pos(&format!("{},{}", position.x, position.y)).is_some() {
+                        let _ = std::fs::write(file, format!("{},{}", position.x, position.y));
+                    }
+                }
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = (
                     position.x as f32 / self.scale,
@@ -147,6 +198,7 @@ pub fn spawn(
     scale: f32,
     callback: EventFn,
     ctx: *mut std::ffi::c_void,
+    opts: WindowOptions,
 ) -> Result<WindowHandle, String> {
     let (tx, rx) = std::sync::mpsc::channel();
     let ctx = Ctx(ctx);
@@ -172,6 +224,8 @@ pub fn spawn(
             window: None,
             surface: None,
             cursor: (0.0, 0.0),
+            opts,
+            ready_written: false,
         };
         let _ = event_loop.run_app(&mut app);
     });

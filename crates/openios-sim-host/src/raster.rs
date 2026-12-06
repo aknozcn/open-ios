@@ -257,6 +257,52 @@ mod tests {
         assert!(dark > 20, "text should leave dark pixels, got {dark}");
     }
 
+    /// A screen with many text ops, like a list of rows.
+    fn busy_list() -> DisplayList {
+        let mut bytes = header(393.0, 852.0);
+        for row in 0..40 {
+            text_op(
+                &mut bytes,
+                &format!("Row number {row}: the quick brown fox"),
+            );
+        }
+        DisplayList::parse(&bytes).unwrap()
+    }
+
+    #[test]
+    fn cached_text_draws_the_same_pixels() {
+        let list = busy_list();
+        let mut engine = TextEngine::new();
+        let cold = rasterize(&list, 1.0, &mut engine).unwrap();
+        let warm = rasterize(&list, 1.0, &mut engine).unwrap();
+        assert_eq!(cold.data(), warm.data());
+        let fresh = rasterize(&list, 1.0, &mut TextEngine::new()).unwrap();
+        assert_eq!(cold.data(), fresh.data());
+    }
+
+    /// `cargo test -p openios-sim-host --release -- --ignored --nocapture`
+    #[test]
+    #[ignore = "benchmark"]
+    fn bench_rasterize_text_heavy_screen() {
+        let list = busy_list();
+        let mut engine = TextEngine::new();
+        let time = |engine: &mut TextEngine| {
+            let started = std::time::Instant::now();
+            rasterize(&list, 1.0, engine).unwrap();
+            started.elapsed()
+        };
+        let cold = time(&mut engine);
+        let warm: Vec<_> = (0..20).map(|_| time(&mut engine)).collect();
+        println!(
+            "rasterize 40 text rows: first {cold:?}, warm median {:?}",
+            {
+                let mut w = warm.clone();
+                w.sort();
+                w[w.len() / 2]
+            }
+        );
+    }
+
     #[test]
     fn rejects_bad_input() {
         assert_eq!(

@@ -298,7 +298,6 @@ fn ui_app_renders_controls_keeps_state_and_reports_symbols() {
 }
 
 #[test]
-
 fn framework_stubs_compile_compute_and_declare_themselves_stubs() {
     let Some((stdout, _)) = build_and_run(
         "fixtures/sim/04-frameworks/App.swift",

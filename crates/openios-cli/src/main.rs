@@ -5,12 +5,16 @@ mod devices;
 mod doctor;
 mod dump;
 mod install;
+mod live;
+mod live_run;
 mod mcp;
 mod output;
 mod preview;
 mod report;
+mod run;
 mod sign;
 mod sign_test;
+mod sim_build;
 mod watch;
 
 use std::path::PathBuf;
@@ -36,6 +40,9 @@ enum Command {
     },
     /// Render a SwiftUI file to PNG (approximate, not real iOS)
     Preview(preview::PreviewArgs),
+    /// Open a window that follows a project folder and re-renders on every
+    /// save (approximate, not real iOS)
+    Live(live::LiveArgs),
     /// Compile SwiftUI into an unsigned iPhone arm64 executable (experimental)
     Build(build::BuildArgs),
     /// List connected iPhones (read-only: never pairs, never writes to the phone)
@@ -55,6 +62,8 @@ enum Command {
     Sign(sign::SignArgs),
     /// Install a signed .ipa on a USB-connected iPhone
     Install(install::InstallArgs),
+    /// Build, sign, install and start an app on a USB-connected iPhone
+    Run(run::RunArgs),
     /// Set up the App Store Connect account used for signing
     #[command(subcommand)]
     Signing(SigningCommand),
@@ -79,9 +88,11 @@ fn main() -> anyhow::Result<ExitCode> {
     match Cli::parse().command {
         Command::Doctor { json } => doctor::run(json),
         Command::Preview(args) => preview::run(&args),
+        Command::Live(args) => live::run(args),
         Command::Build(args) => build::run(&args),
         Command::Sign(args) => sign::run(&args),
         Command::Install(args) => install::run(&args),
+        Command::Run(args) => run::run(&args),
         Command::Signing(SigningCommand::Setup(args)) => sign::setup(&args),
         Command::Devices { json } => devices::run(json),
         Command::Mcp { root } => mcp::run(root),
