@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 openios-preview.workspace = true
+openios-deploy.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 notify.workspace = true
