@@ -62,11 +62,17 @@ fn find<'a>(frames: &'a [Frame], kind: &str) -> &'a Frame {
     frames.iter().find(|f| f.kind == kind).expect(kind)
 }
 
-#[test]
-fn counter_app_renders_and_reacts_to_a_tap() {
+/// Builds the host and `fixture`, runs it headless with `script` (each
+/// `{}` is replaced by a frame path) and returns stdout and the output dir.
+/// `None` when there is no Swift toolchain.
+fn build_and_run(
+    fixture: &str,
+    out_name: &str,
+    script: &dyn Fn(&Path) -> String,
+) -> Option<(String, PathBuf)> {
     if !swiftc_available() {
         eprintln!("skipped: swiftc not found");
-        return;
+        return None;
     }
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let root = manifest.join("../..");
@@ -83,12 +89,12 @@ fn counter_app_renders_and_reacts_to_a_tap() {
         "host build failed"
     );
 
-    let out = profile.parent().expect("target").join("sim-e2e");
+    let out = profile.parent().expect("target").join(out_name);
     let build = Command::new("powershell")
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(root.join("runtime/build.ps1"))
         .arg("-App")
-        .arg(root.join("fixtures/sim/01-counter/App.swift"))
+        .arg(root.join(fixture))
         .arg("-Out")
         .arg(&out)
         .arg("-HostDir")
@@ -98,25 +104,42 @@ fn counter_app_renders_and_reacts_to_a_tap() {
     let log = String::from_utf8_lossy(&build.stdout);
     assert!(
         build.status.success(),
-        "swift build failed:\n{log}\n{}",
+        "swift build failed:
+{log}
+{}",
         String::from_utf8_lossy(&build.stderr)
     );
     println!("{}", log.trim());
 
-    let f0 = out.join("frame0.png");
-    let f1 = out.join("frame1.png");
     let run = Command::new(out.join("app.exe"))
         .env("OPENIOS_SIM_HEADLESS", "1")
-        .env(
-            "OPENIOS_SIM_SCRIPT",
-            format!("shot:{};tapbutton:0;shot:{}", f0.display(), f1.display()),
-        )
+        .env("OPENIOS_SIM_SCRIPT", script(&out))
         .output()
         .expect("run app");
     let stdout = String::from_utf8_lossy(&run.stdout).to_string();
-    assert!(run.status.success(), "app failed:\n{stdout}");
+    assert!(
+        run.status.success(),
+        "app failed:
+{stdout}"
+    );
     println!("{stdout}");
+    Some((stdout, out))
+}
 
+#[test]
+fn counter_app_renders_and_reacts_to_a_tap() {
+    let Some((stdout, out)) =
+        build_and_run("fixtures/sim/01-counter/App.swift", "sim-e2e", &|out| {
+            format!(
+                "shot:{};tapbutton:0;shot:{}",
+                out.join("frame0.png").display(),
+                out.join("frame1.png").display()
+            )
+        })
+    else {
+        return;
+    };
+    let (f0, f1) = (out.join("frame0.png"), out.join("frame1.png"));
     let shots = shots(&stdout);
     assert_eq!(shots.len(), 2, "two frames expected:\n{stdout}");
     let (first, second) = (&shots[0].1, &shots[1].1);
@@ -146,4 +169,84 @@ fn counter_app_renders_and_reacts_to_a_tap() {
     );
     assert_eq!(&a[..8], b"\x89PNG\r\n\x1a\n");
     assert_ne!(a, b, "the tap must change the picture");
+}
+
+fn texts_of(frames: &[Frame]) -> Vec<String> {
+    frames
+        .iter()
+        .filter(|f| f.kind == "text")
+        .map(|f| f.text.clone())
+        .collect()
+}
+
+#[test]
+fn cards_app_draws_backgrounds_shapes_and_clipped_corners() {
+    let Some((stdout, out)) =
+        build_and_run("fixtures/sim/02-cards/App.swift", "sim-e2e-cards", &|out| {
+            format!(
+                "shot:{};tapbutton:0;shot:{}",
+                out.join("cards0.png").display(),
+                out.join("cards1.png").display()
+            )
+        })
+    else {
+        return;
+    };
+    let shots = shots(&stdout);
+    assert_eq!(
+        shots.len(),
+        2,
+        "two frames expected:
+{stdout}"
+    );
+    let (first, second) = (&shots[0].1, &shots[1].1);
+    assert_eq!(texts_of(first), ["Row 0", "Row 1", "Row 2", "Taps: 0"]);
+    assert_eq!(texts_of(second), ["Row 0", "Row 1", "Row 2", "Taps: 1"]);
+
+    // The Divider is a thin full-width line; the Button fills the width.
+    let fills: Vec<&Frame> = first.iter().filter(|f| f.kind == "fill").collect();
+    assert!(fills
+        .iter()
+        .any(|f| (f.h - 0.5).abs() < 0.01 && f.w > 300.0));
+    let button = first
+        .iter()
+        .find(|f| f.kind == "frame" && f.w > 300.0 && f.h > 30.0)
+        .expect("frame(maxWidth: .infinity) must widen the button");
+    // The three circles are 12 x 12.
+    assert_eq!(
+        fills
+            .iter()
+            .filter(|f| (f.w - 12.0).abs() < 0.01 && (f.h - 12.0).abs() < 0.01)
+            .count(),
+        3
+    );
+
+    // Pixels (the headless frame is @3x): page, card, corner, button.
+    let png = tiny_skia::Pixmap::load_png(out.join("cards1.png")).expect("png");
+    let at = |x: f32, y: f32| {
+        let p = png
+            .pixel((x * 3.0) as u32, (y * 3.0) as u32)
+            .expect("pixel");
+        (p.red(), p.green(), p.blue())
+    };
+    let page = at(5.0, 300.0);
+    assert!(
+        (215..245).contains(&page.0),
+        "light gray page, got {page:?}"
+    );
+    let card = find(first, "clip");
+    let inside = at(card.x + 6.0, card.y + card.h / 2.0);
+    assert!(
+        inside.0 > 245 && inside.1 > 245 && inside.2 > 245,
+        "white card, got {inside:?}"
+    );
+    let corner = png
+        .pixel((card.x * 3.0) as u32 + 1, (card.y * 3.0) as u32 + 1)
+        .expect("corner");
+    assert!(
+        corner.red() < 245,
+        "cornerRadius must round the card, got {corner:?}"
+    );
+    let blue = at(button.x + 8.0, button.y + button.h / 2.0);
+    assert!(blue.0 < 80 && blue.2 > 200, "blue button, got {blue:?}");
 }
