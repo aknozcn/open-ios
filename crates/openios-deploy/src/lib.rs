@@ -2,6 +2,8 @@
 //! a dependency links, without any device, account or network access.
 #![forbid(unsafe_code)]
 
+pub mod devices;
+
 use apple_codesign::{SettingsScope, SigningSettings};
 use idevice::usbmuxd::UsbmuxdAddr;
 use std::net::SocketAddr;

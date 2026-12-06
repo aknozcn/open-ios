@@ -2239,6 +2239,7 @@ dependencies = [
  "anyhow",
  "clap",
  "notify",
+ "openios-deploy",
  "openios-preview",
  "rmcp",
  "serde",
@@ -2255,6 +2256,8 @@ version = "0.1.0"
 dependencies = [
  "apple-codesign",
  "idevice",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

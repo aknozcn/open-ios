@@ -9,6 +9,7 @@ license = "MIT"
 
 [workspace.dependencies]
 openios-preview = { path = "crates/openios-preview" }
+openios-deploy = { path = "crates/openios-deploy" }
 anyhow = "=1.0.105"
 clap = { version = "=4.6.10", features = ["derive"] }
 serde = { version = "=1.0.229", features = ["derive"] }

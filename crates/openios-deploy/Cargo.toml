@@ -8,3 +8,5 @@ description = "Signing and device install for OpenIOS (P0 dependency spike)"
 [dependencies]
 apple-codesign = { workspace = true }
 idevice = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
