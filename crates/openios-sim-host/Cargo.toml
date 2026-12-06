@@ -15,3 +15,7 @@ softbuffer.workspace = true
 thiserror.workspace = true
 tiny-skia.workspace = true
 winit.workspace = true
+
+# winit has no window backend on Linux unless one is enabled.
+[target.'cfg(all(unix, not(target_vendor = "apple")))'.dependencies]
+winit = { workspace = true, features = ["x11"] }
