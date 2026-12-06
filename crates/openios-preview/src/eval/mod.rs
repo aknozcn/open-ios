@@ -10,9 +10,10 @@ mod tests_m3;
 use tree_sitter::{Node as Syntax, Tree};
 
 use crate::diag::{self, Diagnostics};
-use crate::ir::{Alignment, Axis, Node, NodeKind, ShapeKind, Span};
 use crate::style::ColorValue;
 use literal::{member_of, MAX_DIMENSION};
+use openios_engine::scene::nested::{Node, NodeKind};
+use openios_engine::scene::{Alignment, Axis, ShapeKind, Span};
 use state::State;
 
 /// The evaluated body of one view struct.
@@ -683,8 +684,9 @@ enum StringProblem {
 mod tests {
     use super::*;
     use crate::diag::Diagnostic;
-    use crate::ir::{FrameDim, Insets, Modifier};
     use crate::style::Color;
+    use openios_engine::scene::nested::Modifier;
+    use openios_engine::scene::{FrameDim, Insets};
 
     fn eval(source: &str, wanted: Option<&str>) -> (Option<View>, Vec<Diagnostic>) {
         let tree = crate::parse::parse(source).unwrap();

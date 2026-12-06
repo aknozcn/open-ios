@@ -5,10 +5,9 @@ use tree_sitter::Node as Syntax;
 use super::literal::{member_of, Edges, MAX_DIMENSION};
 use super::{named_children, Arguments, Evaluator};
 use crate::diag;
-use crate::ir::{
-    Alignment, Decoration, FrameDim, Insets, Modifier, Node, NodeKind, ShapeKind, Span,
-};
 use crate::style::{EnvValue, BOLD};
+use openios_engine::scene::nested::{Decoration, Modifier, Node, NodeKind};
+use openios_engine::scene::{Alignment, FrameDim, Insets, ShapeKind, Span};
 
 /// Default `.padding()` amount.
 const DEFAULT_PADDING: f32 = 16.0;

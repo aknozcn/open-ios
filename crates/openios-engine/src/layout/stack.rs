@@ -1,9 +1,9 @@
 //! `VStack` and `HStack` allocation (memo R3 and R4).
 
 use super::{Layout, LayoutNode, Proposal, Rect, Size};
-use crate::ir::{Alignment, Axis, Modifier, Node, NodeKind};
+use crate::scene::{Alignment, Axis, Kind, Modifier, NodeId};
 use crate::style::Env;
-use crate::Error;
+use crate::EngineError;
 
 const DEFAULT_SPACING: f32 = 8.0;
 
@@ -24,15 +24,15 @@ impl Axis {
 
 /// The arguments of one stack.
 #[derive(Clone, Copy)]
-pub(super) struct Stack<'a> {
+pub struct Stack<'a> {
     pub axis: Axis,
     pub spacing: Option<f32>,
     pub alignment: Alignment,
-    pub children: &'a [Node],
+    pub children: &'a [NodeId],
 }
 
 /// The result of dividing a stack's proposal among its children.
-pub(super) struct Allocation {
+pub struct Allocation {
     pub size: Size,
     /// Per child, the proposal it was last measured with and the result.
     items: Vec<(Proposal, Size)>,
@@ -40,48 +40,49 @@ pub(super) struct Allocation {
     gaps: Vec<f32>,
 }
 
-/// A `Spacer`, possibly wrapped in modifiers that do not add to its size.
-fn spacer_like(node: &Node) -> bool {
-    match &node.kind {
-        NodeKind::Spacer { .. } => true,
-        NodeKind::Modified {
-            modifier:
+impl Layout<'_> {
+    /// A `Spacer`, possibly wrapped in modifiers that do not add to its size.
+    fn spacer_like(&self, id: NodeId) -> bool {
+        let Some(node) = self.scene.node(id) else {
+            return false;
+        };
+        match &node.kind {
+            Kind::Spacer { .. } => true,
+            Kind::Modified(
                 Modifier::Frame { .. }
                 | Modifier::Clip(_)
                 | Modifier::Opacity(_)
                 | Modifier::Offset { .. }
                 | Modifier::Environment(_),
-            child,
-        } => spacer_like(child),
-        _ => false,
+            ) => node.children.first().is_some_and(|&c| self.spacer_like(c)),
+            _ => false,
+        }
     }
-}
 
-fn gaps(spacing: Option<f32>, children: &[Node]) -> Vec<f32> {
-    let mut gaps = vec![0.0; children.len()];
-    for (gap, pair) in gaps.iter_mut().skip(1).zip(children.windows(2)) {
-        *gap = spacing.unwrap_or_else(|| {
-            if pair.iter().any(spacer_like) {
-                0.0
-            } else {
-                DEFAULT_SPACING
-            }
-        });
+    fn gaps(&self, spacing: Option<f32>, children: &[NodeId]) -> Vec<f32> {
+        let mut gaps = vec![0.0; children.len()];
+        for (gap, pair) in gaps.iter_mut().skip(1).zip(children.windows(2)) {
+            *gap = spacing.unwrap_or_else(|| {
+                if pair.iter().any(|&c| self.spacer_like(c)) {
+                    0.0
+                } else {
+                    DEFAULT_SPACING
+                }
+            });
+        }
+        gaps
     }
-    gaps
-}
 
-impl Layout<'_> {
-    pub(super) fn allocate(
+    pub fn allocate(
         &mut self,
         stack: Stack,
         proposal: Proposal,
         env: &Env,
-    ) -> Result<Allocation, Error> {
+    ) -> Result<Allocation, EngineError> {
         let Stack { axis, children, .. } = stack;
         let env = env.within(Some(axis));
         let (along, across) = axis.order(proposal.w, proposal.h);
-        let gaps = gaps(stack.spacing, children);
+        let gaps = self.gaps(stack.spacing, children);
         let spacing: f32 = gaps.iter().sum();
         let items = match along {
             Some(total) if total != f32::INFINITY => {
@@ -90,7 +91,7 @@ impl Layout<'_> {
             _ => {
                 let proposal = axis.proposal(along, across);
                 let mut items = Vec::with_capacity(children.len());
-                for child in children {
+                for &child in children {
                     items.push((proposal, self.size_that_fits(child, proposal, &env)?));
                 }
                 items
@@ -118,12 +119,12 @@ impl Layout<'_> {
         axis: Axis,
         total: f32,
         across: Option<f32>,
-        children: &[Node],
+        children: &[NodeId],
         env: &Env,
-    ) -> Result<Vec<(Proposal, Size)>, Error> {
+    ) -> Result<Vec<(Proposal, Size)>, EngineError> {
         let mut lowest = Vec::with_capacity(children.len());
         let mut flexibility = Vec::with_capacity(children.len());
-        for child in children {
+        for &child in children {
             let min = self.size_that_fits(child, axis.proposal(Some(0.0), across), env)?;
             let max =
                 self.size_that_fits(child, axis.proposal(Some(f32::INFINITY), across), env)?;
@@ -133,7 +134,7 @@ impl Layout<'_> {
             flexibility.push(if flex.is_nan() { f32::INFINITY } else { flex });
         }
         let (spacers, ordinary): (Vec<usize>, Vec<usize>) =
-            (0..children.len()).partition(|&i| spacer_like(&children[i]));
+            (0..children.len()).partition(|&i| self.spacer_like(children[i]));
         let reserved: f32 = spacers.iter().map(|&i| lowest[i]).sum();
         let unset = (axis.proposal(None, None), Size { w: 0.0, h: 0.0 });
         let mut items = vec![unset; children.len()];
@@ -151,7 +152,7 @@ impl Layout<'_> {
             for (taken, &i) in group.iter().enumerate() {
                 let offer = remaining.max(0.0) / (group.len() - taken) as f32;
                 let proposal = axis.proposal(Some(offer), across);
-                let size = self.size_that_fits(&children[i], proposal, env)?;
+                let size = self.size_that_fits(children[i], proposal, env)?;
                 remaining -= axis.order(size.w, size.h).0;
                 items[i] = (proposal, size);
             }
@@ -159,19 +160,19 @@ impl Layout<'_> {
         Ok(items)
     }
 
-    pub(super) fn place_stack(
+    pub fn place_stack(
         &mut self,
         stack: Stack,
         bounds: Rect,
         proposal: Proposal,
         env: &Env,
-    ) -> Result<Vec<LayoutNode>, Error> {
+    ) -> Result<Vec<LayoutNode>, EngineError> {
         let allocation = self.allocate(stack, proposal, env)?;
         let env = env.within(Some(stack.axis));
         let mut offset = 0.0;
         let mut placed = Vec::with_capacity(stack.children.len());
         let items = allocation.items.into_iter().zip(allocation.gaps);
-        for (child, ((proposal, size), gap)) in stack.children.iter().zip(items) {
+        for (&child, ((proposal, size), gap)) in stack.children.iter().zip(items) {
             offset += gap;
             let (x, y) = bounds.aligned(size, stack.alignment);
             let origin = match stack.axis {

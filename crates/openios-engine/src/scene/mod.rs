@@ -1,0 +1,652 @@
+//! The retained scene tree (the engine's input).
+//!
+//! A front-end changes the scene only through a [`Transaction`], which
+//! [`Scene::commit`] validates and applies atomically. Layout and rendering
+//! read a committed scene and never change it.
+//!
+//! Node kinds carry typed properties only; children are referenced by id.
+//! The order of `children` is fixed per kind (see [`Kind`]).
+
+use std::collections::{HashMap, HashSet};
+
+use crate::style::{ColorValue, EnvValue};
+
+pub mod nested;
+mod props;
+
+pub use props::{Alignment, Axis, FrameDim, Insets, ShapeKind, Span};
+
+/// Assigned by the front-end; unique within a scene.
+pub type NodeId = u64;
+
+/// A modifier. Modifiers are wrapper nodes: the first child is the modified
+/// view.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Modifier {
+    /// Children: `[child]`.
+    Padding(Insets),
+    /// Children: `[child]`.
+    Frame {
+        width: FrameDim,
+        height: FrameDim,
+        alignment: Alignment,
+    },
+    /// Children: `[child, decoration_view]`. A color passed without
+    /// `alignment:` extends into the safe area (`bleeds`).
+    Background { alignment: Alignment, bleeds: bool },
+    /// Children: `[child, decoration_view]`.
+    Overlay { alignment: Alignment, bleeds: bool },
+    /// `.cornerRadius` and `.clipShape`. Children: `[child]`.
+    Clip(ShapeKind),
+    /// Group opacity, 0 to 1. Children: `[child]`.
+    Opacity(f32),
+    /// Moves drawing without affecting the layout around the view. Children:
+    /// `[child]`.
+    Offset { x: f32, y: f32 },
+    /// An environment value; it has no layout node of its own. Children:
+    /// `[child]`.
+    Environment(EnvValue),
+}
+
+/// What a node is, with its typed properties.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Kind {
+    /// Children: none.
+    Text { content: String },
+    /// `VStack` (vertical axis) or `HStack` (horizontal axis). Only the cross
+    /// component of `alignment` is used. Children: the views, in order.
+    Stack {
+        axis: Axis,
+        spacing: Option<f32>,
+        alignment: Alignment,
+    },
+    /// Children: the views, back to front.
+    ZStack { alignment: Alignment },
+    /// Children: none.
+    Spacer { min_length: Option<f32> },
+    /// `fill: None` uses the foreground color. Children: none.
+    Shape {
+        shape: ShapeKind,
+        fill: Option<ColorValue>,
+    },
+    /// Children: none.
+    Color(ColorValue),
+    /// The action is never run, so only the label is kept. Children:
+    /// `[label]`.
+    Button,
+    /// Children: none.
+    Divider,
+    /// Children: see [`Modifier`].
+    Modified(Modifier),
+    /// Unsupported input, drawn as a visible dashed box. Children: none.
+    Placeholder { name: String },
+}
+
+impl Kind {
+    /// The number of children the kind requires, or `None` if any number is
+    /// allowed.
+    pub fn child_count(&self) -> Option<usize> {
+        match self {
+            Kind::Stack { .. } | Kind::ZStack { .. } => None,
+            Kind::Button => Some(1),
+            Kind::Modified(Modifier::Background { .. } | Modifier::Overlay { .. }) => Some(2),
+            Kind::Modified(_) => Some(1),
+            Kind::Text { .. }
+            | Kind::Spacer { .. }
+            | Kind::Shape { .. }
+            | Kind::Color(_)
+            | Kind::Divider
+            | Kind::Placeholder { .. } => Some(0),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneNode {
+    pub id: NodeId,
+    pub kind: Kind,
+    pub children: Vec<NodeId>,
+    pub span: Span,
+    /// The name of the view struct that produced the node, if known.
+    pub view_name: Option<String>,
+}
+
+/// One change to the scene.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Op {
+    /// Adds a node. Its children may be created later in the same transaction.
+    Create(SceneNode),
+    /// Replaces the kind, span and view name of a node; its children stay.
+    SetProps {
+        id: NodeId,
+        kind: Kind,
+        span: Span,
+        view_name: Option<String>,
+    },
+    /// Replaces the children of a node.
+    SetChildren { id: NodeId, children: Vec<NodeId> },
+    /// Deletes one node (not its descendants). Nothing may reference it once
+    /// the transaction is complete.
+    Remove(NodeId),
+    /// Makes a node the root.
+    SetRoot(NodeId),
+}
+
+/// Operations applied together or not at all.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Transaction {
+    pub ops: Vec<Op>,
+}
+
+/// Why a transaction was rejected. The scene is unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SceneError {
+    #[error("unknown node {0}")]
+    UnknownNode(NodeId),
+    #[error("node {0} already exists")]
+    DuplicateNode(NodeId),
+    #[error("node {id} needs {expected} children, found {found}")]
+    BadChildCount {
+        id: NodeId,
+        expected: usize,
+        found: usize,
+    },
+    #[error("node {parent} refers to missing node {child}")]
+    DanglingChild { parent: NodeId, child: NodeId },
+    #[error("node {child} has more than one parent")]
+    MultipleParents { child: NodeId },
+    #[error("node {0} is its own ancestor")]
+    Cycle(NodeId),
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Scene {
+    nodes: HashMap<NodeId, SceneNode>,
+    root: Option<NodeId>,
+    version: u64,
+}
+
+impl Scene {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn node(&self, id: NodeId) -> Option<&SceneNode> {
+        self.nodes.get(&id)
+    }
+
+    pub fn root(&self) -> Option<NodeId> {
+        self.root
+    }
+
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+
+    /// Counts successful commits.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// Applies `tx` if the resulting scene is valid: every id known, no
+    /// duplicate ids, every node has the child count its kind requires, every
+    /// child exists and has one parent, there are no cycles, and the root
+    /// exists. On error the scene is unchanged.
+    pub fn commit(&mut self, tx: Transaction) -> Result<(), SceneError> {
+        let mut nodes = self.nodes.clone();
+        let mut root = self.root;
+        for op in tx.ops {
+            match op {
+                Op::Create(node) => {
+                    if nodes.contains_key(&node.id) {
+                        return Err(SceneError::DuplicateNode(node.id));
+                    }
+                    nodes.insert(node.id, node);
+                }
+                Op::SetProps {
+                    id,
+                    kind,
+                    span,
+                    view_name,
+                } => {
+                    let node = nodes.get_mut(&id).ok_or(SceneError::UnknownNode(id))?;
+                    node.kind = kind;
+                    node.span = span;
+                    node.view_name = view_name;
+                }
+                Op::SetChildren { id, children } => {
+                    let node = nodes.get_mut(&id).ok_or(SceneError::UnknownNode(id))?;
+                    node.children = children;
+                }
+                Op::Remove(id) => {
+                    nodes.remove(&id).ok_or(SceneError::UnknownNode(id))?;
+                }
+                Op::SetRoot(id) => {
+                    if !nodes.contains_key(&id) {
+                        return Err(SceneError::UnknownNode(id));
+                    }
+                    root = Some(id);
+                }
+            }
+        }
+        if let Some(id) = root {
+            if !nodes.contains_key(&id) {
+                return Err(SceneError::UnknownNode(id));
+            }
+        }
+        validate(&nodes)?;
+        self.nodes = nodes;
+        self.root = root;
+        self.version += 1;
+        Ok(())
+    }
+}
+
+fn validate(nodes: &HashMap<NodeId, SceneNode>) -> Result<(), SceneError> {
+    let mut parents: HashMap<NodeId, NodeId> = HashMap::new();
+    for node in nodes.values() {
+        if let Some(expected) = node.kind.child_count() {
+            if node.children.len() != expected {
+                return Err(SceneError::BadChildCount {
+                    id: node.id,
+                    expected,
+                    found: node.children.len(),
+                });
+            }
+        }
+        for &child in &node.children {
+            if !nodes.contains_key(&child) {
+                return Err(SceneError::DanglingChild {
+                    parent: node.id,
+                    child,
+                });
+            }
+            if parents.insert(child, node.id).is_some() {
+                return Err(SceneError::MultipleParents { child });
+            }
+        }
+    }
+    // Every node has at most one parent, so a cycle shows when walking up.
+    let mut finished: HashSet<NodeId> = HashSet::new();
+    for &start in nodes.keys() {
+        let mut path: HashSet<NodeId> = HashSet::new();
+        let mut current = start;
+        while !finished.contains(&current) {
+            if !path.insert(current) {
+                return Err(SceneError::Cycle(current));
+            }
+            match parents.get(&current) {
+                Some(&parent) => current = parent,
+                None => break,
+            }
+        }
+        finished.extend(path);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SPAN: Span = Span { line: 1, col: 1 };
+
+    fn node(id: NodeId, kind: Kind, children: &[NodeId]) -> SceneNode {
+        SceneNode {
+            id,
+            kind,
+            children: children.to_vec(),
+            span: SPAN,
+            view_name: None,
+        }
+    }
+
+    fn text(id: NodeId) -> SceneNode {
+        node(
+            id,
+            Kind::Text {
+                content: format!("t{id}"),
+            },
+            &[],
+        )
+    }
+
+    fn stack(id: NodeId, children: &[NodeId]) -> SceneNode {
+        let kind = Kind::Stack {
+            axis: Axis::Vertical,
+            spacing: None,
+            alignment: Alignment::CENTER,
+        };
+        node(id, kind, children)
+    }
+
+    fn tx(ops: Vec<Op>) -> Transaction {
+        Transaction { ops }
+    }
+
+    /// Root stack 1 with the texts 2 and 3.
+    fn live() -> Scene {
+        let mut scene = Scene::new();
+        scene
+            .commit(tx(vec![
+                Op::Create(stack(1, &[2, 3])),
+                Op::Create(text(2)),
+                Op::Create(text(3)),
+                Op::SetRoot(1),
+            ]))
+            .unwrap();
+        scene
+    }
+
+    #[test]
+    fn commit_builds_a_scene_and_bumps_the_version() {
+        let mut scene = Scene::new();
+        assert_eq!((scene.version(), scene.root(), scene.len()), (0, None, 0));
+        assert!(scene.is_empty());
+        scene = live();
+        assert_eq!(
+            (scene.version(), scene.root(), scene.len()),
+            (1, Some(1), 3)
+        );
+        assert_eq!(scene.node(1).unwrap().children, [2, 3]);
+        scene.commit(tx(vec![])).unwrap();
+        assert_eq!(scene.version(), 2);
+    }
+
+    #[test]
+    fn set_props_keeps_the_children() {
+        let mut scene = live();
+        let kind = Kind::ZStack {
+            alignment: Alignment::CENTER,
+        };
+        let span = Span { line: 4, col: 2 };
+        scene
+            .commit(tx(vec![Op::SetProps {
+                id: 1,
+                kind: kind.clone(),
+                span,
+                view_name: Some("V".into()),
+            }]))
+            .unwrap();
+        let node = scene.node(1).unwrap();
+        assert_eq!(node.kind, kind);
+        assert_eq!(node.span, span);
+        assert_eq!(node.view_name.as_deref(), Some("V"));
+        assert_eq!(node.children, [2, 3]);
+    }
+
+    #[test]
+    fn set_children_reorders_and_replaces() {
+        let mut scene = live();
+        scene
+            .commit(tx(vec![Op::SetChildren {
+                id: 1,
+                children: vec![3, 2],
+            }]))
+            .unwrap();
+        assert_eq!(scene.node(1).unwrap().children, [3, 2]);
+        scene
+            .commit(tx(vec![
+                Op::Create(text(4)),
+                Op::SetChildren {
+                    id: 1,
+                    children: vec![4],
+                },
+                Op::Remove(2),
+                Op::Remove(3),
+            ]))
+            .unwrap();
+        assert_eq!(scene.len(), 2);
+        assert_eq!(scene.node(1).unwrap().children, [4]);
+    }
+
+    #[test]
+    fn remove_deletes_an_unreferenced_node() {
+        let mut scene = live();
+        scene
+            .commit(tx(vec![
+                Op::SetChildren {
+                    id: 1,
+                    children: vec![2],
+                },
+                Op::Remove(3),
+            ]))
+            .unwrap();
+        assert!(scene.node(3).is_none());
+        assert_eq!(scene.version(), 2);
+    }
+
+    #[test]
+    fn rejects_unknown_ids() {
+        let mut scene = live();
+        let kind = Kind::Divider;
+        let ops = [
+            Op::SetProps {
+                id: 9,
+                kind,
+                span: SPAN,
+                view_name: None,
+            },
+            Op::SetChildren {
+                id: 9,
+                children: vec![],
+            },
+            Op::Remove(9),
+            Op::SetRoot(9),
+        ];
+        for op in ops {
+            assert_eq!(scene.commit(tx(vec![op])), Err(SceneError::UnknownNode(9)));
+        }
+    }
+
+    #[test]
+    fn rejects_duplicate_creates() {
+        let mut scene = live();
+        assert_eq!(
+            scene.commit(tx(vec![Op::Create(text(2))])),
+            Err(SceneError::DuplicateNode(2))
+        );
+        assert_eq!(
+            scene.commit(tx(vec![Op::Create(text(7)), Op::Create(text(7))])),
+            Err(SceneError::DuplicateNode(7))
+        );
+    }
+
+    #[test]
+    fn rejects_the_wrong_child_count() {
+        let mut scene = live();
+        let button = node(5, Kind::Button, &[]);
+        assert_eq!(
+            scene.commit(tx(vec![Op::Create(button)])),
+            Err(SceneError::BadChildCount {
+                id: 5,
+                expected: 1,
+                found: 0
+            })
+        );
+        let leaf = node(
+            6,
+            Kind::Text {
+                content: String::new(),
+            },
+            &[2],
+        );
+        assert_eq!(
+            scene.commit(tx(vec![Op::Create(leaf)])),
+            Err(SceneError::BadChildCount {
+                id: 6,
+                expected: 0,
+                found: 1
+            })
+        );
+        let background = Kind::Modified(Modifier::Background {
+            alignment: Alignment::CENTER,
+            bleeds: false,
+        });
+        assert_eq!(
+            scene.commit(tx(vec![Op::Create(node(7, background, &[2]))])),
+            Err(SceneError::BadChildCount {
+                id: 7,
+                expected: 2,
+                found: 1
+            })
+        );
+        // Changing the kind without fixing the children is also rejected.
+        assert_eq!(
+            scene.commit(tx(vec![Op::SetProps {
+                id: 1,
+                kind: Kind::Button,
+                span: SPAN,
+                view_name: None,
+            }])),
+            Err(SceneError::BadChildCount {
+                id: 1,
+                expected: 1,
+                found: 2
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_cycles() {
+        let mut scene = live();
+        // The reported id depends on hash order, so only the kind is checked.
+        let result = scene.commit(tx(vec![
+            Op::Create(stack(4, &[5])),
+            Op::Create(stack(5, &[4])),
+        ]));
+        assert!(
+            matches!(result, Err(SceneError::Cycle(4 | 5))),
+            "{result:?}"
+        );
+        let result = scene.commit(tx(vec![Op::Create(stack(6, &[6]))]));
+        assert_eq!(result, Err(SceneError::Cycle(6)));
+        // A cycle through an existing node.
+        let result = scene.commit(tx(vec![
+            Op::SetChildren {
+                id: 2,
+                children: vec![1],
+            },
+            Op::SetProps {
+                id: 2,
+                kind: Kind::ZStack {
+                    alignment: Alignment::CENTER,
+                },
+                span: SPAN,
+                view_name: None,
+            },
+        ]));
+        assert!(matches!(result, Err(SceneError::Cycle(_))), "{result:?}");
+        assert_eq!(scene.version(), 1);
+    }
+
+    #[test]
+    fn removed_nodes_must_not_stay_referenced() {
+        let mut scene = live();
+        assert_eq!(
+            scene.commit(tx(vec![Op::Remove(2)])),
+            Err(SceneError::DanglingChild {
+                parent: 1,
+                child: 2
+            })
+        );
+        assert_eq!(
+            scene.commit(tx(vec![Op::Remove(1)])),
+            Err(SceneError::UnknownNode(1))
+        );
+        assert_eq!(
+            scene.commit(tx(vec![Op::SetChildren {
+                id: 1,
+                children: vec![2, 8],
+            }])),
+            Err(SceneError::DanglingChild {
+                parent: 1,
+                child: 8
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_shared_children() {
+        let mut scene = live();
+        assert_eq!(
+            scene.commit(tx(vec![Op::Create(stack(4, &[2]))])),
+            Err(SceneError::MultipleParents { child: 2 })
+        );
+        assert_eq!(
+            scene.commit(tx(vec![Op::SetChildren {
+                id: 1,
+                children: vec![2, 2],
+            }])),
+            Err(SceneError::MultipleParents { child: 2 })
+        );
+    }
+
+    #[test]
+    fn a_failed_commit_changes_nothing() {
+        let mut scene = live();
+        let before = scene.clone();
+        let result = scene.commit(tx(vec![
+            Op::Create(text(10)),
+            Op::SetChildren {
+                id: 1,
+                children: vec![10],
+            },
+            Op::Remove(2),
+            Op::Create(text(3)),
+        ]));
+        assert_eq!(result, Err(SceneError::DuplicateNode(3)));
+        assert_eq!(scene.version(), before.version());
+        assert_eq!(scene.root(), before.root());
+        assert_eq!(scene.len(), 3);
+        for id in [1, 2, 3] {
+            assert_eq!(scene.node(id), before.node(id));
+        }
+        assert!(scene.node(10).is_none());
+        // A failure found only after every op was applied rolls back too.
+        let result = scene.commit(tx(vec![Op::Create(text(10)), Op::Remove(2)]));
+        assert!(result.is_err());
+        assert!(scene.node(10).is_none());
+        assert!(scene.node(2).is_some());
+        assert_eq!(scene.version(), 1);
+    }
+
+    #[test]
+    fn nested_trees_lower_in_pre_order() {
+        use nested::{Decoration, Modifier as M, Node, NodeKind};
+        let leaf = |content: &str| Node {
+            kind: NodeKind::Text {
+                content: content.into(),
+            },
+            span: SPAN,
+        };
+        let tree = Node {
+            kind: NodeKind::Modified {
+                modifier: M::Background(Decoration {
+                    view: Box::new(leaf("deco")),
+                    alignment: Alignment::CENTER,
+                    bleeds: false,
+                }),
+                child: Box::new(Node {
+                    kind: NodeKind::Stack {
+                        axis: Axis::Vertical,
+                        spacing: None,
+                        alignment: Alignment::CENTER,
+                        children: vec![leaf("a"), leaf("b")],
+                    },
+                    span: SPAN,
+                }),
+            },
+            span: SPAN,
+        };
+        let scene = tree.to_scene().unwrap();
+        assert_eq!(scene.root(), Some(1));
+        assert_eq!(scene.len(), 5);
+        assert_eq!(scene.node(1).unwrap().children, [2, 5]);
+        assert_eq!(scene.node(2).unwrap().children, [3, 4]);
+    }
+}

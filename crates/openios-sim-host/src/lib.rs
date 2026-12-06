@@ -9,7 +9,6 @@
 #![allow(unsafe_code)]
 
 pub mod live;
-mod raster;
 mod shared;
 mod text;
 #[cfg(windows)]
@@ -20,10 +19,10 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use openios_preview::Device;
+use openios_engine::Device;
 
 pub use live::{Banner, BannerKind, LiveWindow};
-pub use raster::{rasterize, DisplayList, DisplayListError, Op};
+pub use openios_engine::display::{rasterize, DisplayList, DisplayListError, Op};
 pub use shared::{EventFn, WindowOptions, EVENT_CLOSE, EVENT_DOWN, EVENT_MOVE, EVENT_UP};
 pub use text::{Shaped, TextEngine};
 
@@ -224,7 +223,7 @@ pub unsafe extern "C" fn oi_host_submit(host: *mut OiHost, bytes: *const u8, len
     let Ok(mut engine) = host.text.lock() else {
         return -2;
     };
-    let Ok(pixmap) = rasterize(&list, host.scale, &mut engine) else {
+    let Ok(pixmap) = rasterize(&list, host.scale, engine.system()) else {
         return -4;
     };
     drop(engine);

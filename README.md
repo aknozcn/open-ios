@@ -168,4 +168,4 @@ cargo run -p openios-cli -- preview fixtures/18-login.swift --json --watch
 ## License
 
 MIT, see [LICENSE](LICENSE). The bundled Inter fonts are under the SIL Open Font License, see
-[OFL.txt](crates/openios-preview/assets/fonts/OFL.txt).
+[OFL.txt](crates/openios-engine/assets/fonts/OFL.txt).

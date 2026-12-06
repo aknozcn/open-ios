@@ -2930,6 +2930,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "openios-engine"
+version = "0.1.0"
+dependencies = [
+ "cosmic-text",
+ "thiserror 2.0.21",
+ "tiny-skia",
+]
+
+[[package]]
 name = "openios-macros"
 version = "0.1.0"
 dependencies = [
@@ -2941,7 +2950,7 @@ dependencies = [
 name = "openios-preview"
 version = "0.1.0"
 dependencies = [
- "cosmic-text",
+ "openios-engine",
  "thiserror 2.0.21",
  "tiny-skia",
  "tree-sitter",
@@ -2952,10 +2961,8 @@ dependencies = [
 name = "openios-sim-host"
 version = "0.1.0"
 dependencies = [
- "cosmic-text",
- "openios-preview",
+ "openios-engine",
  "softbuffer",
- "thiserror 2.0.21",
  "tiny-skia",
  "winit",
 ]

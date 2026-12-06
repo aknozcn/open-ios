@@ -1,0 +1,11 @@
+[package]
+name = "openios-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Scene, layout and rendering engine shared by the OpenIOS front ends"
+
+[dependencies]
+cosmic-text.workspace = true
+thiserror.workspace = true
+tiny-skia.workspace = true

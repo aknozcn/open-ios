@@ -4,7 +4,8 @@ use tree_sitter::Node as Syntax;
 
 use super::{placeholder, Arguments, Evaluator, StringProblem};
 use crate::diag;
-use crate::ir::{Alignment, Axis, Node, NodeKind, Span};
+use openios_engine::scene::nested::{Node, NodeKind};
+use openios_engine::scene::{Alignment, Axis, Span};
 
 /// Where the label of a button comes from.
 enum Label<'t> {
