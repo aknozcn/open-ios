@@ -6,12 +6,14 @@ mod doctor;
 mod dump;
 mod install;
 mod live;
+mod live_run;
 mod mcp;
 mod output;
 mod preview;
 mod report;
 mod sign;
 mod sign_test;
+mod sim_build;
 mod watch;
 
 use std::path::PathBuf;

@@ -22,8 +22,10 @@ use openios_sim_host::{Banner, BannerKind, LiveWindow};
 use serde_json::json;
 use tiny_skia::{Color, Pixmap};
 
+use crate::live_run::{self, LaunchEvent, Msg, Outcome, Phase, RunConfig, RunState, Runner};
 use crate::output::write_atomic;
 use crate::preview::DeviceArg;
+use crate::sim_build::{BuildMode, CompilerDiagnostic};
 
 /// A render starts once the files have been left alone this long.
 const QUIET: Duration = Duration::from_millis(60);
@@ -58,6 +60,22 @@ pub struct LiveArgs {
     /// Do not open a window; only write the state files
     #[arg(long)]
     no_window: bool,
+    /// Compile and run the real app on every save (needs a Swift toolchain
+    /// and the simulator runtime); the preview is the instant first paint
+    #[arg(long)]
+    run: bool,
+    /// How the app is compiled with --run
+    #[arg(long, value_enum, default_value = "auto")]
+    build_mode: BuildMode,
+    /// The simulator runtime folder (default: found from the checkout)
+    #[arg(long, value_name = "DIR", requires = "run")]
+    runtime_dir: Option<PathBuf>,
+    /// Folder with openios_sim_host.dll (default: beside openios)
+    #[arg(long, value_name = "DIR", requires = "run")]
+    host_dir: Option<PathBuf>,
+    /// Where runtime and app builds are cached (default: <state-dir>/build)
+    #[arg(long, value_name = "DIR", requires = "run")]
+    build_dir: Option<PathBuf>,
 }
 
 pub fn run(args: LiveArgs) -> anyhow::Result<ExitCode> {
@@ -110,16 +128,28 @@ fn run_loop(args: &LiveArgs, stop: &AtomicBool) -> anyhow::Result<()> {
     let _watcher = watch(&root, &state_dir, sender)?;
 
     let mut session = Session::new(args, &root, pinned.then(|| args.path.clone()));
+    let mut runner = if args.run {
+        Some(start_runner(args, &root, &state_dir)?)
+    } else {
+        None
+    };
     let info = args.device_info();
     let (width, height) = (info.0 * args.scale, info.1 * args.scale);
     let window = if args.no_window {
         None
     } else {
+        let opts = openios_sim_host::WindowOptions {
+            pos_file: runner
+                .as_mut()
+                .map(|r| r.launcher().pos_file().to_path_buf()),
+            ready_file: None,
+        };
         Some(
             LiveWindow::open(
                 "OpenIOS live preview (approximation, not iOS)",
                 width,
                 height,
+                opts,
             )
             .map_err(|e| anyhow::anyhow!("cannot open the window: {e}"))?,
         )
@@ -137,6 +167,11 @@ fn run_loop(args: &LiveArgs, stop: &AtomicBool) -> anyhow::Result<()> {
         if stop.load(Ordering::SeqCst) || window.as_ref().is_some_and(LiveWindow::is_closed) {
             return Ok(());
         }
+        if let Some(runner) = &mut runner {
+            if pump(runner, &mut session, window.as_ref(), &state_dir) {
+                return Ok(());
+            }
+        }
         if !first {
             match wait_for_changes(&changes, &mut pending, &mut detected) {
                 Wait::Changes => {}
@@ -145,16 +180,108 @@ fn run_loop(args: &LiveArgs, stop: &AtomicBool) -> anyhow::Result<()> {
             }
         }
         first = false;
+        if runner.is_some() {
+            session.run.begin();
+        }
         let update = session.update(&pending, detected);
         pending.clear();
-        if let Some(window) = &window {
-            window.present(update.screen.clone());
+        if let Some(runner) = &mut runner {
+            // The old app stays up while the preview is the first paint.
+            if runner.launcher().app_running() {
+                if let Some(window) = &window {
+                    window.set_visible(true);
+                }
+            }
+            runner.submit(session.seq());
         }
-        if let Err(error) = write_state(&state_dir, &update) {
-            eprintln!("warning: cannot write state files: {error}");
-        }
-        eprintln!("{}", update.summary);
+        emit(window.as_ref(), &state_dir, &update);
     }
+}
+
+fn start_runner(args: &LiveArgs, root: &Path, state_dir: &Path) -> anyhow::Result<Runner> {
+    let config = RunConfig {
+        runtime_dir: live_run::find_runtime_dir(args.runtime_dir.as_deref())
+            .map_err(anyhow::Error::msg)?,
+        host_dir: live_run::find_host_dir(args.host_dir.as_deref()).map_err(anyhow::Error::msg)?,
+        build_dir: args
+            .build_dir
+            .clone()
+            .unwrap_or_else(|| state_dir.join("build")),
+        mode: args.build_mode,
+        scale: args.scale,
+    };
+    Runner::start(config, root, state_dir, !args.no_window).map_err(anyhow::Error::msg)
+}
+
+/// Shows an update in the window and writes the state files.
+fn emit(window: Option<&LiveWindow>, state_dir: &Path, update: &Update) {
+    if let Some(window) = window {
+        window.present(update.screen.clone());
+    }
+    if let Err(error) = write_state(state_dir, update) {
+        eprintln!("warning: cannot write state files: {error}");
+    }
+    eprintln!("{}", update.summary);
+}
+
+/// Handles what the build worker and the app processes have to say. Returns
+/// true when the session should end (the app window was closed).
+fn pump(
+    runner: &mut Runner,
+    session: &mut Session,
+    window: Option<&LiveWindow>,
+    state_dir: &Path,
+) -> bool {
+    while let Some(msg) = runner.try_recv() {
+        match msg {
+            Msg::Built { seq, outcome } => {
+                if runner.is_stale(seq) {
+                    continue;
+                }
+                let launch = session.apply_build(outcome);
+                if let Some(exe) = launch {
+                    if let Err(why) = runner.launcher().start(&exe, seq) {
+                        session.app_failed(why);
+                        emit(window, state_dir, &session.publish());
+                    }
+                } else {
+                    // A failed build keeps the old app; its errors go on top.
+                    if let Some(window) = window {
+                        window.set_visible(true);
+                    }
+                    emit(window, state_dir, &session.publish());
+                }
+            }
+            Msg::Shot { seq, frame } => {
+                if runner.is_stale(seq) {
+                    continue;
+                }
+                let windowed = runner.launcher().windowed();
+                if session.apply_shot(frame, windowed) {
+                    emit(window, state_dir, &session.publish());
+                }
+            }
+        }
+    }
+    match runner.launcher().poll() {
+        LaunchEvent::Nothing => {}
+        LaunchEvent::Ready => {
+            session.app_ready();
+            if let Some(window) = window {
+                window.set_visible(false);
+            }
+            emit(window, state_dir, &session.publish());
+        }
+        LaunchEvent::StartFailed(why) => {
+            session.app_failed(why);
+            emit(window, state_dir, &session.publish());
+        }
+        LaunchEvent::Exited => {
+            eprintln!("the app window was closed");
+            return true;
+        }
+    }
+    false
 }
 
 impl LiveArgs {
@@ -253,7 +380,7 @@ fn declares_view(source: &str) -> bool {
     })
 }
 
-fn swift_files(root: &Path, out: &mut Vec<PathBuf>) {
+pub(crate) fn swift_files(root: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
@@ -309,6 +436,20 @@ pub struct Session {
     seq: u64,
     last_good: Option<Good>,
     text: openios_sim_host::TextEngine,
+    /// What the real app is doing (`--run`).
+    pub run: RunState,
+    cur: Cur,
+    detected: Instant,
+    rev: u64,
+}
+
+/// The newest preview render.
+#[derive(Default)]
+struct Cur {
+    diagnostics: Vec<Diagnostic>,
+    fresh: bool,
+    render_ms: u64,
+    latency_ms: u64,
 }
 
 struct Good {
@@ -338,7 +479,16 @@ impl Session {
             seq: 0,
             last_good: None,
             text: openios_sim_host::TextEngine::new(),
+            run: RunState::new(args.run),
+            cur: Cur::default(),
+            detected: Instant::now(),
+            rev: 0,
         }
+    }
+
+    /// Number of the newest render.
+    pub fn seq(&self) -> u64 {
+        self.seq
     }
 
     /// Chooses what to render: the file being edited if it declares a view,
@@ -370,6 +520,7 @@ impl Session {
     /// when the change was noticed, for the latency figure.
     pub fn update(&mut self, changed: &[PathBuf], detected: Instant) -> Update {
         self.seq += 1;
+        self.detected = detected;
         self.choose(changed);
         let started = Instant::now();
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
@@ -403,24 +554,136 @@ impl Session {
                 Err(error) => diagnostics = error.into_diagnostics(&file.display().to_string()),
             },
         }
-        let render_ms = started.elapsed().as_millis() as u64;
+        self.cur = Cur {
+            diagnostics,
+            fresh,
+            render_ms: started.elapsed().as_millis() as u64,
+            latency_ms: 0,
+        };
+        self.run.app_latency_ms = None;
+        self.cur.latency_ms = self.detected.elapsed().as_millis() as u64;
+        self.publish()
+    }
+
+    /// Records a finished build. Returns the program to start when it worked.
+    pub fn apply_build(&mut self, outcome: Outcome) -> Option<PathBuf> {
+        match outcome {
+            Outcome::Built(report) => {
+                self.run.build_ms = Some(report.runtime_ms + report.app_ms);
+                self.run.runtime_ms = Some(report.runtime_ms);
+                self.run.runtime_rebuilt = report.runtime_rebuilt.clone();
+                self.run.build_mode = Some(match report.mode {
+                    BuildMode::Incremental => "incremental",
+                    _ => "wmo",
+                });
+                self.run.compiler = report.diagnostics.clone();
+                self.run.note = None;
+                eprintln!(
+                    "built in {} ms (runtime {} ms, app {} ms, {})",
+                    report.runtime_ms + report.app_ms,
+                    report.runtime_ms,
+                    report.app_ms,
+                    self.run.build_mode.unwrap_or("")
+                );
+                Some(report.exe)
+            }
+            Outcome::NoApp => {
+                self.run.phase = Phase::Skipped;
+                self.run.note = Some("no @main App found; showing the preview only".into());
+                None
+            }
+            Outcome::Failed { diagnostics, log } => {
+                self.run.phase = Phase::Failed;
+                self.run.compiler = if diagnostics.iter().any(CompilerDiagnostic::is_error) {
+                    diagnostics
+                } else {
+                    let last = log
+                        .lines()
+                        .rev()
+                        .find(|l| !l.trim().is_empty())
+                        .unwrap_or("build failed");
+                    vec![CompilerDiagnostic::message_only(last.trim())]
+                };
+                eprintln!("build failed ({} message(s))", self.run.compiler.len());
+                None
+            }
+            Outcome::Setup(message) => {
+                self.app_failed(message);
+                None
+            }
+        }
+    }
+
+    /// The new app window shows its first frame.
+    pub fn app_ready(&mut self) {
+        self.run.phase = Phase::Running;
+        self.run.app_running = true;
+        self.run.app_latency_ms = Some(self.detected.elapsed().as_millis() as u64);
+    }
+
+    /// The build or the start of the new app failed for a reason that is not
+    /// in the source.
+    pub fn app_failed(&mut self, why: String) {
+        self.run.phase = Phase::Failed;
+        self.run.compiler = vec![CompilerDiagnostic::message_only(&why)];
+        self.run.note = Some(why);
+    }
+
+    /// The headless screenshot of the new app. Without a window it also
+    /// completes the run. Returns true when something changed.
+    pub fn apply_shot(&mut self, frame: Result<Pixmap, String>, windowed: bool) -> bool {
+        match frame {
+            Ok(frame) => {
+                self.run.app_frame = Some(frame);
+                if !windowed {
+                    self.run.phase = Phase::Running;
+                    self.run.app_latency_ms = Some(self.detected.elapsed().as_millis() as u64);
+                }
+            }
+            Err(why) if !windowed => self.app_failed(why),
+            // The window works; only the screenshot for agents is missing.
+            Err(why) => self.run.note = Some(format!("no app screenshot: {why}")),
+        }
+        true
+    }
+
+    /// The window and state files for what is known now.
+    pub fn publish(&mut self) -> Update {
+        self.rev += 1;
+        let diagnostics = self.cur.diagnostics.clone();
+        let (fresh, render_ms) = (self.cur.fresh, self.cur.render_ms);
         let has_error = diagnostics.iter().any(|d| d.severity == Severity::Error);
-        let banner = self.banner(fresh, has_error, &diagnostics);
+        let banner = self.banner_for(fresh, has_error, &diagnostics);
         let screen = self.compose(banner.as_ref());
-        let latency_ms = detected.elapsed().as_millis() as u64;
-        let status = if self.focus.is_none() {
+        let latency_ms = self.detected.elapsed().as_millis() as u64;
+        let running = self.run.phase == Phase::Running;
+        let status = if self.focus.is_none() && !running {
             "waiting"
-        } else if fresh {
+        } else if fresh || running {
             "ok"
         } else {
             "error"
         };
+        let mode = self.run.mode();
         let good = self.last_good.as_ref();
-        let state = json!({
-            "preview_approximation": true,
-            "note": "Approximate SwiftUI preview, not real iOS.",
+        let compiler = self.run.compiler.iter().map(live_run::compiler_json);
+        let preview = diagnostics.iter().map(|d| {
+            let mut value = diagnostic_json(d);
+            value["source"] = json!("preview");
+            value
+        });
+        let mut state = json!({
+            "preview_approximation": mode == "preview",
+            "note": if mode == "run" {
+                "A real app on the OpenIOS simulator runtime, not iOS."
+            } else {
+                "Approximate SwiftUI preview, not real iOS."
+            },
             "seq": self.seq,
+            "rev": self.rev,
             "status": status,
+            "mode": mode,
+            "build_ms": self.run.build_ms,
             "device": self.device,
             "scale": self.scale,
             "file": self.focus.as_ref().map(|f| f.display().to_string()),
@@ -429,16 +692,26 @@ impl Session {
                 "view": g.view,
                 "seq": g.seq,
             })),
-            "frame_stale": !fresh && good.is_some(),
+            "frame_stale": !fresh && good.is_some() && !self.run.prefers_app_frame(),
             "render_ms": render_ms,
             "latency_ms": latency_ms,
+            "preview_latency_ms": self.cur.latency_ms,
             "updated_unix_ms": SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as u64),
-            "diagnostics": diagnostics.iter().map(diagnostic_json).collect::<Vec<_>>(),
+            "diagnostics": compiler.chain(preview).collect::<Vec<_>>(),
             "files": {"screen": "screen.png", "layout": "layout.json"},
         });
+        if let Some(run) = self.run.json() {
+            state["run"] = run;
+        }
         let summary = match status {
+            "ok" if mode == "run" => format!(
+                "#{} running the app (built in {} ms, {} ms after the save)",
+                self.seq,
+                self.run.build_ms.unwrap_or(0),
+                self.run.app_latency_ms.unwrap_or(latency_ms),
+            ),
             "ok" => format!(
                 "#{} rendered {} in {render_ms} ms ({latency_ms} ms after the save)",
                 self.seq,
@@ -450,7 +723,7 @@ impl Session {
             _ => format!(
                 "#{} cannot render; keeping the last good frame ({} problem(s))",
                 self.seq,
-                diagnostics.len()
+                diagnostics.len() + self.run.compiler.len()
             ),
         };
         Update {
@@ -459,6 +732,27 @@ impl Session {
             layout: good.map(|g| g.layout.clone()),
             summary,
         }
+    }
+
+    fn banner_for(
+        &self,
+        fresh: bool,
+        has_error: bool,
+        diagnostics: &[Diagnostic],
+    ) -> Option<Banner> {
+        if self.run.enabled() {
+            if let Some(banner) = self.run.banner() {
+                return Some(banner);
+            }
+            match self.run.phase {
+                // The real app is what counts; preview approximations are
+                // listed in state.json only.
+                Phase::Running => return None,
+                Phase::Building if !has_error => return Some(RunState::building_banner()),
+                _ => {}
+            }
+        }
+        self.banner(fresh, has_error, diagnostics)
     }
 
     fn banner(&self, fresh: bool, has_error: bool, diagnostics: &[Diagnostic]) -> Option<Banner> {
@@ -516,8 +810,13 @@ impl Session {
     fn compose(&mut self, banner: Option<&Banner>) -> Pixmap {
         let info = self.options.device.info();
         let size = (info.width_pt * self.scale, info.height_pt * self.scale);
-        let base = match &self.last_good {
-            Some(good) => good.frame.clone(),
+        let app = self
+            .run
+            .prefers_app_frame()
+            .then_some(self.run.app_frame.as_ref())
+            .flatten();
+        let base = match app.or(self.last_good.as_ref().map(|g| &g.frame)) {
+            Some(frame) => frame.clone(),
             None => {
                 let mut blank = Pixmap::new(size.0, size.1).expect("device size is non-zero");
                 blank.fill(Color::from_rgba8(242, 242, 247, 255));
@@ -565,6 +864,7 @@ fn write_state(dir: &Path, update: &Update) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
     use std::sync::atomic::AtomicU32;
 
     const GOOD: &str =
@@ -592,6 +892,18 @@ mod tests {
             scale: 1,
             state_dir: None,
             no_window: true,
+            run: false,
+            build_mode: BuildMode::Auto,
+            runtime_dir: None,
+            host_dir: None,
+            build_dir: None,
+        }
+    }
+
+    fn run_args(path: &Path) -> LiveArgs {
+        LiveArgs {
+            run: true,
+            ..args(path)
         }
     }
 
@@ -713,5 +1025,254 @@ mod tests {
         stop.store(true, Ordering::SeqCst);
         worker.join().unwrap().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn built_report() -> crate::sim_build::BuildReport {
+        crate::sim_build::BuildReport {
+            exe: PathBuf::from("app-1.exe"),
+            runtime_ms: 5,
+            app_ms: 700,
+            runtime_rebuilt: Vec::new(),
+            mode: BuildMode::Wmo,
+            diagnostics: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn failed_build_keeps_the_old_app_and_reports_compiler_errors() {
+        let dir = temp_project();
+        std::fs::write(dir.join("ContentView.swift"), GOOD).unwrap();
+        let mut session = Session::new(&run_args(&dir), &dir, None);
+        let first = session.update(&[], Instant::now());
+        assert_eq!(first.state["mode"], "preview");
+        assert_eq!(first.state["run"]["phase"], "building");
+
+        // A first app is built and shown: its pixels replace the preview.
+        let app = Pixmap::new(393, 852).unwrap();
+        assert!(session
+            .apply_build(Outcome::Built(built_report()))
+            .is_some());
+        session.apply_shot(Ok(app), false);
+        let running = session.publish();
+        assert_eq!(running.state["mode"], "run");
+        assert_eq!(running.state["build_ms"], 705);
+        assert_eq!(running.state["preview_approximation"], false);
+        assert_eq!(
+            running.screen.pixel(5, 5).unwrap().alpha(),
+            0,
+            "the app frame"
+        );
+
+        // The next save does not compile.
+        session.run.begin();
+        session.update(&[], Instant::now());
+        let error = crate::sim_build::CompilerDiagnostic {
+            severity: "error".into(),
+            file: "C:\\p\\ContentView.swift".into(),
+            line: 4,
+            col: 9,
+            message: "cannot find 'x' in scope".into(),
+        };
+        let failed = session.apply_build(Outcome::Failed {
+            diagnostics: vec![error],
+            log: String::new(),
+        });
+        assert!(failed.is_none());
+        let update = session.publish();
+        assert_eq!(update.state["mode"], "preview");
+        assert_eq!(update.state["run"]["phase"], "failed");
+        let diagnostics = update.state["diagnostics"].as_array().unwrap();
+        assert_eq!(diagnostics[0]["source"], "swiftc");
+        assert_eq!(diagnostics[0]["line"], 4);
+        assert_eq!(diagnostics[0]["message"], "cannot find 'x' in scope");
+        // The last running app is still the base, with the banner over it.
+        assert_eq!(update.screen.pixel(5, 5).unwrap().alpha(), 0);
+        let bottom = update.screen.pixel(2, 850).unwrap();
+        assert!(bottom.alpha() > 200 && bottom.red() > 150, "red banner");
+    }
+
+    #[test]
+    fn folder_without_a_main_app_stays_in_preview_mode() {
+        let dir = temp_project();
+        std::fs::write(dir.join("ContentView.swift"), GOOD).unwrap();
+        let mut session = Session::new(&run_args(&dir), &dir, None);
+        session.update(&[], Instant::now());
+        assert!(session.apply_build(Outcome::NoApp).is_none());
+        let update = session.publish();
+        assert_eq!(update.state["mode"], "preview");
+        assert_eq!(update.state["run"]["phase"], "skipped");
+        assert_eq!(update.state["status"], "ok");
+    }
+
+    fn swiftc_available() -> bool {
+        Command::new("swiftc")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+
+    /// The real thing: compile the Counter fixture, change it, break it, fix it.
+    #[test]
+    fn run_mode_rebuilds_the_real_app_on_every_save() {
+        if !cfg!(windows) || !swiftc_available() {
+            eprintln!("skipped: needs Windows and swiftc");
+            return;
+        }
+        if live_run::find_host_dir(None).is_err() {
+            let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+            let built = Command::new(cargo)
+                .args(["build", "-q", "-p", "openios-sim-host"])
+                .status()
+                .unwrap();
+            assert!(built.success(), "cannot build the simulator host");
+        }
+        let dir = temp_project();
+        let file = dir.join("App.swift");
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/sim/01-counter/App.swift");
+        let source = std::fs::read_to_string(fixture).unwrap();
+        std::fs::write(&file, &source).unwrap();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker = {
+            let (args, stop) = (run_args(&dir), stop.clone());
+            std::thread::Builder::new()
+                .stack_size(STACK_BYTES)
+                .spawn(move || run_loop(&args, &stop))
+                .unwrap()
+        };
+        let state_path = dir.join(STATE_DIR).join("state.json");
+        let read = || -> Option<serde_json::Value> {
+            serde_json::from_slice(&std::fs::read(&state_path).ok()?).ok()
+        };
+        let wait = |want: &dyn Fn(&serde_json::Value) -> bool| {
+            let end = Instant::now() + Duration::from_secs(180);
+            loop {
+                if let Some(state) = read().filter(want) {
+                    return state;
+                }
+                assert!(
+                    !worker.is_finished(),
+                    "the live loop ended early: {:?}",
+                    read()
+                );
+                assert!(
+                    Instant::now() < end,
+                    "state.json never reached the wanted state: {:?}",
+                    read()
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let screen = || std::fs::read(dir.join(STATE_DIR).join("screen.png")).unwrap();
+
+        // The preview is there first; the real app follows.
+        let first = wait(&|s| s["mode"] == "run");
+        assert_eq!(first["run"]["phase"], "running");
+        assert!(first["build_ms"].as_u64().unwrap() > 0);
+        let first_screen = screen();
+
+        // Edit: new text, new pixels, and the runtime comes from the cache.
+        std::fs::write(&file, source.replace("Count: ", "Total: ")).unwrap();
+        let saved = Instant::now();
+        let edited = wait(&|s| s["mode"] == "run" && s["seq"].as_u64() > first["seq"].as_u64());
+        println!("save -> new app pixels: {:?}", saved.elapsed());
+        assert_eq!(edited["run"]["runtime_rebuilt"], serde_json::json!([]));
+        assert_ne!(screen(), first_screen);
+
+        // A half-written file: compiler errors, old app stays.
+        std::fs::write(&file, source.replace("Text(", "Tex(")).unwrap();
+        let broken =
+            wait(&|s| s["run"]["phase"] == "failed" && s["seq"].as_u64() > edited["seq"].as_u64());
+        assert_eq!(broken["mode"], "preview");
+        let diagnostics = broken["diagnostics"].as_array().unwrap();
+        assert!(
+            diagnostics.iter().any(|d| d["source"] == "swiftc"
+                && d["severity"] == "error"
+                && d["line"].as_u64().unwrap_or(0) > 0),
+            "{broken}"
+        );
+
+        // Fixed again.
+        std::fs::write(&file, &source).unwrap();
+        let fixed = wait(&|s| s["mode"] == "run" && s["seq"].as_u64() > broken["seq"].as_u64());
+        assert_eq!(fixed["run"]["phase"], "running");
+        assert_eq!(screen(), first_screen);
+
+        stop.store(true, Ordering::SeqCst);
+        worker.join().unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Where the time of one preview update goes.
+    /// `cargo test -p openios-cli --release -- --ignored --nocapture bench_preview`
+    #[test]
+    #[ignore = "benchmark"]
+    fn bench_preview_update_pipeline() {
+        let rows: String = (0..14)
+            .map(|i| format!("      HStack {{ Text(\"Row {i}\").bold(); Spacer(); Circle().fill(Color.green).frame(width: 12, height: 12) }}
+"))
+            .collect();
+        let source = format!(
+            "import SwiftUI
+struct ContentView: View {{
+  var body: some View {{
+    VStack(spacing: 8) {{
+{rows}    }}
+  }}
+}}
+"
+        );
+        let dir = temp_project();
+        let file = dir.join("ContentView.swift");
+        std::fs::write(&file, &source).unwrap();
+        let median = |mut v: Vec<Duration>| {
+            v.sort();
+            v[v.len() / 2]
+        };
+        let options = Options {
+            device: Device::default(),
+            view: None,
+            scale: Some(1),
+        };
+        let mut render = Vec::new();
+        let mut out = None;
+        for _ in 0..11 {
+            let started = Instant::now();
+            out = Some(render_file(&file, &options).unwrap());
+            render.push(started.elapsed());
+        }
+        let first = render[0];
+        let out = out.unwrap();
+        let decode: Vec<_> = (0..11)
+            .map(|_| {
+                let started = Instant::now();
+                Pixmap::decode_png(&out.png).unwrap();
+                started.elapsed()
+            })
+            .collect();
+        let frame = Pixmap::decode_png(&out.png).unwrap();
+        let encode: Vec<_> = (0..11)
+            .map(|_| {
+                let started = Instant::now();
+                frame.encode_png().unwrap();
+                started.elapsed()
+            })
+            .collect();
+        let mut session = Session::new(&args(&dir), &dir, None);
+        let update: Vec<_> = (0..11)
+            .map(|_| {
+                let started = Instant::now();
+                session.update(std::slice::from_ref(&file), Instant::now());
+                started.elapsed()
+            })
+            .collect();
+        println!(
+            "preview: render_file first {first:?} median {:?}; decode_png {:?}; encode_png {:?}; Session::update median {:?}",
+            median(render),
+            median(decode),
+            median(encode),
+            median(update),
+        );
     }
 }
