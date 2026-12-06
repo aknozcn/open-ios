@@ -33,7 +33,7 @@ fn safe(name: &str) -> bool {
 
 /// Unpacks `Payload/<Name>.app/` of a stored (uncompressed) `.ipa`, as
 /// `openios build` writes it, into `out`. Returns the `.app` folder.
-fn unpack_ipa(zip: &[u8], out: &Path) -> anyhow::Result<PathBuf> {
+pub(crate) fn unpack_ipa(zip: &[u8], out: &Path) -> anyhow::Result<PathBuf> {
     let end = (0..zip.len().saturating_sub(21))
         .rev()
         .find(|&at| le32(zip, at) == Some(END as usize))
@@ -87,7 +87,7 @@ fn unpack_ipa(zip: &[u8], out: &Path) -> anyhow::Result<PathBuf> {
     Ok(out.join(app.context("the .ipa has no Payload/*.app")?))
 }
 
-fn copy_tree(from: &Path, to: &Path) -> anyhow::Result<()> {
+pub(crate) fn copy_tree(from: &Path, to: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;

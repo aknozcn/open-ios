@@ -2,15 +2,33 @@
 //! info. The P0 smoke functions below only prove that the dependencies link.
 #![forbid(unsafe_code)]
 
+mod account;
+mod asc;
 mod check;
 pub mod devices;
+mod install;
+mod jwt;
 mod profile;
+mod provision;
 mod sign;
 pub mod test_only;
 mod walk;
 
+pub use account::{
+    refuse_inside, state_root, Account, AccountError, ENV_ISSUER_ID, ENV_KEY_ID, ENV_KEY_PATH,
+    ENV_STATE_DIR,
+};
+pub use asc::{AscClient, AscError, DEFAULT_BASE};
 pub use check::{check_app, Problem, Report};
+pub use install::{
+    install_ipa, map_install_error, select_device, Candidate, InstallError, Progress,
+    DEVELOPER_MODE_PATH,
+};
+pub use jwt::{Jwt, JwtError};
 pub use profile::{Profile, ProfileError};
+pub use provision::{
+    generate_rsa_key, make_csr, provision, Actions, KeyGen, Outcome, ProvisionError, Provisioned,
+};
 pub use sign::{sign_app, SignError, SigningInput};
 pub use x509_certificate::{CapturedX509Certificate, InMemorySigningKeyPair};
 

@@ -10,7 +10,7 @@ mod scrub;
 mod stage;
 mod toolchain;
 mod xcodeproj;
-mod zip;
+pub(crate) mod zip;
 
 use std::ffi::OsString;
 use std::io::Write;
