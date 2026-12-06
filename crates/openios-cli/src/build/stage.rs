@@ -16,7 +16,7 @@ use super::{CANNOT_READ, PACKAGE_UNSUPPORTED};
 pub const SUPPORT_NAME: &str = "__openios-support.swift";
 const RESOLVED: &str = "Package.resolved";
 
-const SKIPPED_LINK: &str = "OI2009";
+pub const SKIPPED_LINK: &str = "OI2009";
 const NOT_REWRITTEN: &str = "OI2010";
 
 /// Files with rewrites, keyed by [`key`] so that spellings do not matter.
@@ -414,7 +414,7 @@ pub fn drop_stale_support(dir: &Path, needed: &[PathBuf]) -> Result<(), Diagnost
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::build::toolchain::tests::{scratch, touch};
 
@@ -425,7 +425,7 @@ mod tests {
     }
 
     #[cfg(windows)]
-    fn link_dir(target: &Path, link: &Path) -> bool {
+    pub fn link_dir(target: &Path, link: &Path) -> bool {
         // A junction needs no special rights.
         std::process::Command::new("cmd")
             .args(["/C", "mklink", "/J"])
@@ -436,7 +436,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn link_dir(target: &Path, link: &Path) -> bool {
+    pub fn link_dir(target: &Path, link: &Path) -> bool {
         std::os::unix::fs::symlink(target, link).is_ok()
     }
 

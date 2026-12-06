@@ -1,11 +1,14 @@
 //! `openios build`: compiles SwiftUI sources, or a SwiftPM package, into an
-//! unsigned iPhone arm64 executable with a Swift toolchain, rust-lld and a
-//! user-supplied Apple SDK.
+//! unsigned iPhone arm64 executable, `.app` or `.ipa` with a Swift toolchain,
+//! rust-lld and a user-supplied Apple SDK.
 
+mod app;
 mod package;
 mod rewrite;
+mod scrub;
 mod stage;
 mod toolchain;
+mod zip;
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -23,6 +26,7 @@ const CANNOT_READ: &str = "OI1005";
 const BUILD_SETUP: &str = "OI9006";
 const BUILD_FAILED: &str = "OI9007";
 const PACKAGE_UNSUPPORTED: &str = "OI9008";
+const BUNDLE_UNSUPPORTED: &str = "OI9009";
 
 /// Stands in for the file of a diagnostic that is about no file.
 const NO_FILE: &str = "<build>";
@@ -33,7 +37,8 @@ pub struct BuildArgs {
     /// SwiftPM package folder (or its Package.swift)
     #[arg(required = true, value_name = "FILE.SWIFT|PACKAGE")]
     files: Vec<PathBuf>,
-    /// Output executable [default: the module or product name]
+    /// Output executable, or an unsigned app if it ends in .app or .ipa
+    /// [default: the module or product name]
     #[arg(short = 'o', value_name = "OUT")]
     output: Option<PathBuf>,
     /// `Xcode.app/Contents/Developer` of your own Apple SDK [default: $OPENIOS_SDK]
@@ -51,6 +56,15 @@ pub struct BuildArgs {
     /// Build a package in the release configuration
     #[arg(long)]
     release: bool,
+    /// Bundle identifier of the .app or .ipa, which requires it
+    #[arg(long, value_name = "ID", value_parser = app::bundle_id)]
+    bundle_id: Option<String>,
+    /// Version of the .app or .ipa [default: 1.0]
+    #[arg(long, value_name = "VERSION", value_parser = app::version)]
+    app_version: Option<String>,
+    /// Build number of the .app or .ipa [default: 1]
+    #[arg(long, value_name = "NUMBER", value_parser = app::version)]
+    build_number: Option<String>,
 }
 
 const DEFAULT_MIN_IOS: &str = "17.0";
@@ -59,8 +73,10 @@ const DEFAULT_MODULE: &str = "OpenIOSApp";
 /// What a build wrote.
 struct Built {
     output: PathBuf,
-    /// Resource folders copied next to the executable.
+    /// Resource folders copied next to the executable, or into the app.
     bundles: Vec<PathBuf>,
+    /// Set if `output` is an app rather than a bare executable.
+    app: Option<app::Kind>,
 }
 
 fn ios_version(text: &str) -> Result<String, String> {
@@ -83,9 +99,9 @@ fn module_name(text: &str) -> Result<String, String> {
 }
 
 pub fn run(args: &BuildArgs) -> anyhow::Result<ExitCode> {
-    let built = package::package_dir(&args.files).and_then(|dir| match dir {
-        Some(dir) => package::build(args, &dir),
-        None => build_files(args),
+    let built = app::options(args).and_then(|app| match package::package_dir(&args.files)? {
+        Some(dir) => package::build(args, app.as_ref(), &dir),
+        None => build_files(args, app.as_ref()),
     });
     let built = match built {
         Ok(built) => built,
@@ -94,22 +110,40 @@ pub fn run(args: &BuildArgs) -> anyhow::Result<ExitCode> {
             return Ok(ExitCode::FAILURE);
         }
     };
-    let mut out = std::io::stdout();
-    for bundle in &built.bundles {
-        let shown = bundle.display();
-        writeln!(out, "copied resource bundle {shown} next to the executable")?;
-    }
-    writeln!(
-        out,
-        "wrote {}: unsigned arm64 iOS Mach-O executable (not an installable app: \
-         no .app bundle, not signed, not run on a device)",
-        built.output.display()
-    )?;
+    report(&built, &mut std::io::stdout())?;
     Ok(ExitCode::SUCCESS)
 }
 
+/// Says what was written, and what it is not.
+fn report(built: &Built, out: &mut dyn Write) -> std::io::Result<()> {
+    for bundle in &built.bundles {
+        let shown = bundle.display();
+        match built.app {
+            None => writeln!(out, "copied resource bundle {shown} next to the executable")?,
+            Some(_) => writeln!(out, "included resource bundle {shown} in the app")?,
+        }
+    }
+    let shown = built.output.display();
+    let what = match built.app {
+        None => {
+            return writeln!(
+                out,
+                "wrote {shown}: unsigned arm64 iOS Mach-O executable (not an installable app: \
+                 no .app bundle, not signed, not run on a device)"
+            )
+        }
+        Some(app::Kind::App) => ".app folder",
+        Some(app::Kind::Ipa) => ".ipa archive",
+    };
+    writeln!(
+        out,
+        "wrote {shown}: unsigned iPhone arm64 {what} (it will not install on an iPhone until \
+         signed, and has never been run on a device)"
+    )
+}
+
 /// Compiles and links source files directly, without SwiftPM.
-fn build_files(args: &BuildArgs) -> Result<Built, Diagnostic> {
+fn build_files(args: &BuildArgs, app: Option<&app::Options>) -> Result<Built, Diagnostic> {
     let package_only = [
         ("--product", args.product.is_some()),
         ("--release", args.release),
@@ -163,15 +197,35 @@ fn build_files(args: &BuildArgs) -> Result<Built, Diagnostic> {
         temp.path(),
     )?;
 
-    let bytes = std::fs::read(job.executable)
+    let mut bytes = std::fs::read(job.executable)
         .map_err(|e| internal(format!("cannot read the linked executable: {e}")))?;
-    write_atomic(&output, &bytes).map_err(|e| {
-        let message = format!("cannot write {file}: {e}");
-        Diagnostic::file_error(CANNOT_WRITE, &file, message)
-    })?;
+    let mut dirs = vec![temp.path(), sdk.root.as_path(), sdk.resources.as_path()];
+    let sources: Vec<PathBuf> = args
+        .files
+        .iter()
+        .filter_map(|file| std::path::absolute(file).ok())
+        .collect();
+    dirs.extend(sources.iter().filter_map(|file| file.parent()));
+    scrub::HostPaths::new(&dirs, var).scrub(&mut bytes, &mut std::io::stderr());
+    match app {
+        Some(options) => {
+            let contents = app::Contents {
+                name: module,
+                executable: bytes,
+                sdk_version: &sdk.version,
+                resources: &[],
+            };
+            app::write(options, contents, &output, &mut std::io::stderr())?;
+        }
+        None => write_atomic(&output, &bytes).map_err(|e| {
+            let message = format!("cannot write {file}: {e}");
+            Diagnostic::file_error(CANNOT_WRITE, &file, message)
+        })?,
+    }
     Ok(Built {
         output,
         bundles: Vec::new(),
+        app: app.map(|options| options.kind),
     })
 }
 

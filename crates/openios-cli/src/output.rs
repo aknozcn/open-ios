@@ -62,7 +62,8 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
     result
 }
 
-fn rename(from: &Path, to: &Path) -> io::Result<()> {
+/// A rename that waits out a refusal for a moment.
+pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
     let mut attempt = 1;
     loop {
         match std::fs::rename(from, to) {
