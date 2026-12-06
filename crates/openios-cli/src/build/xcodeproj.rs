@@ -1221,6 +1221,58 @@ mod tests {
         assert_eq!(missing.code, PROJECT_REFUSED);
     }
 
+    /// The oracle harness (`openios debug oracle-gen`) is read by this
+    /// reader: target, bundle id, sources, Inter files and Info.plist keys.
+    /// This needs no Apple SDK; compiling it does.
+    #[test]
+    fn plans_the_oracle_harness_project() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+        let dir = std::env::temp_dir().join(format!("openios-oracle-plan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::oracle::generate_into(&fixtures, &dir).unwrap();
+        let project = Project::load(&dir.join("OracleHarness.xcodeproj")).unwrap();
+        let mut log = Vec::new();
+        let plan = plan(&project, None, "Debug", &mut log);
+        let log = String::from_utf8(log).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let plan = plan.unwrap();
+        assert_eq!(plan.product, "OracleHarness");
+        assert_eq!(plan.bundle_id.as_deref(), Some("dev.openios.oracleharness"));
+        assert_eq!(plan.min_ios, "17.0");
+        assert_eq!(plan.device_family, [1]);
+        let names = |paths: &[PathBuf]| -> Vec<String> {
+            paths
+                .iter()
+                .filter_map(|p| Some(p.file_name()?.to_str()?.to_string()))
+                .collect()
+        };
+        let sources = names(&plan.sources);
+        assert!(
+            sources.contains(&"OracleApp.swift".to_string()),
+            "{sources:?}"
+        );
+        assert!(sources.contains(&"08-background-overlay.swift".to_string()));
+        let resources = names(&plan.resources);
+        for font in [
+            "Inter-Regular.ttf",
+            "Inter-Medium.ttf",
+            "Inter-SemiBold.ttf",
+            "Inter-Bold.ttf",
+        ] {
+            assert!(resources.contains(&font.to_string()), "{resources:?}");
+        }
+        let info = plan.info.unwrap();
+        for key in ["UIFileSharingEnabled", "LSSupportsOpeningDocumentsInPlace"] {
+            assert_eq!(
+                info.get(key).and_then(plist::Value::as_boolean),
+                Some(true),
+                "{key}"
+            );
+        }
+        assert!(info.contains_key("UILaunchScreen"));
+        assert!(!log.contains("error"), "{log}");
+    }
+
     #[test]
     fn selects_the_application_target() {
         let project = demo();
