@@ -206,6 +206,10 @@ extension View {
     return [Node(.layer(back: false), [_oiGroup(content), scrim, top])]
 }
 
+func _oiPresenting<T>(_ isPresented: Binding<Bool>, _ data: T?) -> Binding<Bool> {
+    Binding(get: { isPresented.wrappedValue && data != nil }, set: { isPresented.wrappedValue = $0 })
+}
+
 extension View {
     public func sheet<C: View>(
         isPresented: Binding<Bool>, onDismiss: (() -> Void)? = nil, @ViewBuilder content: @escaping () -> C
@@ -258,6 +262,19 @@ extension View {
         @ViewBuilder message: () -> M
     ) -> some View {
         _alert(title.value, isPresented: isPresented, actions: actions(), message: message())
+    }
+    /// Shown while `isPresented` is set and `data` is non-nil.
+    public func alert<T, A: View>(
+        _ title: LocalizedStringKey, isPresented: Binding<Bool>, presenting data: T?,
+        @ViewBuilder actions: (T) -> A
+    ) -> some View {
+        _alert(title.value, isPresented: _oiPresenting(isPresented, data), actions: data.map(actions), message: EmptyView())
+    }
+    public func alert<T, A: View, M: View>(
+        _ title: LocalizedStringKey, isPresented: Binding<Bool>, presenting data: T?,
+        @ViewBuilder actions: (T) -> A, @ViewBuilder message: (T) -> M
+    ) -> some View {
+        _alert(title.value, isPresented: _oiPresenting(isPresented, data), actions: data.map(actions), message: data.map(message))
     }
     public func confirmationDialog<A: View>(
         _ title: LocalizedStringKey, isPresented: Binding<Bool>, titleVisibility: Visibility = .automatic,
@@ -409,6 +426,13 @@ public struct TextInputAutocapitalization {
     public static let sentences = TextInputAutocapitalization()
     public static let characters = TextInputAutocapitalization()
 }
+public enum AccessibilityAdjustmentDirection { case increment, decrement }
+public struct SubmitTriggers: OptionSet {
+    public let rawValue: Int
+    public init(rawValue: Int) { self.rawValue = rawValue }
+    public static let text = SubmitTriggers(rawValue: 1)
+    public static let search = SubmitTriggers(rawValue: 2)
+}
 public struct SubmitLabel {
     public static let done = SubmitLabel()
     public static let go = SubmitLabel()
@@ -464,6 +488,17 @@ extension View {
     public func accessibilityHint(_ hint: LocalizedStringKey) -> some View { self }
     public func accessibilityValue(_ value: LocalizedStringKey) -> some View { self }
     public func accessibilityValue<S: StringProtocol>(_ value: S) -> some View { self }
+    public func accessibilityValue(_ value: Text) -> some View { self }
+    /// Accessibility actions are not exposed by the simulator (nothing to adjust).
+    public func accessibilityAdjustableAction(
+        _ handler: @escaping (AccessibilityAdjustmentDirection) -> Void
+    ) -> some View { self }
+
+    /// A text field cannot be edited in the simulator, so it never submits.
+    public func onSubmit(of triggers: SubmitTriggers = .text, _ action: @escaping () -> Void) -> some View {
+        _OIContext.note("submit", "onSubmit never fires: text fields cannot be edited in the simulator")
+        return self
+    }
     public func accessibilityHidden(_ hidden: Bool) -> some View { self }
     public func accessibilityElement(children: AccessibilityChildBehavior = .ignore) -> some View { self }
     public func accessibilityAddTraits(_ traits: AccessibilityTraits) -> some View { self }

@@ -22,8 +22,17 @@ hierarchy, pixel buffers). Hardware and services are inert: no camera,
 microphone, speech model, App Store or photo library exists, authorization is
 reported as denied, and operations fail with `OpenIOSStubError`. Each stub
 logs once to stderr, and key types expose `isOpenIOSSimulatorStub`.
-`@objc` and `#selector` cannot compile on Windows, so code using them (key
-commands, display links) still fails to build.
+`@objc`, `#selector`, `class X: Bundle` and `NSAttributedString()` cannot
+compile on Windows. `adapt.ps1` stages a copy of an app directory with minimal,
+reported rewrites (`adapted: file:line: reason`; line numbers are kept, the
+original is never touched): `#selector(x)` becomes an inert `Selector("x")`,
+`@objc` is dropped, `class X: Bundle` inherits `OpenIOSBundleShim`,
+`NSAttributedString()` becomes `NSAttributedString(string: "")`. What relied on
+Objective-C dispatch (selector observers, display-link targets, re-classing
+`Bundle.main` with `object_setClass`) is therefore inert, and says so on
+stderr. `build.ps1 -App <dir>` and `compat.ps1` run the adaptation (add
+`-NoAdapt` to compat to see the raw errors; `-List` prints every error).
+Both compile with `-D DEBUG`, as a simulator run is a debug build.
 
 `build.ps1` and `compat.ps1` import Foundation, CoreGraphics and UIKit
 implicitly into the app, as Apple's SwiftUI re-exports them.

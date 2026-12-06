@@ -400,3 +400,58 @@ fn swiftdata_app_fetches_filters_sorts_inserts_and_cascades() {
     // Deleting the project cascades to its todos; the unlinked one stays.
     assert_eq!(rows(3), with(&["Projects: 0, linked: 0", "Gym (2)"]));
 }
+
+#[test]
+fn adapted_app_directory_builds_and_runs() {
+    let Some((stdout, _)) = build_and_run("fixtures/sim/06-adapt", "sim-e2e-adapt", &|out| {
+        format!("shot:{}", out.join("adapt.png").display())
+    }) else {
+        return;
+    };
+    let shots = shots(&stdout);
+    assert_eq!(shots.len(), 1, "one frame expected:\n{stdout}");
+    let texts = texts_of(&shots[0].1);
+    for want in [
+        "attributed: 0",
+        "relative: 5 min. ago",
+        "identifiable: Note",
+        "context: false",
+    ] {
+        assert!(texts.iter().any(|t| t == want), "{want} in {texts:?}");
+    }
+}
+
+#[test]
+fn adapt_script_reports_every_rewrite_and_keeps_line_numbers() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let staging = root.join("target/sim-adapt-staging");
+    let run = Command::new("powershell")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(root.join("runtime/adapt.ps1"))
+        .arg("-Sources")
+        .arg(root.join("fixtures/sim/06-adapt"))
+        .arg("-Staging")
+        .arg(&staging)
+        .output()
+        .expect("powershell");
+    let log = String::from_utf8_lossy(&run.stdout);
+    assert!(run.status.success(), "adapt failed:\n{log}");
+    for want in [
+        "adapted: Legacy.swift:8: #selector",
+        "adapted: Legacy.swift:12: @objc",
+        "adapted: Legacy.swift:15: Windows Foundation cannot subclass Bundle",
+        "adapted: Legacy.swift:24: Windows Foundation has no empty NSAttributedString",
+    ] {
+        assert!(log.contains(want), "{want} in:\n{log}");
+    }
+    let original =
+        std::fs::read_to_string(root.join("fixtures/sim/06-adapt/Legacy.swift")).expect("original");
+    let staged = std::fs::read_to_string(staging.join("Legacy.swift")).expect("staged");
+    assert_eq!(original.lines().count(), staged.lines().count());
+    assert!(staged.contains(r#"selector: Selector("changed(_:)")"#));
+    assert!(staged.contains("final class LocalizedBundle: OpenIOSBundleShim"));
+    assert!(staged.contains(r#"NSAttributedString(string: "")"#));
+    assert!(!staged.contains("@objc"));
+    // The app's own sources are left alone.
+    assert!(original.contains("#selector(changed(_:))"));
+}
