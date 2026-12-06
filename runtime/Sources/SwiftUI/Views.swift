@@ -30,6 +30,8 @@ struct _Env {
     /// 0 menu, 1 segmented, 2 inline, 3 wheel.
     var pickerStyle = 0
     var pageStyle = false
+    var scrollIndicators = true
+    var scrollDisabled = false
     func tinted(_ c: RGBA) -> RGBA {
         var c = c
         c.a = UInt8((Float(c.a) * opacity).rounded())
@@ -70,6 +72,12 @@ final class Node {
         case ignoresSafeArea(UInt8)
         /// The first child whose ideal size fits on the checked axes; only it is laid out.
         case viewThatFits(horizontal: Bool, vertical: Bool)
+        /// `ScrollView`: one child; the offset is state of the engine.
+        case scrollView(horizontal: Bool, vertical: Bool)
+        /// `LazyVStack` / `LazyHStack`: a stack the engine caps.
+        case lazyStack(vertical: Bool, spacing: Float?, cross: Float)
+        /// `LazyVGrid` (vertical) / `LazyHGrid`: children in the tracks.
+        case grid(vertical: Bool, tracks: [GridTrackSpec], spacing: Float?, cross: Float)
         /// `.alignmentGuide`: guide `key` on an axis is offset + width * w + height * h.
         case alignmentGuide(vertical: Bool, key: Float, offset: Float, width: Float, height: Float)
     }
@@ -80,6 +88,9 @@ final class Node {
     /// Tab bar content of a TabView child (set by `.tabItem`).
     var tabItem: [Node]?
     var lineLimit: Int?
+    /// For a scroll view: the environment it was built in.
+    var scrollIndicators = true
+    var scrollDisabled = false
     var hitDisabled = false
     /// Identity across updates: the path of the view that made the node.
     let key: String

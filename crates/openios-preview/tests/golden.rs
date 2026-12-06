@@ -307,6 +307,31 @@ fn ignores_safe_area() {
 }
 
 #[test]
+fn scroll_view() {
+    snapshot("40-scroll-view");
+}
+
+#[test]
+fn scroll_horizontal() {
+    snapshot("41-scroll-horizontal");
+}
+
+#[test]
+fn lazy_stacks() {
+    snapshot("42-lazy-stacks");
+}
+
+#[test]
+fn lazy_grids() {
+    snapshot("43-lazy-grid");
+}
+
+#[test]
+fn scroll_options() {
+    snapshot("44-scroll-options");
+}
+
+#[test]
 fn baseline_alignment() {
     snapshot("25-baseline-alignment");
 }

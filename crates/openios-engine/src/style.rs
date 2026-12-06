@@ -181,6 +181,10 @@ pub enum EnvValue {
     /// 0 = leading, 0.5 = center, 1 = trailing.
     TextAlignment(f32),
     LineLimit(Option<usize>),
+    /// `.scrollIndicators`: whether scroll views below draw their indicator.
+    ScrollIndicators(bool),
+    /// `.scrollDisabled`: scroll views below cannot be scrolled.
+    ScrollDisabled(bool),
 }
 
 /// Environment values inherited by descendants (spec §4).
@@ -195,6 +199,10 @@ pub struct Env {
     pub stack_axis: Option<Axis>,
     pub text_alignment: f32,
     pub line_limit: Option<usize>,
+    /// Scroll views draw an indicator (default true).
+    pub scroll_indicators: bool,
+    /// Scroll views ignore scrolling (default false).
+    pub scroll_disabled: bool,
 }
 
 impl Env {
@@ -216,6 +224,8 @@ impl Env {
             EnvValue::FontWeight(weight) => env.weight = weight,
             EnvValue::TextAlignment(factor) => env.text_alignment = factor,
             EnvValue::LineLimit(limit) => env.line_limit = limit,
+            EnvValue::ScrollIndicators(shown) => env.scroll_indicators = shown,
+            EnvValue::ScrollDisabled(disabled) => env.scroll_disabled = disabled,
         }
         env
     }
@@ -253,6 +263,8 @@ impl Default for Env {
             stack_axis: None,
             text_alignment: 0.0,
             line_limit: None,
+            scroll_indicators: true,
+            scroll_disabled: false,
         }
     }
 }
