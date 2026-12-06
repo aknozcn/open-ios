@@ -30,8 +30,9 @@ impl From<DeviceInfo> for Device {
     }
 }
 
+/// One node of the layout tree in JSON.
 #[derive(Serialize)]
-struct Node {
+pub struct Node {
     kind: &'static str,
     frame: Frame,
     line: u32,
@@ -57,7 +58,7 @@ fn number(value: f32) -> Number {
     }
 }
 
-fn node(layout: &LayoutNode) -> Node {
+pub fn node(layout: &LayoutNode) -> Node {
     let frame = layout.frame;
     Node {
         kind: layout.kind,

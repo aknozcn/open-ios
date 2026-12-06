@@ -30,14 +30,28 @@ struct Json<'a> {
     duration_ms: u64,
 }
 
+/// The form of one diagnostic in every JSON output.
 #[derive(Serialize)]
-struct Entry<'a> {
+pub struct Entry<'a> {
     severity: String,
     code: &'a str,
     message: &'a str,
     file: &'a str,
     line: u32,
     col: u32,
+}
+
+impl<'a> From<&'a Diagnostic> for Entry<'a> {
+    fn from(d: &'a Diagnostic) -> Self {
+        Self {
+            severity: d.severity.to_string(),
+            code: d.code,
+            message: &d.message,
+            file: &d.file,
+            line: d.line,
+            col: d.col,
+        }
+    }
 }
 
 impl Report {
@@ -59,18 +73,7 @@ impl Report {
             output: self.output.as_deref(),
             device: device.into(),
             view: self.view.as_deref(),
-            diagnostics: self
-                .diagnostics
-                .iter()
-                .map(|d| Entry {
-                    severity: d.severity.to_string(),
-                    code: d.code,
-                    message: &d.message,
-                    file: &d.file,
-                    line: d.line,
-                    col: d.col,
-                })
-                .collect(),
+            diagnostics: self.diagnostics.iter().map(Entry::from).collect(),
             duration_ms: u64::try_from(self.duration.as_millis()).unwrap_or(u64::MAX),
         })
     }

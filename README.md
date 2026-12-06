@@ -58,6 +58,23 @@ The PNG and the layout file are replaced atomically, so a reader never sees a pa
 or `--dump-layout` path that names the input file, or the same file for both, is refused with exit
 code 1 before anything is written.
 
+## MCP server
+
+`openios mcp [--root <dir>]` is a stdio MCP server, so that an AI agent can edit SwiftUI and see the
+result. It offers three read-only tools: `preview_diagnostics`, `preview_layout` (frames in points)
+and `preview_render` (a PNG). Each takes `path` (a `.swift` file inside the root, by default the
+current directory) or `source` (inline Swift), and optionally `view` and `device`; `preview_render`
+also takes `scale` (1, 2 by default, or 3). Previews are an approximation, not real iOS.
+
+To use it from Claude Code, build the binary and register its absolute path:
+
+```
+cargo build --release -p openios-cli
+claude mcp add openios -- C:\path\to\OpeniOS\target\release\openios.exe mcp --root C:\path\to\project
+```
+
+The server writes no files and refuses UNC and device paths from the client. Sources are limited to 1 MiB and a call to 10 seconds.
+
 ## Build
 
 ```
