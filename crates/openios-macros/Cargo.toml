@@ -1,0 +1,18 @@
+[package]
+name = "openios-macros"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "OpenIOS compiler plugin that expands the SwiftData macros"
+
+[lib]
+name = "openios_macros"
+path = "src/lib.rs"
+
+[[bin]]
+name = "openios-macros"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

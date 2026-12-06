@@ -5,6 +5,7 @@
 mod app;
 mod package;
 mod pbxproj;
+mod plugin;
 mod rewrite;
 mod scrub;
 mod stage;
@@ -22,6 +23,7 @@ use clap::Args;
 use openios_preview::{Diagnostic, CANNOT_WRITE, INTERNAL_ERROR, PATH_CONFLICT};
 
 use crate::output::{same_file, write_atomic};
+pub use plugin::invoked_as_plugin;
 use toolchain::Job;
 
 const CANNOT_READ: &str = "OI1005";
@@ -190,14 +192,19 @@ fn build_files(args: &BuildArgs, app: Option<&app::Options>) -> Result<Built, Di
         toolchain::find_swiftc(var(toolchain::SWIFTC_VAR), path.as_deref()).map_err(setup)?;
     let linker = toolchain::find_linker(var(toolchain::LLD_VAR), path.as_deref()).map_err(setup)?;
 
+    let plugin = macro_plugin(&mut std::io::stderr());
     let temp =
         TempDir::new().map_err(|e| internal(format!("cannot create a temporary folder: {e}")))?;
     let sources = prepare(&args.files, temp.path(), &mut std::io::stderr())?;
+    let min_ios = args.min_ios.as_deref().unwrap_or(DEFAULT_MIN_IOS);
+    let shim = foundation_shim(&swiftc, &sdk, min_ios, temp.path(), &mut std::io::stderr());
     let job = Job {
         sdk: &sdk,
         min_ios: args.min_ios.as_deref().unwrap_or(DEFAULT_MIN_IOS),
         module,
         swiftc_extra: &[],
+        plugin: plugin.as_deref(),
+        shim: shim.as_deref(),
         module_cache: &temp.path().join("cache"),
         sources: &sources,
         object: &temp.path().join("main.o"),
@@ -247,6 +254,38 @@ fn build_files(args: &BuildArgs, app: Option<&app::Options>) -> Result<Built, Di
         bundles: Vec::new(),
         app: app.map(|options| options.kind),
     })
+}
+
+/// The SwiftData macro plugin, or `None` with a warning: a build that uses no
+/// SwiftData does not need it.
+fn macro_plugin(log: &mut dyn Write) -> Option<PathBuf> {
+    match plugin::locate(var(plugin::PLUGIN_VAR)) {
+        Ok(path) => Some(path),
+        Err(why) => {
+            let _ = writeln!(
+                log,
+                "warning: the SwiftData macro plugin is unavailable ({why}); @Model and @Query will not compile"
+            );
+            None
+        }
+    }
+}
+
+/// Builds the `FoundationEssentials` shim in a folder of `base`, or warns.
+fn foundation_shim(
+    swiftc: &Path,
+    sdk: &toolchain::Sdk,
+    min_ios: &str,
+    base: &Path,
+    log: &mut dyn Write,
+) -> Option<PathBuf> {
+    match plugin::build_shim(swiftc, sdk, min_ios, &base.join("shim")) {
+        Ok(dir) => Some(dir),
+        Err(why) => {
+            let _ = writeln!(log, "warning: #Predicate will not compile ({why})");
+            None
+        }
+    }
 }
 
 fn var(name: &str) -> Option<OsString> {

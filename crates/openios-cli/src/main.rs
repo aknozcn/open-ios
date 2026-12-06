@@ -70,6 +70,11 @@ enum SigningCommand {
 }
 
 fn main() -> anyhow::Result<ExitCode> {
+    // A copy of this executable named `openios-macros` is the SwiftData plugin.
+    if std::env::current_exe().is_ok_and(|exe| build::invoked_as_plugin(&exe)) {
+        openios_macros::run();
+        return Ok(ExitCode::SUCCESS);
+    }
     // clap exits with code 2 on usage errors.
     match Cli::parse().command {
         Command::Doctor { json } => doctor::run(json),
