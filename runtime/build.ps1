@@ -41,7 +41,13 @@ foreach ($m in $modules) {
 }
 $runtimeMs = $sw.ElapsedMilliseconds
 $sw.Restart()
-& $swiftc -target $target -sdk $sdk -parse-as-library -module-name App -I $Out -I $inc -Xcc "-I$inc" `
+# Apple's SwiftUI re-exports Foundation, CoreGraphics and UIKit, so an app that only
+# imports SwiftUI may use their types. Mirror that for the app (not for the runtime).
+$implicit = @()
+foreach ($m in 'Foundation', 'CoreGraphics', 'UIKit') {
+    if ($m -eq 'Foundation' -or $modules -contains $m) { $implicit += @('-Xfrontend', '-import-module', '-Xfrontend', $m) }
+}
+& $swiftc -target $target -sdk $sdk -parse-as-library -module-name App -I $Out -I $inc -Xcc "-I$inc" @implicit `
     -static -L $Out @($libs | ForEach-Object { "-Xlinker"; $_ }) -Xlinker $hostLib $App -o "$Out\app.exe"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $appMs = $sw.ElapsedMilliseconds
