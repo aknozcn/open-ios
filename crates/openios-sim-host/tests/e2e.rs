@@ -286,5 +286,36 @@ fn ui_app_renders_controls_keeps_state_and_reports_symbols() {
     assert!(
         stdout.contains("NOTE|unsupported-symbol|play.fill"),
         "symbol note missing:\n{stdout}"
+
+fn framework_stubs_compile_compute_and_declare_themselves_stubs() {
+    let Some((stdout, _)) = build_and_run(
+        "fixtures/sim/04-frameworks/App.swift",
+        "sim-e2e-frameworks",
+        &|out| format!("shot:{}", out.join("frameworks.png").display()),
+    ) else {
+        return;
+    };
+    let shots = shots(&stdout);
+    assert_eq!(shots.len(), 1, "one frame expected:\n{stdout}");
+    assert_eq!(
+        texts_of(&shots[0].1),
+        [
+            // Pure computation works for real.
+            "cg: 12,23",
+            "cmtime: 1.5",
+            "uttype: true true",
+            "cv: true 16",
+            // Hardware and services are absent and say so.
+            "av-camera: none",
+            "av-auth: denied",
+            "av-writer: fails as stub",
+            "av-stub: true",
+            "speech: none",
+            "store: true photos: true",
+            "nl: unknown",
+            // UIKit values and view tree.
+            "uikit: 0.5 17.0 1 20.0",
+            "localized: Count 3",
+        ]
     );
 }
