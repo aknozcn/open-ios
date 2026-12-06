@@ -6,6 +6,7 @@
 
 pub mod device;
 pub mod diag;
+pub mod display;
 pub mod fonts;
 pub mod layout;
 pub mod render;

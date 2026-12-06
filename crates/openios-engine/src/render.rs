@@ -1,31 +1,22 @@
-//! Layout tree → PNG (spec §7).
+//! Layout tree → PNG (spec §7): paint a display list, then rasterize it.
 
-use tiny_skia::{
-    FillRule, Mask, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Stroke, StrokeDash, Transform,
-};
+use tiny_skia::Pixmap;
 
 use crate::device::DeviceInfo;
-use crate::layout::{Content, LayoutNode, Rect};
-use crate::scene::ShapeKind;
-use crate::style::Color;
+use crate::display::{paint, paint_view, rasterize};
+use crate::layout::LayoutNode;
 use crate::text::TextSystem;
 use crate::EngineError;
 
-mod status_bar;
-
-/// Placeholder border width and dash length, in points.
-const BORDER: f32 = 1.0;
-const DASH: f32 = 4.0;
-/// Control point distance of a cubic approximating a quarter circle.
-const KAPPA: f32 = 0.552_284_8;
+pub(crate) mod status_bar;
 
 pub fn render_png(
     root: &LayoutNode,
     device: &DeviceInfo,
     text: &mut TextSystem,
 ) -> Result<Vec<u8>, EngineError> {
-    let mut pixmap = render(root, device, text)?;
-    status_bar::draw(&mut pixmap, device, text)?;
+    let list = paint(root, device, text)?;
+    let pixmap = rasterize(&list, device.scale as f32, text)?;
     pixmap
         .encode_png()
         .map_err(|e| EngineError::Render(e.to_string()))
@@ -38,198 +29,18 @@ pub fn render(
     device: &DeviceInfo,
     text: &mut TextSystem,
 ) -> Result<Pixmap, EngineError> {
-    let mut pixmap = canvas(
-        device.width_pt * device.scale,
-        device.height_pt * device.scale,
-    )?;
-    let Color { r, g, b, a } = Color::WHITE;
-    pixmap.fill(tiny_skia::Color::from_rgba8(r, g, b, a));
-    draw(&mut pixmap, root, device.scale as f32, text)?;
-    Ok(pixmap)
-}
-
-/// A transparent pixmap.
-fn canvas(width: u32, height: u32) -> Result<Pixmap, EngineError> {
-    Pixmap::new(width, height)
-        .ok_or_else(|| EngineError::Render("cannot allocate the canvas".into()))
-}
-
-fn draw(
-    pixmap: &mut Pixmap,
-    node: &LayoutNode,
-    scale: f32,
-    text: &mut TextSystem,
-) -> Result<(), EngineError> {
-    let frame = node.frame;
-    match &node.content {
-        Content::Nothing => {}
-        Content::Clip(shape) => {
-            let mut mask = Mask::new(pixmap.width(), pixmap.height())
-                .ok_or_else(|| EngineError::Render("cannot allocate a clip mask".into()))?;
-            // An empty shape leaves the mask empty: nothing shows.
-            if let Some(path) = shape_path(frame, *shape, scale) {
-                mask.fill_path(&path, FillRule::Winding, true, Transform::identity());
-            }
-            return draw_group(pixmap, &node.children, scale, text, 1.0, Some(&mask));
-        }
-        Content::Opacity(opacity) => {
-            // Directly nested opacities multiply, so one layer is enough.
-            let (mut opacity, mut group) = (*opacity, node);
-            while let [only] = &group.children[..] {
-                let Content::Opacity(inner) = only.content else {
-                    break;
-                };
-                opacity *= inner;
-                group = only;
-            }
-            if opacity <= 0.0 {
-                return Ok(());
-            }
-            if opacity < 1.0 {
-                return draw_group(pixmap, &group.children, scale, text, opacity, None);
-            }
-        }
-        Content::Fill { color, paint } => {
-            fill_shape(pixmap, *paint, ShapeKind::Rectangle, scale, *color);
-        }
-        Content::Shape { shape, color } => fill_shape(pixmap, frame, *shape, scale, *color),
-        Content::Text { block, color } => {
-            text.draw(pixmap, block, (frame.x, frame.y), scale, *color);
-        }
-        Content::Placeholder { label } => {
-            dashed_border(pixmap, frame, scale, Color::MAGENTA);
-            let origin = (
-                frame.x + (frame.w - label.width) / 2.0,
-                frame.y + (frame.h - label.height) / 2.0,
-            );
-            text.draw(pixmap, label, origin, scale, Color::MAGENTA);
-        }
-    }
-    for child in &node.children {
-        draw(pixmap, child, scale, text)?;
-    }
-    Ok(())
-}
-
-/// Draws `nodes` on their own layer, then composites the layer as a whole.
-fn draw_group(
-    pixmap: &mut Pixmap,
-    nodes: &[LayoutNode],
-    scale: f32,
-    text: &mut TextSystem,
-    opacity: f32,
-    mask: Option<&Mask>,
-) -> Result<(), EngineError> {
-    let mut layer = canvas(pixmap.width(), pixmap.height())?;
-    for node in nodes {
-        draw(&mut layer, node, scale, text)?;
-    }
-    let paint = PixmapPaint {
-        opacity,
-        ..PixmapPaint::default()
-    };
-    pixmap.draw_pixmap(0, 0, layer.as_ref(), &paint, Transform::identity(), mask);
-    Ok(())
-}
-
-fn paint_of(color: Color) -> Paint<'static> {
-    let mut paint = Paint::default();
-    paint.set_color_rgba8(color.r, color.g, color.b, color.a);
-    paint.anti_alias = true;
-    paint
-}
-
-fn fill_shape(pixmap: &mut Pixmap, frame: Rect, shape: ShapeKind, scale: f32, color: Color) {
-    if let Some(path) = shape_path(frame, shape, scale) {
-        pixmap.fill_path(
-            &path,
-            &paint_of(color),
-            FillRule::Winding,
-            Transform::identity(),
-            None,
-        );
-    }
-}
-
-/// The outline of `shape` in `frame`, in pixels; `None` if it is empty.
-fn shape_path(frame: Rect, shape: ShapeKind, scale: f32) -> Option<Path> {
-    // Frames are snapped, so rounding only removes floating point noise and
-    // adjacent views share an edge exactly.
-    let px = |v: f32| (v * scale).round();
-    let (mut left, mut top) = (px(frame.x), px(frame.y));
-    let (mut right, mut bottom) = (px(frame.x + frame.w), px(frame.y + frame.h));
-    if right <= left || bottom <= top {
-        return None;
-    }
-    let radius = match shape {
-        ShapeKind::Rectangle => 0.0,
-        ShapeKind::RoundedRectangle { radius } => radius * scale,
-        ShapeKind::Capsule => f32::INFINITY,
-        ShapeKind::Circle => {
-            let side = (right - left).min(bottom - top);
-            left += (right - left - side) / 2.0;
-            top += (bottom - top - side) / 2.0;
-            right = left + side;
-            bottom = top + side;
-            f32::INFINITY
-        }
-    };
-    let rect = tiny_skia::Rect::from_ltrb(left, top, right, bottom)?;
-    let radius = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
-    rounded_rect(rect, radius)
-}
-
-/// A rectangle with circular corners; `radius` is at most half of each side.
-fn rounded_rect(rect: tiny_skia::Rect, radius: f32) -> Option<Path> {
-    if radius <= 0.0 {
-        return Some(PathBuilder::from_rect(rect));
-    }
-    let (l, t, r, b) = (rect.left(), rect.top(), rect.right(), rect.bottom());
-    let k = radius * (1.0 - KAPPA);
-    let mut path = PathBuilder::new();
-    path.move_to(l + radius, t);
-    path.line_to(r - radius, t);
-    path.cubic_to(r - k, t, r, t + k, r, t + radius);
-    path.line_to(r, b - radius);
-    path.cubic_to(r, b - k, r - k, b, r - radius, b);
-    path.line_to(l + radius, b);
-    path.cubic_to(l + k, b, l, b - k, l, b - radius);
-    path.line_to(l, t + radius);
-    path.cubic_to(l, t + k, l + k, t, l + radius, t);
-    path.close();
-    path.finish()
-}
-
-/// A dashed border lying just inside `frame`.
-fn dashed_border(pixmap: &mut Pixmap, frame: Rect, scale: f32, color: Color) {
-    let Some(rect) = tiny_skia::Rect::from_xywh(
-        frame.x + BORDER / 2.0,
-        frame.y + BORDER / 2.0,
-        frame.w - BORDER,
-        frame.h - BORDER,
-    ) else {
-        return;
-    };
-    let stroke = Stroke {
-        width: BORDER,
-        dash: StrokeDash::new(vec![DASH, DASH], 0.0),
-        ..Stroke::default()
-    };
-    pixmap.stroke_path(
-        &PathBuilder::from_rect(rect),
-        &paint_of(color),
-        &stroke,
-        Transform::from_scale(scale, scale),
-        None,
-    );
+    rasterize(&paint_view(root, device), device.scale as f32, text)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::diag::Diagnostics;
+    use crate::layout::Rect;
     use crate::scene::nested::{Modifier, Node, NodeKind};
+    use crate::scene::ShapeKind;
     use crate::scene::{Alignment, FrameDim, Span};
+    use crate::style::Color;
     use crate::Device;
 
     fn rendered(kind: NodeKind) -> (Pixmap, Rect) {

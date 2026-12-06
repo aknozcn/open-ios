@@ -1,13 +1,12 @@
 //! A fixed status bar: the time and a full battery (spec §7).
 //!
-//! It is drawn on top of the view, only inside
+//! It is painted on top of the view, only inside
 //! [`DeviceInfo::status_bar`](crate::DeviceInfo::status_bar), and is not part
 //! of the layout tree.
 
-use tiny_skia::{FillRule, PathBuilder, Pixmap, Stroke, Transform};
-
-use super::{paint_of, rounded_rect};
 use crate::device::DeviceInfo;
+use crate::display::paint::text_op;
+use crate::display::Op;
 use crate::style::{Color, Font, SEMIBOLD};
 use crate::text::{TextOptions, TextSystem};
 use crate::EngineError;
@@ -39,52 +38,49 @@ fn sizes(device: &DeviceInfo) -> Sizes {
     }
 }
 
-pub fn draw(
-    pixmap: &mut Pixmap,
-    device: &DeviceInfo,
-    text: &mut TextSystem,
-) -> Result<(), EngineError> {
+/// The ops of the status bar.
+pub fn ops(device: &DeviceInfo, text: &mut TextSystem) -> Result<Vec<Op>, EngineError> {
     let bar = device.status_bar();
-    let scale = device.scale as f32;
     let sizes = sizes(device);
     let middle = bar.y + bar.h / 2.0;
+    let mut ops = Vec::new();
 
     let time = text.layout(TIME, TextOptions::new(Font::new(sizes.font, SEMIBOLD)))?;
     let origin = (bar.x + sizes.margin, middle - time.height / 2.0);
-    text.draw(pixmap, &time, origin, scale, Color::BLACK);
+    ops.extend(text_op(&time, origin, Color::BLACK));
 
     let (width, height) = sizes.battery;
     let (left, top) = (bar.x + bar.w - sizes.margin - width, middle - height / 2.0);
-    let transform = Transform::from_scale(scale, scale);
-    let faint = paint_of(Color::BLACK.faded(0.35));
-    let solid = paint_of(Color::BLACK);
+    let faint = rgba(Color::BLACK.faded(0.35));
+    let solid = rgba(Color::BLACK);
     // The outline, the charge inside it and the terminal on the right.
-    let outline = tiny_skia::Rect::from_xywh(left + 0.5, top + 0.5, width - 3.0, height - 1.0)
-        .and_then(|rect| rounded_rect(rect, height / 3.5));
-    if let Some(path) = outline {
-        let stroke = Stroke {
-            width: 1.0,
-            ..Stroke::default()
-        };
-        pixmap.stroke_path(&path, &faint, &stroke, transform, None);
-    }
-    let charge = tiny_skia::Rect::from_xywh(left + 2.0, top + 2.0, width - 6.0, height - 4.0)
-        .and_then(|rect| rounded_rect(rect, height / 6.0));
-    if let Some(path) = charge {
-        pixmap.fill_path(&path, &solid, FillRule::Winding, transform, None);
-    }
-    let terminal =
-        tiny_skia::Rect::from_xywh(left + width - 1.5, top + height / 3.0, 1.5, height / 3.0);
-    if let Some(rect) = terminal {
-        let path = PathBuilder::from_rect(rect);
-        pixmap.fill_path(&path, &faint, FillRule::Winding, transform, None);
-    }
-    Ok(())
+    ops.push(Op::StrokeRRect {
+        rect: [left + 0.5, top + 0.5, width - 3.0, height - 1.0],
+        radius: height / 3.5,
+        width: 1.0,
+        rgba: faint,
+    });
+    ops.push(Op::FillRRect {
+        rect: [left + 2.0, top + 2.0, width - 6.0, height - 4.0],
+        radius: height / 6.0,
+        rgba: solid,
+    });
+    ops.push(Op::FillRRect {
+        rect: [left + width - 1.5, top + height / 3.0, 1.5, height / 3.0],
+        radius: 0.0,
+        rgba: faint,
+    });
+    Ok(ops)
+}
+
+fn rgba(color: Color) -> [u8; 4] {
+    [color.r, color.g, color.b, color.a]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::display::{rasterize, DisplayList};
     use crate::Device;
 
     #[test]
@@ -92,14 +88,15 @@ mod tests {
         let mut text = TextSystem::new().unwrap();
         for device in [Device::Iphone16, Device::IphoneSe] {
             let device = device.info();
-            let (w, h) = (
-                device.width_pt * device.scale,
-                device.height_pt * device.scale,
-            );
+            let w = device.width_pt * device.scale;
             let mut render = || {
-                let mut pixmap = Pixmap::new(w, h).unwrap();
-                draw(&mut pixmap, &device, &mut text).unwrap();
-                pixmap
+                let list = DisplayList {
+                    width: device.width_pt as f32,
+                    height: device.height_pt as f32,
+                    background: [0, 0, 0, 0],
+                    ops: ops(&device, &mut text).unwrap(),
+                };
+                rasterize(&list, device.scale as f32, &mut text).unwrap()
             };
             let pixmap = render();
             assert_eq!(pixmap.data(), render().data());

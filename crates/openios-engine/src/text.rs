@@ -27,6 +27,9 @@ pub struct TextBlock {
     /// Characters the bundled fonts cannot draw.
     pub missing: Vec<char>,
     lines: Vec<Line>,
+    /// What was shaped and how; `None` for empty text. Shaping the same
+    /// again gives the same block.
+    pub source: Option<(String, TextOptions)>,
 }
 
 /// One visual line.
@@ -150,6 +153,7 @@ impl TextSystem {
             height: lines.len() as f32 * line_height,
             missing,
             lines,
+            source: Some((content.to_string(), options)),
         })
     }
 
