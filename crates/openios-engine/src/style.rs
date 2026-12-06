@@ -23,6 +23,8 @@ impl Color {
         b: 0x43,
         a: 74,
     };
+    /// The system green: an `on` switch.
+    pub const GREEN: Color = Color::rgb(0x34, 0xC7, 0x59);
     /// Used only to mark unsupported content.
     pub const MAGENTA: Color = Color::rgb(255, 0, 255);
 
@@ -195,6 +197,8 @@ pub struct Env {
     /// `None` until something sets it: black, or the tint inside a button.
     foreground: Option<Color>,
     tint: Color,
+    /// A `.tint` was applied (a switch is green until then).
+    tint_set: bool,
     /// Axis of the nearest enclosing stack; decides how a `Spacer` grows.
     pub stack_axis: Option<Axis>,
     pub text_alignment: f32,
@@ -219,7 +223,10 @@ impl Env {
         let mut env = *self;
         match value {
             EnvValue::Foreground(color) => env.foreground = Some(color.resolve(self)),
-            EnvValue::Tint(color) => env.tint = color.resolve(self),
+            EnvValue::Tint(color) => {
+                env.tint = color.resolve(self);
+                env.tint_set = true;
+            }
             EnvValue::Font(font) => env.font = font,
             EnvValue::FontWeight(weight) => env.weight = weight,
             EnvValue::TextAlignment(factor) => env.text_alignment = factor,
@@ -244,6 +251,16 @@ impl Env {
         self.foreground.unwrap_or(Color::BLACK)
     }
 
+    /// The accent color: blue until a `.tint` changes it.
+    pub fn tint(&self) -> Color {
+        self.tint
+    }
+
+    /// Whether a `.tint` was applied on the way down.
+    pub fn tint_set(&self) -> bool {
+        self.tint_set
+    }
+
     /// The font text is drawn in, weight overrides applied.
     pub fn text_font(&self) -> Font {
         Font {
@@ -260,6 +277,7 @@ impl Default for Env {
             weight: None,
             foreground: None,
             tint: Color::BLUE,
+            tint_set: false,
             stack_axis: None,
             text_alignment: 0.0,
             line_limit: None,

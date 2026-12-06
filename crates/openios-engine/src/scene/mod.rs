@@ -155,6 +155,36 @@ pub enum Kind {
         spacing: Option<f32>,
         alignment: Alignment,
     },
+    /// `Image(systemName:)`: a stand-in icon (see `icons`), a square as large
+    /// as the font plus a little air, drawn in the foreground color. A name
+    /// without a stand-in is drawn as a labelled placeholder and reported.
+    /// `mode` is the `.symbolRenderingMode` ([`symbol_mode`]); `resizable`
+    /// makes the symbol take the (square) space it is offered. Children: none.
+    Symbol {
+        name: String,
+        mode: u8,
+        resizable: bool,
+    },
+    /// The switch of a `Toggle`, 51 x 31 points. Green when on unless a tint
+    /// was set. Children: none.
+    Switch { on: bool },
+    /// A `Slider`, as wide as it is offered and 28 points tall. `fraction` is
+    /// the position of the knob, 0 to 1. Children: none.
+    Slider { fraction: f32 },
+    /// A `ProgressView`: linear for `Some(fraction)` (0 to 1), a spinner (one
+    /// static frame) for `None`. Children: none.
+    Progress { fraction: Option<f32> },
+    /// The pill of a `Stepper` with its minus and plus glyphs, 94 x 32 points.
+    /// Children: none.
+    Stepper,
+}
+
+/// Values of `Kind::Symbol::mode`.
+pub mod symbol_mode {
+    pub const MONOCHROME: u8 = 0;
+    pub const HIERARCHICAL: u8 = 1;
+    pub const PALETTE: u8 = 2;
+    pub const MULTICOLOR: u8 = 3;
 }
 
 /// A lazy container lays out this many children at most (v1 is eager).
@@ -182,7 +212,12 @@ impl Kind {
             | Kind::Shape { .. }
             | Kind::Color(_)
             | Kind::Divider
-            | Kind::Placeholder { .. } => Some(0),
+            | Kind::Placeholder { .. }
+            | Kind::Symbol { .. }
+            | Kind::Switch { .. }
+            | Kind::Slider { .. }
+            | Kind::Progress { .. }
+            | Kind::Stepper => Some(0),
         }
     }
 }

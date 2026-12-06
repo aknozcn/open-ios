@@ -47,6 +47,8 @@ const SUPPORTED: &[&str] = &[
     "alignmentGuide",
     "scrollDisabled",
     "scrollIndicators",
+    "symbolRenderingMode",
+    "resizable",
 ];
 
 /// What a modifier does to the view it is applied to.
@@ -88,6 +90,7 @@ impl Evaluator<'_> {
             "fill" => self.fill(&base, &arguments),
             "offset" => self.offset(&arguments, span),
             "fixedSize" => self.fixed_size(&arguments),
+            "resizable" => self.resizable(&base, &arguments).map(Effect::Replace),
             "alignmentGuide" => self.alignment_guide(&arguments, span),
             "ignoresSafeArea" | "edgesIgnoringSafeArea" => {
                 self.ignores_safe_area(&arguments, name == "edgesIgnoringSafeArea")
@@ -164,6 +167,9 @@ impl Evaluator<'_> {
                 return Some(Effect::Wrap(Modifier::Clip(shape)));
             }
             "opacity" => return self.opacity(base, value, span),
+            "symbolRenderingMode" => {
+                return self.symbol_mode(base, value).map(Effect::Replace);
+            }
             "layoutPriority" => {
                 let priority = self.number(value)?;
                 if !priority.is_finite() {

@@ -6,7 +6,8 @@
 //!
 //! Version 1 is what the Swift runtime writes today: op 1 (`FillRRect`) and
 //! op 2 (`Text`). Version 2 adds the other ops. Version 3 adds the scroll
-//! region ops 13 and 14. [`DisplayList::encode`] writes the lowest version
+//! region ops 13 and 14. Version 4 adds op 20 (`FillPath`, icons and the
+//! spinner). [`DisplayList::encode`] writes the lowest version
 //! that can express every op, so lists from the old format survive a
 //! parse/encode round trip unchanged.
 //!
@@ -27,11 +28,13 @@
 //! | 13 PushScroll (v3) | u64 region (the scene node id of the scroll view) |
 //! | 14 PopScroll (v3) | |
 //! | 15 to 18 | reserved (PushLayer, PopLayer, PushTransform, PopTransform); not implemented |
+//! | 20 FillPath (v4) | u32 segment count; per segment u8 verb (0 move 1 line 2 quad 3 cubic 4 close) and 1, 1, 2, 3 or 0 points of two f32 (points); rgba; always the winding fill rule |
 //!
 //! `PushScroll`/`PopScroll` wrap content drawn in content coordinates. The
 //! rasterizer does not know them: `compose::flatten` replaces the pair by a
 //! clip to the viewport and a translation by the offset.
 
+mod controls;
 pub(crate) mod paint;
 mod raster;
 
@@ -161,12 +164,22 @@ pub enum Op {
         region: u64,
     },
     PopScroll,
+    /// A path in points (the winding fill rule), e.g. a stand-in icon.
+    FillPath {
+        path: tiny_skia::Path,
+        rgba: [u8; 4],
+    },
 }
 
 impl Op {
     /// Whether the op needs version 3.
     fn is_v3(&self) -> bool {
         matches!(self, Op::PushScroll { .. } | Op::PopScroll)
+    }
+
+    /// Whether the op needs version 4.
+    fn is_v4(&self) -> bool {
+        matches!(self, Op::FillPath { .. })
     }
 
     /// Whether version 1 can express the op.
@@ -270,7 +283,9 @@ impl<'a> Reader<'a> {
 impl DisplayList {
     /// The wire format; version 1 if every op fits in it, else version 2.
     pub fn encode(&self) -> Vec<u8> {
-        let version = if self.ops.iter().any(Op::is_v3) {
+        let version = if self.ops.iter().any(Op::is_v4) {
+            4
+        } else if self.ops.iter().any(Op::is_v3) {
             3
         } else if self.ops.iter().all(Op::is_v1) {
             1
@@ -372,19 +387,46 @@ impl DisplayList {
                     w.u64(*region);
                 }
                 Op::PopScroll => w.u8(14),
+                Op::FillPath { path, rgba } => {
+                    use tiny_skia::PathSegment;
+                    w.u8(20);
+                    w.u32(path.len() as u32);
+                    for segment in path.segments() {
+                        match segment {
+                            PathSegment::MoveTo(p) => {
+                                w.u8(0);
+                                w.f32s(&[p.x, p.y]);
+                            }
+                            PathSegment::LineTo(p) => {
+                                w.u8(1);
+                                w.f32s(&[p.x, p.y]);
+                            }
+                            PathSegment::QuadTo(a, b) => {
+                                w.u8(2);
+                                w.f32s(&[a.x, a.y, b.x, b.y]);
+                            }
+                            PathSegment::CubicTo(a, b, c) => {
+                                w.u8(3);
+                                w.f32s(&[a.x, a.y, b.x, b.y, c.x, c.y]);
+                            }
+                            PathSegment::Close => w.u8(4),
+                        }
+                    }
+                    w.rgba(*rgba);
+                }
             }
         }
         w.0
     }
 
-    /// Parses version 1, 2 and 3 lists. Never panics on bad input.
+    /// Parses version 1 to 4 lists. Never panics on bad input.
     pub fn parse(bytes: &[u8]) -> Result<Self, DisplayListError> {
         let mut r = Reader(bytes);
         if r.take(4)? != MAGIC {
             return Err(DisplayListError::BadHeader);
         }
         let version = r.u32()?;
-        if !(1..=3).contains(&version) {
+        if !(1..=4).contains(&version) {
             return Err(DisplayListError::BadHeader);
         }
         let width = r.f32()?;
@@ -394,7 +436,7 @@ impl DisplayList {
         while !r.0.is_empty() {
             let code = r.u8()?;
             // Version 1 knows only ops 1 and 2.
-            if version == 1 && code > 2 || version == 2 && code > 12 {
+            if version == 1 && code > 2 || version == 2 && code > 12 || version == 3 && code > 14 {
                 return Err(DisplayListError::UnknownOp(code));
             }
             ops.push(match code {
@@ -479,6 +521,38 @@ impl DisplayList {
                 },
                 13 => Op::PushScroll { region: r.u64()? },
                 14 => Op::PopScroll,
+                20 => {
+                    let count = r.u32()? as usize;
+                    let mut builder = tiny_skia::PathBuilder::new();
+                    for _ in 0..count {
+                        let point = |r: &mut Reader| Ok((r.f32()?, r.f32()?));
+                        match r.u8()? {
+                            0 => {
+                                let (x, y) = point(&mut r)?;
+                                builder.move_to(x, y);
+                            }
+                            1 => {
+                                let (x, y) = point(&mut r)?;
+                                builder.line_to(x, y);
+                            }
+                            2 => {
+                                let (a, b) = (point(&mut r)?, point(&mut r)?);
+                                builder.quad_to(a.0, a.1, b.0, b.1);
+                            }
+                            3 => {
+                                let (a, b, c) = (point(&mut r)?, point(&mut r)?, point(&mut r)?);
+                                builder.cubic_to(a.0, a.1, b.0, b.1, c.0, c.1);
+                            }
+                            4 => builder.close(),
+                            other => return Err(DisplayListError::UnknownOp(other)),
+                        }
+                    }
+                    let rgba = r.rgba()?;
+                    match builder.finish() {
+                        Some(path) => Op::FillPath { path, rgba },
+                        None => return Err(DisplayListError::BadHeader),
+                    }
+                }
                 other => return Err(DisplayListError::UnknownOp(other)),
             });
         }

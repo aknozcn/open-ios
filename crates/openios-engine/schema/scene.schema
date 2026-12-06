@@ -118,6 +118,14 @@ union Kind rust=crate::scene::Kind {
   20 Scroll { horizontal: bool, vertical: bool, indicators: bool, key_hash: u64 }
   21 LazyStack { axis: Axis, spacing: f32?, alignment: Alignment }
   22 Grid { axis: Axis, tracks: [GridTrack], spacing: f32?, alignment: Alignment }
+  # Tags 23 to 39 belong to other front-end slices; 40 to 49 are the system
+  # symbols and basic controls (additive: the wire version stays 1).
+  # mode: 0 monochrome, 1 hierarchical, 2 palette, 3 multicolor.
+  40 Symbol { name: string, mode: u8, resizable: bool }
+  41 Switch { on: bool }
+  42 Slider { fraction: f32 }
+  43 Progress { fraction: f32? }
+  44 Stepper
 }
 
 struct SceneNode rust=crate::scene::SceneNode {

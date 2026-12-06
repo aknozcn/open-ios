@@ -47,6 +47,8 @@ struct App {
     window: Option<Arc<Window>>,
     surface: Option<softbuffer::Surface<Arc<Window>, Arc<Window>>>,
     cursor: (f32, f32),
+    /// The left button is down: pointer moves are reported (a slider drag).
+    pressed: bool,
     opts: WindowOptions,
     ready_written: bool,
 }
@@ -179,6 +181,9 @@ impl ApplicationHandler<UserEvent> for App {
                     position.x as f32 / self.scale,
                     position.y as f32 / self.scale,
                 );
+                if self.pressed {
+                    self.emit(EVENT_MOVE);
+                }
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 // The content moves with the fingers: a wheel turned towards
@@ -198,10 +203,13 @@ impl ApplicationHandler<UserEvent> for App {
                 state,
                 button: MouseButton::Left,
                 ..
-            } => self.emit(match state {
-                ElementState::Pressed => EVENT_DOWN,
-                ElementState::Released => EVENT_UP,
-            }),
+            } => {
+                self.pressed = state == ElementState::Pressed;
+                self.emit(match state {
+                    ElementState::Pressed => EVENT_DOWN,
+                    ElementState::Released => EVENT_UP,
+                });
+            }
             _ => {}
         }
     }
@@ -241,6 +249,7 @@ pub fn spawn(
             window: None,
             surface: None,
             cursor: (0.0, 0.0),
+            pressed: false,
             opts,
             ready_written: false,
         };

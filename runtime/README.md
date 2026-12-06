@@ -170,9 +170,13 @@ identity across rebuilds, `.task/.onAppear/.onChange`, controls (`Image`,
 `NavigationStack`, `GeometryReader`), sheets and alerts, gradients and many
 modifiers. Layout and drawing stay basic: unsupported things become a
 labelled placeholder plus a diagnostic (`NOTE|kind|detail` lines in headless
-output). `Image(systemName:)` never draws a symbol (SF Symbols are Apple
-assets): it is a rounded square with the first letter and the note
-`unsupported-symbol|<name>`.
+output). `Image(systemName:)` is drawn from look-alike icons (Phosphor, MIT; SF
+Symbols are Apple assets, so the shapes differ) for the names in the engine's
+mapping table; any other name is a labelled placeholder and an `OI3060`
+diagnostic (`NOTE|layout|...`). `Toggle`, `Slider`, `ProgressView` (bar and one
+static spinner frame) and `Stepper` are drawn by the engine; a tap or a drag
+changes the binding here (windowed or with the `tapbutton:` / `dragbutton:`
+script steps). Only the light appearance is drawn.
 
 Hooks for other shim modules: `Color(_oiLight:dark:)` and `Font._oiMake(...)`
 (for `Color(uiColor:)` and `Font(UIFont)`), `_OIPlaceholderView(label:)` (for

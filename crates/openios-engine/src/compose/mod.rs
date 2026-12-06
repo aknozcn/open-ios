@@ -407,6 +407,10 @@ fn misses(op: &Op, visible: [f32; 4]) -> bool {
         | Op::FillShape { rect, .. }
         | Op::DashedBorder { rect, .. }
         | Op::StrokeRRect { rect, .. } => outside(rect),
+        Op::FillPath { path, .. } => {
+            let b = path.bounds();
+            outside(&[b.left(), b.top(), b.width(), b.height()])
+        }
         Op::Text { origin, .. } => {
             origin.0 >= visible[0] + visible[2] || origin.1 >= visible[1] + visible[3]
         }

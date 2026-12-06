@@ -174,7 +174,7 @@ fn card() {
 
 #[test]
 fn unsupported_content_stays_visible() {
-    snapshot_with("12-unsupported", &["OI2001", "OI2002"]);
+    snapshot_with("12-unsupported", &["OI2002"]);
 }
 
 #[test]
@@ -217,7 +217,7 @@ fn unsupported_controls_stay_visible() {
     snapshot_with(
         "19-unsupported-controls",
         &[
-            "OI2001", "OI2001", "OI2001", "OI2002", "OI2002", "OI2003", "OI2003", "OI2003",
+            "OI2001", "OI2001", "OI2002", "OI2002", "OI2003", "OI2003", "OI2003",
         ],
     );
 }
@@ -339,4 +339,30 @@ fn baseline_alignment() {
 #[test]
 fn alignment_guides() {
     snapshot("26-alignment-guide");
+}
+
+#[test]
+fn system_images() {
+    // The unknown symbol is drawn as a visible placeholder and reported.
+    snapshot_with("50-system-image", &["OI3060"]);
+}
+
+#[test]
+fn labels() {
+    snapshot_with("51-label", &["OI3060"]);
+}
+
+#[test]
+fn toggles() {
+    snapshot("52-toggle");
+}
+
+#[test]
+fn sliders_and_progress() {
+    snapshot("53-slider-progress");
+}
+
+#[test]
+fn steppers() {
+    snapshot("54-stepper");
 }
