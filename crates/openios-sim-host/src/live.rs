@@ -2,15 +2,23 @@
 //! banner drawn over it. This is the display half of the live preview; it
 //! knows nothing about SwiftUI. Output is a preview approximation.
 
+#[cfg(windows)]
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tiny_skia::{Color, Paint, Pixmap, Rect, Transform};
+#[cfg(windows)]
 use winit::dpi::PhysicalSize;
 
+use crate::shared::Shared;
+#[cfg(windows)]
+use crate::shared::Stats;
+#[cfg(windows)]
+use crate::shared::EVENT_CLOSE;
 use crate::text::TextEngine;
-use crate::window::{self, Shared, UserEvent, WindowHandle, EVENT_CLOSE};
+#[cfg(windows)]
+use crate::window::{self, UserEvent, WindowHandle};
 
 /// How a banner looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +93,7 @@ pub fn with_banner(frame: &Pixmap, scale: f32, banner: &Banner, text: &mut TextE
 /// [`LiveWindow::is_closed`].
 pub struct LiveWindow {
     shared: Arc<Shared>,
+    #[cfg(windows)]
     handle: Option<WindowHandle>,
     closed: Arc<AtomicBool>,
     width: u32,
@@ -99,6 +108,7 @@ pub struct LiveWindow {
 unsafe impl Send for LiveWindow {}
 unsafe impl Sync for LiveWindow {}
 
+#[cfg(windows)]
 extern "C" fn on_event(kind: u32, _x: f32, _y: f32, ctx: *mut c_void) {
     if kind == EVENT_CLOSE {
         // SAFETY: `ctx` is the pointer from `Arc::into_raw` in `open`, alive
@@ -108,14 +118,22 @@ extern "C" fn on_event(kind: u32, _x: f32, _y: f32, ctx: *mut c_void) {
 }
 
 impl LiveWindow {
+    /// Opens a window of `width` x `height` pixels. Only Windows has a window
+    /// host so far; elsewhere this fails.
+    #[cfg(not(windows))]
+    pub fn open(_title: &str, _width: u32, _height: u32) -> Result<Self, String> {
+        Err("the live window is only available on Windows for now".to_string())
+    }
+
     /// Opens a window of `width` x `height` pixels. Fails when there is no
     /// display.
+    #[cfg(windows)]
     pub fn open(title: &str, width: u32, height: u32) -> Result<Self, String> {
         let closed = Arc::new(AtomicBool::new(false));
         let ctx = Arc::into_raw(closed.clone());
         let shared = Arc::new(Shared {
             frame: Mutex::new(None),
-            stats: window::Stats::default(),
+            stats: Stats::default(),
         });
         let spawned = window::spawn(
             shared.clone(),
@@ -166,6 +184,7 @@ impl LiveWindow {
         if let Ok(mut slot) = self.shared.frame.lock() {
             *slot = Some(shown);
         }
+        #[cfg(windows)]
         if let Some(handle) = &self.handle {
             let _ = handle.proxy.send_event(UserEvent::Redraw);
         }
@@ -179,6 +198,7 @@ impl LiveWindow {
 
 impl Drop for LiveWindow {
     fn drop(&mut self) {
+        #[cfg(windows)]
         if let Some(mut handle) = self.handle.take() {
             let _ = handle.proxy.send_event(UserEvent::Close);
             if let Some(thread) = handle.thread.take() {
@@ -187,7 +207,9 @@ impl Drop for LiveWindow {
         }
         // SAFETY: the window thread is gone; this releases the count taken by
         // `Arc::into_raw` in `open`.
-        drop(unsafe { Arc::from_raw(self.ctx) });
+        if !self.ctx.is_null() {
+            drop(unsafe { Arc::from_raw(self.ctx) });
+        }
     }
 }
 

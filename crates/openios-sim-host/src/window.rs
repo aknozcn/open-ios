@@ -10,10 +10,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
-#[cfg(windows)]
 use winit::platform::windows::EventLoopBuilderExtWindows;
-#[cfg(all(unix, not(target_vendor = "apple")))]
-use winit::platform::x11::EventLoopBuilderExtX11;
 use winit::window::{Window, WindowId};
 
 /// Pointer to caller data; the caller promises it stays valid and is usable
@@ -154,11 +151,9 @@ pub fn spawn(
     let (tx, rx) = std::sync::mpsc::channel();
     let ctx = Ctx(ctx);
     let thread = std::thread::spawn(move || {
-        let mut builder = EventLoop::<UserEvent>::with_user_event();
-        // The window lives on its own thread, not the process main thread.
-        #[cfg(any(windows, all(unix, not(target_vendor = "apple"))))]
-        builder.with_any_thread(true);
-        let built = builder.build();
+        let built = EventLoop::<UserEvent>::with_user_event()
+            .with_any_thread(true)
+            .build();
         let event_loop = match built {
             Ok(el) => el,
             Err(e) => {
