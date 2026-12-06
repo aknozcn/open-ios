@@ -43,10 +43,15 @@ struct Live {
     child: Child,
     lines: Receiver<String>,
     next: u64,
+    /// What `openios live` wrote to stderr (build and start problems), so a
+    /// failed step can say why.
+    log: PathBuf,
 }
 
 impl Live {
     fn start(project: &Path, state: &Path) -> Self {
+        let log = state.with_extension("stderr.txt");
+        let stderr = std::fs::File::create(&log).expect("create the stderr log");
         let mut child = Command::new(env!("CARGO_BIN_EXE_openios"))
             .args(["live"])
             .arg(project)
@@ -54,7 +59,7 @@ impl Live {
             .arg(state)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(stderr)
             .spawn()
             .expect("start openios live");
         let stdout = child.stdout.take().expect("stdout");
@@ -70,7 +75,15 @@ impl Live {
             child,
             lines,
             next: 0,
+            log,
         }
+    }
+
+    /// The tail of what `openios live` printed to stderr.
+    fn stderr_tail(&self) -> String {
+        let text = std::fs::read_to_string(&self.log).unwrap_or_default();
+        let from = text.len().saturating_sub(3000);
+        text[text.ceil_char_boundary(from)..].to_string()
     }
 
     /// Sends one command and returns its answer.
@@ -83,10 +96,13 @@ impl Live {
         let end = Instant::now() + timeout;
         loop {
             let left = end.saturating_duration_since(Instant::now());
-            let line = self
-                .lines
-                .recv_timeout(left)
-                .unwrap_or_else(|_| panic!("no answer to {command}"));
+            let line = self.lines.recv_timeout(left).unwrap_or_else(|_| {
+                panic!(
+                    "no answer to {command}; stderr:
+{}",
+                    self.stderr_tail()
+                )
+            });
             let answer: Value = serde_json::from_str(&line).expect("an answer is JSON");
             if answer["id"] == command["id"] {
                 return answer;
@@ -96,7 +112,13 @@ impl Live {
 
     fn ok(&mut self, command: Value, timeout: Duration) -> Value {
         let answer = self.ask(command.clone(), timeout);
-        assert_eq!(answer["ok"], true, "{command} -> {answer}");
+        assert_eq!(
+            answer["ok"],
+            true,
+            "{command} -> {answer}; stderr:
+{}",
+            self.stderr_tail()
+        );
         answer
     }
 

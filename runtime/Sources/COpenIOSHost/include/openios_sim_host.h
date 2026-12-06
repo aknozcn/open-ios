@@ -30,8 +30,9 @@ void oi_host_stats(OiHost *host, uint64_t *raster_us, uint64_t *present_us);
 void oi_host_stop(OiHost *host);
 
 /* Scene protocol (crates/openios-sim-host/src/scene_abi.rs). Return codes: 0 ok,
- * -1 bad argument, -2 poisoned lock, -3 bad bytes or nothing to render,
- * -4 scene rejected / layout failed, -9 internal panic. Functions that copy
+ * -1 bad argument, -2 poisoned lock, -3 bad bytes or nothing to render (scroll
+ * calls: not a scroll view of the last render), -4 scene rejected / layout
+ * failed, -5 scrolling disabled, -9 internal panic. Functions that copy
  * text return its full length and copy at most `cap` bytes. */
 int32_t oi_scene_commit(OiHost *host, const uint8_t *bytes, size_t len);
 size_t oi_scene_last_error(OiHost *host, uint8_t *buf, size_t cap);
@@ -43,6 +44,21 @@ uint64_t oi_scene_hit_test(OiHost *host, float x, float y);
 /* Frame x, y, w, h of a placed scene node (out: four floats); -3 if not placed. */
 int32_t oi_scene_frame(OiHost *host, uint64_t id, float *out);
 size_t oi_scene_dump(OiHost *host, uint8_t *buf, size_t cap);
+/* Scrolling. The scroll offsets are state of a compositor, not of the scene or the
+ * layout. oi_scene_input kind 1 (OI_INPUT_WHEEL) is a wheel or touchpad scroll at
+ * the point (x, y): (dx, dy) is how far the content moves in points, positive dy
+ * shows later content. The innermost scroll region under the point that can move
+ * takes it, one at its limit passes it on to the one around it, disabled regions
+ * do not move. It returns the node id of the region that moved, or 0 (nothing needs
+ * rendering then). oi_scene_scroll_to sets the offset of a region (clamped; 0, or -3
+ * if id is not a scroll region of the last render). oi_scene_scroll_offset writes
+ * x, y (out: two floats); -3 if not a scroll region. The new offset shows after
+ * the next oi_scene_render, which does not lay out again. oi_scene_frame, hit tests
+ * and the dump report screen-space frames with the offsets applied. */
+#define OI_INPUT_WHEEL 1
+uint64_t oi_scene_input(OiHost *host, uint32_t kind, float x, float y, float dx, float dy);
+int32_t oi_scene_scroll_to(OiHost *host, uint64_t id, float x, float y);
+int32_t oi_scene_scroll_offset(OiHost *host, uint64_t id, float *out);
 
 /* Under `openios live` (OPENIOS_SIM_PIPE set): frames go to that process as display
  * lists and input comes back through the event callback. The window belongs to it. */

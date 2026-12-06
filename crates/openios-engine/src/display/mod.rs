@@ -5,9 +5,10 @@
 //! its fields. Colors are u32 RGBA in big-endian channel order (`0xRRGGBBAA`).
 //!
 //! Version 1 is what the Swift runtime writes today: op 1 (`FillRRect`) and
-//! op 2 (`Text`). Version 2 adds the other ops. [`DisplayList::encode`]
-//! writes version 1 when every op is expressible in it, so lists from the old
-//! format survive a parse/encode round trip unchanged.
+//! op 2 (`Text`). Version 2 adds the other ops. Version 3 adds the scroll
+//! region ops 13 and 14. [`DisplayList::encode`] writes the lowest version
+//! that can express every op, so lists from the old format survive a
+//! parse/encode round trip unchanged.
 //!
 //! | op | fields |
 //! |---|---|
@@ -23,11 +24,18 @@
 //! | 10 DashedBorder | f32 x, y, w, h; rgba |
 //! | 11 Text (v2) | f32 x, y, size; u16 weight; rgba; u8 has max width; f32 max width; u32 line limit (0 = none); f32 alignment; u32 length; UTF-8 |
 //! | 12 StrokeRRect | f32 x, y, w, h, radius, line width; rgba |
+//! | 13 PushScroll (v3) | u64 region (the scene node id of the scroll view) |
+//! | 14 PopScroll (v3) | |
+//! | 15 to 18 | reserved (PushLayer, PopLayer, PushTransform, PopTransform); not implemented |
+//!
+//! `PushScroll`/`PopScroll` wrap content drawn in content coordinates. The
+//! rasterizer does not know them: `compose::flatten` replaces the pair by a
+//! clip to the viewport and a translation by the offset.
 
 pub(crate) mod paint;
 mod raster;
 
-pub use paint::{paint, paint_view};
+pub use paint::{paint, paint_frame, paint_view, paint_view_frame};
 pub use raster::rasterize;
 
 use crate::scene::ShapeKind;
@@ -147,9 +155,20 @@ pub enum Op {
         width: f32,
         rgba: [u8; 4],
     },
+    /// Starts the content of scroll region `region`, in content coordinates.
+    /// Must be flattened (`compose::flatten`) before it is rasterized.
+    PushScroll {
+        region: u64,
+    },
+    PopScroll,
 }
 
 impl Op {
+    /// Whether the op needs version 3.
+    fn is_v3(&self) -> bool {
+        matches!(self, Op::PushScroll { .. } | Op::PopScroll)
+    }
+
     /// Whether version 1 can express the op.
     fn is_v1(&self) -> bool {
         match self {
@@ -183,6 +202,9 @@ impl Writer {
         self.0.extend(v.to_le_bytes());
     }
     fn u32(&mut self, v: u32) {
+        self.0.extend(v.to_le_bytes());
+    }
+    fn u64(&mut self, v: u64) {
         self.0.extend(v.to_le_bytes());
     }
     fn f32(&mut self, v: f32) {
@@ -224,6 +246,12 @@ impl<'a> Reader<'a> {
         let b = self.take(4)?;
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
+    fn u64(&mut self) -> Result<u64, DisplayListError> {
+        let b = self.take(8)?;
+        Ok(u64::from_le_bytes([
+            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+        ]))
+    }
     fn f32(&mut self) -> Result<f32, DisplayListError> {
         Ok(f32::from_bits(self.u32()?))
     }
@@ -242,7 +270,13 @@ impl<'a> Reader<'a> {
 impl DisplayList {
     /// The wire format; version 1 if every op fits in it, else version 2.
     pub fn encode(&self) -> Vec<u8> {
-        let version = if self.ops.iter().all(Op::is_v1) { 1 } else { 2 };
+        let version = if self.ops.iter().any(Op::is_v3) {
+            3
+        } else if self.ops.iter().all(Op::is_v1) {
+            1
+        } else {
+            2
+        };
         let mut w = Writer(MAGIC.to_vec());
         w.u32(version);
         w.f32s(&[self.width, self.height]);
@@ -333,19 +367,24 @@ impl DisplayList {
                     w.f32s(&[*radius, *width]);
                     w.rgba(*rgba);
                 }
+                Op::PushScroll { region } => {
+                    w.u8(13);
+                    w.u64(*region);
+                }
+                Op::PopScroll => w.u8(14),
             }
         }
         w.0
     }
 
-    /// Parses version 1 and version 2 lists. Never panics on bad input.
+    /// Parses version 1, 2 and 3 lists. Never panics on bad input.
     pub fn parse(bytes: &[u8]) -> Result<Self, DisplayListError> {
         let mut r = Reader(bytes);
         if r.take(4)? != MAGIC {
             return Err(DisplayListError::BadHeader);
         }
         let version = r.u32()?;
-        if version != 1 && version != 2 {
+        if !(1..=3).contains(&version) {
             return Err(DisplayListError::BadHeader);
         }
         let width = r.f32()?;
@@ -355,7 +394,7 @@ impl DisplayList {
         while !r.0.is_empty() {
             let code = r.u8()?;
             // Version 1 knows only ops 1 and 2.
-            if version == 1 && code > 2 {
+            if version == 1 && code > 2 || version == 2 && code > 12 {
                 return Err(DisplayListError::UnknownOp(code));
             }
             ops.push(match code {
@@ -438,6 +477,8 @@ impl DisplayList {
                     width: r.f32()?,
                     rgba: r.rgba()?,
                 },
+                13 => Op::PushScroll { region: r.u64()? },
+                14 => Op::PopScroll,
                 other => return Err(DisplayListError::UnknownOp(other)),
             });
         }
@@ -459,10 +500,12 @@ impl DisplayList {
                 Op::PushClip { .. } => open.push(4),
                 Op::PushOpacity(_) => open.push(6),
                 Op::PushTranslate { .. } => open.push(8),
-                Op::PopClip | Op::PopOpacity | Op::PopTranslate => {
+                Op::PushScroll { .. } => open.push(13),
+                Op::PopClip | Op::PopOpacity | Op::PopTranslate | Op::PopScroll => {
                     let want = match op {
                         Op::PopClip => 4,
                         Op::PopOpacity => 6,
+                        Op::PopScroll => 13,
                         _ => 8,
                     };
                     if open.pop() != Some(want) {
@@ -609,6 +652,46 @@ mod tests {
         }
         let all = list(v1_ops().into_iter().chain(v2_ops()).collect());
         assert_eq!(DisplayList::parse(&all.encode()).unwrap(), all);
+    }
+
+    #[test]
+    fn scroll_regions_need_version_3_and_must_balance() {
+        let original = list(vec![
+            Op::PushScroll { region: 7 },
+            Op::PushScroll { region: u64::MAX },
+            Op::PopScroll,
+            Op::PopScroll,
+        ]);
+        let bytes = original.encode();
+        assert_eq!(version(&bytes), 3);
+        assert_eq!(DisplayList::parse(&bytes).unwrap(), original);
+        // A pop of the wrong kind, and an unclosed region, are rejected.
+        let crossed = list(vec![Op::PushScroll { region: 1 }, Op::PopClip]);
+        assert_eq!(
+            DisplayList::parse(&crossed.encode()),
+            Err(DisplayListError::Unbalanced)
+        );
+        let open = list(vec![Op::PushScroll { region: 1 }]);
+        assert_eq!(
+            DisplayList::parse(&open.encode()),
+            Err(DisplayListError::Unbalanced)
+        );
+        // Version 2 does not know op 13, and ops 15 to 18 are reserved.
+        let mut bytes = list(vec![]).encode();
+        bytes[4] = 2;
+        bytes.push(14);
+        assert_eq!(
+            DisplayList::parse(&bytes),
+            Err(DisplayListError::UnknownOp(14))
+        );
+        for reserved in 15..=18 {
+            let mut bytes = list(vec![Op::PushScroll { region: 1 }, Op::PopScroll]).encode();
+            bytes.push(reserved);
+            assert_eq!(
+                DisplayList::parse(&bytes),
+                Err(DisplayListError::UnknownOp(reserved))
+            );
+        }
     }
 
     #[test]

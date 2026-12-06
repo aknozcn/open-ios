@@ -221,6 +221,11 @@ pub fn rasterize(
                 };
                 offset = before;
             }
+            Op::PushScroll { .. } | Op::PopScroll => {
+                return Err(EngineError::Render(
+                    "scroll regions must be flattened (compose::flatten) before rasterizing".into(),
+                ));
+            }
         }
     }
     if stack.is_empty() {

@@ -2,8 +2,8 @@ import Foundation
 
 // Containers: Group, ScrollView, Lazy stacks, List, Form, Section,
 // GeometryReader, ViewThatFits, TabView. Approximations (no layout engine
-// changes): a ScrollView shows its content from the top without scrolling or
-// clipping; List and Form draw rows in white cards on a grouped gray page;
+// changes): ScrollView and the lazy containers are in Scroll.swift; List and
+// Form draw rows in white cards on a grouped gray page;
 // GeometryReader proposes the full device size; ViewThatFits is a scene node (the
 // engine shows the first child that fits); TabView shows the selected tab above a simple bar.
 
@@ -13,47 +13,6 @@ public struct Group<Content: View>: View, _Primitive {
     public typealias Body = Never
     public var body: Never { fatalError() }
     func _nodes(_ env: _Env) -> [Node] { _oiResolve(content, env) }
-}
-
-public struct ScrollView<Content: View>: View, _Primitive {
-    let content: Content
-    let horizontal: Bool
-    public init(_ axes: Axis.Set = .vertical, showsIndicators: Bool = true, @ViewBuilder content: () -> Content) {
-        self.content = content()
-        horizontal = axes == .horizontal
-    }
-    public typealias Body = Never
-    public var body: Never { fatalError() }
-    func _nodes(_ env: _Env) -> [Node] {
-        let inner = Node(.stack(vertical: !horizontal, spacing: 0, cross: 0.5), _oiResolve(content, env))
-        return [Node(.frame(w: nil, h: nil, maxW: .infinity, maxH: .infinity, ax: 0.5, ay: 0), [inner])]
-    }
-}
-
-public struct LazyVStack<Content: View>: View, _Primitive {
-    let inner: VStack<Content>
-    public init(
-        alignment: HorizontalAlignment = .center, spacing: CGFloat? = nil, pinnedViews: Any? = nil,
-        @ViewBuilder content: () -> Content
-    ) {
-        inner = VStack(alignment: alignment, spacing: spacing, content: content)
-    }
-    public typealias Body = Never
-    public var body: Never { fatalError() }
-    func _nodes(_ env: _Env) -> [Node] { inner._nodes(env) }
-}
-
-public struct LazyHStack<Content: View>: View, _Primitive {
-    let inner: HStack<Content>
-    public init(
-        alignment: VerticalAlignment = .center, spacing: CGFloat? = nil, pinnedViews: Any? = nil,
-        @ViewBuilder content: () -> Content
-    ) {
-        inner = HStack(alignment: alignment, spacing: spacing, content: content)
-    }
-    public typealias Body = Never
-    public var body: Never { fatalError() }
-    func _nodes(_ env: _Env) -> [Node] { inner._nodes(env) }
 }
 
 private let pageGray = RGBA(r: 242, g: 242, b: 247, a: 255)

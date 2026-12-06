@@ -33,7 +33,7 @@ pub use openios_engine::display::{rasterize, DisplayList, DisplayListError, Op};
 pub use openios_engine::pipe;
 pub use shared::{
     EventFn, WindowOptions, EVENT_CANCEL, EVENT_CLOSE, EVENT_DOWN, EVENT_MOVE, EVENT_SAVE_STATE,
-    EVENT_TEXT, EVENT_UP,
+    EVENT_SCROLL, EVENT_TEXT, EVENT_UP,
 };
 pub use text::{Shaped, TextEngine};
 

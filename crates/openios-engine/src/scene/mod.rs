@@ -11,10 +11,14 @@ use std::collections::{HashMap, HashSet};
 
 use crate::style::{ColorValue, EnvValue};
 
+mod grid;
 pub mod nested;
 mod props;
+mod scroll;
 
+pub use grid::{GridSize, GridTrack};
 pub use props::{Alignment, Axis, FrameDim, Insets, ShapeKind, Span};
+pub use scroll::truncated_row_id;
 
 /// Assigned by the front-end; unique within a scene. 0 is reserved for "no
 /// node" (front-ends assign ids from 1) and is rejected by
@@ -123,15 +127,54 @@ pub enum Kind {
     /// on the checked axes, else the last. Only that child is placed.
     /// Children: the alternatives, in order.
     ViewThatFits { horizontal: bool, vertical: bool },
+    /// `ScrollView(axes)`. The content is proposed its ideal size on the scroll
+    /// axes. The scroll offset is not part of the scene: it lives in a
+    /// `compose::Compositor`, which matches regions by node id. `indicators` is
+    /// the `showsIndicators` argument; `key_hash` is a hash of the view's
+    /// identity path (front-end supplied) for matching the region after a
+    /// restart. Children: `[content]`.
+    Scroll {
+        horizontal: bool,
+        vertical: bool,
+        indicators: bool,
+        key_hash: u64,
+    },
+    /// `LazyVStack` or `LazyHStack`: a stack that lays out at most
+    /// [`MAX_LAZY_CHILDREN`] children. Children: the views, in order.
+    LazyStack {
+        axis: Axis,
+        spacing: Option<f32>,
+        alignment: Alignment,
+    },
+    /// `LazyVGrid` (`axis` vertical: the tracks are columns) or `LazyHGrid`
+    /// (the tracks are rows). `spacing` separates the rows of a vertical grid,
+    /// the columns of a horizontal one. Children: the views, in order.
+    Grid {
+        axis: Axis,
+        tracks: Vec<GridTrack>,
+        spacing: Option<f32>,
+        alignment: Alignment,
+    },
 }
+
+/// A lazy container lays out this many children at most (v1 is eager).
+pub const MAX_LAZY_CHILDREN: usize = 2000;
+
+/// Ids with this bit set belong to the engine (the "truncated" row of a lazy
+/// container, see [`Scene::node`]); front-ends cannot create them.
+pub const ENGINE_ID_BIT: NodeId = 1 << 63;
 
 impl Kind {
     /// The number of children the kind requires, or `None` if any number is
     /// allowed.
     pub fn child_count(&self) -> Option<usize> {
         match self {
-            Kind::Stack { .. } | Kind::ZStack { .. } | Kind::ViewThatFits { .. } => None,
-            Kind::Button => Some(1),
+            Kind::Stack { .. }
+            | Kind::ZStack { .. }
+            | Kind::ViewThatFits { .. }
+            | Kind::LazyStack { .. }
+            | Kind::Grid { .. } => None,
+            Kind::Button | Kind::Scroll { .. } => Some(1),
             Kind::Modified(Modifier::Background { .. } | Modifier::Overlay { .. }) => Some(2),
             Kind::Modified(_) => Some(1),
             Kind::Text { .. }
@@ -184,7 +227,7 @@ pub struct Transaction {
 /// Why a transaction was rejected. The scene is unchanged.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SceneError {
-    #[error("node id 0 is reserved")]
+    #[error("node id 0 and ids with the top bit set are reserved")]
     ReservedId,
     #[error("unknown node {0}")]
     UnknownNode(NodeId),
@@ -209,6 +252,9 @@ pub struct Scene {
     nodes: HashMap<NodeId, SceneNode>,
     root: Option<NodeId>,
     version: u64,
+    /// Nodes the engine makes from the tree (the "more items" row of a lazy
+    /// container), by id with [`ENGINE_ID_BIT`].
+    derived: HashMap<NodeId, SceneNode>,
 }
 
 impl Scene {
@@ -216,8 +262,9 @@ impl Scene {
         Self::default()
     }
 
+    /// A committed node, or an engine-made one (see [`ENGINE_ID_BIT`]).
     pub fn node(&self, id: NodeId) -> Option<&SceneNode> {
-        self.nodes.get(&id)
+        self.nodes.get(&id).or_else(|| self.derived.get(&id))
     }
 
     pub fn root(&self) -> Option<NodeId> {
@@ -247,7 +294,7 @@ impl Scene {
         for op in tx.ops {
             match op {
                 Op::Create(node) => {
-                    if node.id == 0 {
+                    if node.id == 0 || node.id & ENGINE_ID_BIT != 0 {
                         return Err(SceneError::ReservedId);
                     }
                     if nodes.contains_key(&node.id) {
@@ -293,6 +340,7 @@ impl Scene {
         self.nodes = nodes;
         self.root = root;
         self.version += 1;
+        self.refresh_derived();
         Ok(())
     }
 }

@@ -61,6 +61,8 @@ enum WireEnvValue: Equatable {
     case fontWeight(UInt16?)
     case textAlignment(Float)
     case lineLimit(UInt32?)
+    case scrollIndicators(Bool)
+    case scrollDisabled(Bool)
 }
 
 enum WireModifier: Equatable {
@@ -78,6 +80,18 @@ enum WireModifier: Equatable {
     case alignmentGuide(axis: WireAxis, key: Float, offset: Float, width: Float, height: Float)
 }
 
+enum WireGridSize: Equatable {
+    case fixed(Float)
+    case flexible(min: Float, max: Float)
+    case adaptive(min: Float, max: Float)
+}
+
+struct WireGridTrack: Equatable {
+    var size: WireGridSize
+    var spacing: Float?
+    var alignment: WireAlignment?
+}
+
 enum WireKind: Equatable {
     case text(content: String)
     case stack(axis: WireAxis, spacing: Float?, alignment: WireAlignment)
@@ -90,6 +104,9 @@ enum WireKind: Equatable {
     case modified(WireModifier)
     case placeholder(name: String)
     case viewThatFits(horizontal: Bool, vertical: Bool)
+    case scroll(horizontal: Bool, vertical: Bool, indicators: Bool, keyHash: UInt64)
+    case lazyStack(axis: WireAxis, spacing: Float?, alignment: WireAlignment)
+    case grid(axis: WireAxis, tracks: [WireGridTrack], spacing: Float?, alignment: WireAlignment)
 }
 
 struct WireSceneNode: Equatable {
@@ -275,6 +292,12 @@ bytes.append(contentsOf: utf8)
             } else {
                 putU8(0)
             }
+        case .scrollIndicators(let f0):
+            putU8(6)
+            putBool(f0)
+        case .scrollDisabled(let f0):
+            putU8(7)
+            putBool(f0)
         }
     }
 
@@ -326,6 +349,38 @@ bytes.append(contentsOf: utf8)
             putF32(f_offset)
             putF32(f_width)
             putF32(f_height)
+        }
+    }
+
+    private mutating func put(_ v: WireGridSize) {
+        switch v {
+        case .fixed(let f0):
+            putU8(0)
+            putF32(f0)
+        case .flexible(let f_min, let f_max):
+            putU8(1)
+            putF32(f_min)
+            putF32(f_max)
+        case .adaptive(let f_min, let f_max):
+            putU8(2)
+            putF32(f_min)
+            putF32(f_max)
+        }
+    }
+
+    private mutating func put(_ v: WireGridTrack) {
+        put(v.size)
+        if let o0 = v.spacing {
+            putU8(1)
+            putF32(o0)
+        } else {
+            putU8(0)
+        }
+        if let o0 = v.alignment {
+            putU8(1)
+            put(o0)
+        } else {
+            putU8(0)
         }
     }
 
@@ -381,6 +436,36 @@ bytes.append(contentsOf: utf8)
             putU8(10)
             putBool(f_horizontal)
             putBool(f_vertical)
+        case .scroll(let f_horizontal, let f_vertical, let f_indicators, let f_key_hash):
+            putU8(20)
+            putBool(f_horizontal)
+            putBool(f_vertical)
+            putBool(f_indicators)
+            putU64(f_key_hash)
+        case .lazyStack(let f_axis, let f_spacing, let f_alignment):
+            putU8(21)
+            put(f_axis)
+            if let o0 = f_spacing {
+                putU8(1)
+                putF32(o0)
+            } else {
+                putU8(0)
+            }
+            put(f_alignment)
+        case .grid(let f_axis, let f_tracks, let f_spacing, let f_alignment):
+            putU8(22)
+            put(f_axis)
+            putU32(UInt32(truncatingIfNeeded: f_tracks.count))
+            for i0 in f_tracks {
+                put(i0)
+            }
+            if let o0 = f_spacing {
+                putU8(1)
+                putF32(o0)
+            } else {
+                putU8(0)
+            }
+            put(f_alignment)
         }
     }
 
