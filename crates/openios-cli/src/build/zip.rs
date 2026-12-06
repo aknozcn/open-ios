@@ -6,6 +6,8 @@ use std::path::Path;
 
 /// The archive comment, by which an earlier archive of ours is recognized.
 const COMMENT: &[u8] = b"unsigned iOS app archive written by openios build";
+/// The comment of an archive written by `openios sign`.
+const SIGNED_COMMENT: &[u8] = b"signed iOS app archive written by openios sign";
 
 const LOCAL: u32 = 0x0403_4b50;
 const CENTRAL: u32 = 0x0201_4b50;
@@ -91,6 +93,15 @@ fn put32(out: &mut Vec<u8>, values: &[u32]) {
 }
 
 pub fn archive(entries: &[Entry]) -> Result<Vec<u8>, Error> {
+    write(entries, COMMENT)
+}
+
+/// Like [`archive`], marked as written by `openios sign`.
+pub fn archive_signed(entries: &[Entry]) -> Result<Vec<u8>, Error> {
+    write(entries, SIGNED_COMMENT)
+}
+
+fn write(entries: &[Entry], comment: &[u8]) -> Result<Vec<u8>, Error> {
     let count = field16(entries.len(), "the number of files")?;
     let mut out = Vec::new();
     let mut directory = Vec::new();
@@ -126,8 +137,8 @@ pub fn archive(entries: &[Entry]) -> Result<Vec<u8>, Error> {
     put32(&mut out, &[END]);
     put16(&mut out, &[0, 0, count, count]);
     put32(&mut out, &[length, start]);
-    put16(&mut out, &[field16(COMMENT.len(), "the comment")?]);
-    out.extend_from_slice(COMMENT);
+    put16(&mut out, &[field16(comment.len(), "the comment")?]);
+    out.extend_from_slice(comment);
     Ok(out)
 }
 
@@ -167,7 +178,12 @@ pub mod tests {
     /// Reads an archive back through its central directory, checking that the
     /// local headers and checksums agree with it.
     pub fn read(zip: &[u8]) -> Vec<Member> {
-        let end = zip.len() - END_LEN - COMMENT.len();
+        let comment = if zip.ends_with(SIGNED_COMMENT) {
+            SIGNED_COMMENT
+        } else {
+            COMMENT
+        };
+        let end = zip.len() - END_LEN - comment.len();
         assert_eq!(get32(zip, end), END);
         let mut at = get32(zip, end + 16) as usize;
         assert_eq!(at + get32(zip, end + 12) as usize, end);
@@ -197,6 +213,23 @@ pub mod tests {
         }
         assert_eq!(at, end);
         members
+    }
+
+    #[test]
+    fn a_signed_archive_has_its_own_comment() {
+        let entries = [Entry {
+            name: "a".to_string(),
+            data: b"x",
+            mode: 0o644,
+        }];
+        let zip = archive_signed(&entries).unwrap();
+        assert!(zip.ends_with(SIGNED_COMMENT));
+        assert_eq!(read(&zip)[0].data, b"x");
+        let dir = scratch("zip-signed");
+        let path = dir.join("a.ipa");
+        std::fs::write(&path, &zip).unwrap();
+        assert!(!is_ours(&path));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
