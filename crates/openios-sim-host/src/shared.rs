@@ -10,6 +10,11 @@ pub const EVENT_DOWN: u32 = 1;
 pub const EVENT_UP: u32 = 2;
 pub const EVENT_MOVE: u32 = 3;
 pub const EVENT_CLOSE: u32 = 9;
+/// Only from an `openios live` window process: write the state snapshot and exit.
+pub const EVENT_SAVE_STATE: u32 = 20;
+/// Only from an `openios live` window process: typed text is waiting
+/// (`oi_host_take_text`).
+pub const EVENT_TEXT: u32 = 21;
 
 pub type EventFn = extern "C" fn(kind: u32, x: f32, y: f32, ctx: *mut std::ffi::c_void);
 

@@ -103,15 +103,22 @@ fn render(host: &OiHost) -> i32 {
         return -3;
     }
     let mut diags = Diagnostics::new("scene");
+    // In an `openios live` app the window process rasterizes: send it the
+    // display list. Otherwise this process draws and presents the frame.
+    let link = host.pipe();
     let result =
         layout_root(&state.scene, &state.device, text.system(), &mut diags).and_then(|layout| {
             let list = paint(&layout, &state.device, text.system())?;
-            let pixmap = rasterize(&list, host.scale, text.system())?;
-            Ok((layout, pixmap))
+            let frame = if link.is_some() {
+                Frame::List(list.encode())
+            } else {
+                Frame::Pixels(rasterize(&list, host.scale, text.system())?)
+            };
+            Ok((layout, frame))
         });
     drop(text);
     match result {
-        Ok((layout, pixmap)) => {
+        Ok((layout, frame)) => {
             state.diagnostics = diags
                 .into_vec()
                 .iter()
@@ -124,7 +131,13 @@ fn render(host: &OiHost) -> i32 {
                 .collect();
             state.layout = Some(layout);
             state.last_error.clear();
-            present(host, pixmap, started);
+            match (frame, link) {
+                (Frame::List(bytes), Some(link)) => {
+                    link.send_frame(bytes);
+                }
+                (Frame::Pixels(pixmap), _) => present(host, pixmap, started),
+                (Frame::List(_), None) => {}
+            }
             0
         }
         Err(error) => {
@@ -132,6 +145,20 @@ fn render(host: &OiHost) -> i32 {
             -4
         }
     }
+}
+
+/// What a render produced.
+enum Frame {
+    Pixels(tiny_skia::Pixmap),
+    List(Vec<u8>),
+}
+
+/// The layout JSON of the last render (`openios preview --dump-layout`), if
+/// anything was rendered.
+pub(crate) fn dump_json(host: &OiHost) -> Option<String> {
+    let state = host.scene.lock().ok()?;
+    let layout = state.layout.as_ref()?;
+    Some(dump::layout_json(&state.device, layout))
 }
 
 /// Applies one scene transaction (bytes in the `OISC` format). The scene

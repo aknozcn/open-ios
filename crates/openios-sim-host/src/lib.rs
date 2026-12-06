@@ -8,7 +8,9 @@
 // The C ABI needs raw pointers; every unsafe block states its contract.
 #![allow(unsafe_code)]
 
+pub mod link;
 pub mod live;
+pub mod pipe;
 mod scene_abi;
 mod shared;
 mod text;
@@ -20,11 +22,17 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use pipe::{AppMsg, HostMsg, Request, StatePhase};
+
 use openios_engine::Device;
 
+pub use link::{AppLink, HostLink, LinkEvent, Listener, StateCounts, ENV_PIPE, ENV_TOKEN};
 pub use live::{Banner, BannerKind, LiveWindow};
 pub use openios_engine::display::{rasterize, DisplayList, DisplayListError, Op};
-pub use shared::{EventFn, WindowOptions, EVENT_CLOSE, EVENT_DOWN, EVENT_MOVE, EVENT_UP};
+pub use shared::{
+    EventFn, WindowOptions, EVENT_CLOSE, EVENT_DOWN, EVENT_MOVE, EVENT_SAVE_STATE, EVENT_TEXT,
+    EVENT_UP,
+};
 pub use text::{Shaped, TextEngine};
 
 use shared::Shared;
@@ -47,8 +55,81 @@ pub struct OiHost {
     /// The scene protocol state (see `scene_abi`).
     scene: Mutex<scene_abi::SceneState>,
     shared: Arc<Shared>,
+    /// The pipe to the `openios live` window process, when this app was started
+    /// by it (`OPENIOS_SIM_PIPE`). Frames then go there instead of to a window.
+    link: Mutex<Option<Arc<AppLink>>>,
+    /// Text the window process sent, until the runtime takes it.
+    typed: Mutex<Vec<String>>,
     #[cfg(windows)]
     window: Mutex<Option<WindowHandle>>,
+}
+
+impl OiHost {
+    /// The pipe to the window process, if this host is on one.
+    fn pipe(&self) -> Option<Arc<AppLink>> {
+        self.link.lock().ok().and_then(|slot| slot.clone())
+    }
+}
+
+/// A pointer the reader thread may use because `oi_host_stop` joins that
+/// thread before the host is freed.
+#[derive(Clone, Copy)]
+struct HostPtr(*const OiHost);
+// SAFETY: see above; `OiHost` is only used through its `Sync` interior.
+unsafe impl Send for HostPtr {}
+
+/// The runtime's context pointer for the event callback (the C ABI makes the
+/// caller responsible for it being usable from any thread).
+#[derive(Clone, Copy)]
+struct CallbackCtx(*mut c_void);
+// SAFETY: forwarded from the contract of `oi_host_start_window`.
+unsafe impl Send for CallbackCtx {}
+
+/// Connects to the window process named in the environment, if any. `None`
+/// when the app was not started by one; `Some(status)` otherwise.
+fn start_piped(host: &OiHost, callback: EventFn, ctx: *mut c_void) -> Option<i32> {
+    let addr = std::env::var(link::ENV_PIPE)
+        .ok()
+        .filter(|v| !v.is_empty())?;
+    let token = std::env::var(link::ENV_TOKEN).unwrap_or_default();
+    let (ptr, ctx) = (HostPtr(host), CallbackCtx(ctx));
+    let handler = move |msg: HostMsg| {
+        let (ptr, ctx) = (ptr, ctx);
+        // SAFETY: the host outlives the reader thread (see `HostPtr`).
+        let host = unsafe { &*ptr.0 };
+        match msg {
+            HostMsg::Pointer { kind, x, y } => callback(u32::from(kind), x, y, ctx.0),
+            HostMsg::Text(text) => {
+                if let Ok(mut queue) = host.typed.lock() {
+                    queue.push(text);
+                }
+                callback(EVENT_TEXT, 0.0, 0.0, ctx.0);
+            }
+            HostMsg::SaveState => callback(EVENT_SAVE_STATE, 0.0, 0.0, ctx.0),
+            HostMsg::Close => callback(EVENT_CLOSE, 0.0, 0.0, ctx.0),
+            HostMsg::Request {
+                id,
+                what: Request::Dump,
+            } => {
+                let (ok, text) = match scene_abi::dump_json(host) {
+                    Some(json) => (true, json),
+                    None => (false, "nothing has been rendered yet".to_string()),
+                };
+                if let Some(link) = host.pipe() {
+                    link.send(&AppMsg::Reply { id, ok, text });
+                }
+            }
+        }
+    };
+    match AppLink::connect(&addr, &token, handler) {
+        Ok(link) => {
+            if let Ok(mut slot) = host.link.lock() {
+                *slot = Some(Arc::new(link));
+            }
+            Some(0)
+        }
+        Err(_) => Some(-6),
+    }
 }
 
 fn utf8<'a>(ptr: *const u8, len: usize) -> Option<&'a str> {
@@ -98,6 +179,8 @@ pub extern "C" fn oi_host_create(scale: f32) -> *mut OiHost {
             frame: Mutex::new(None),
             stats: shared::Stats::default(),
         }),
+        link: Mutex::new(None),
+        typed: Mutex::new(Vec::new()),
         #[cfg(windows)]
         window: Mutex::new(None),
     }))
@@ -124,6 +207,10 @@ pub unsafe extern "C" fn oi_host_start_window(
     let Some(host) = (unsafe { host.as_ref() }) else {
         return -1;
     };
+    // Started by `openios live`: the window belongs to that process.
+    if let Some(status) = start_piped(host, callback, ctx) {
+        return status;
+    }
     let title = utf8(title, title_len)
         .unwrap_or("OpenIOS simulator")
         .to_string();
@@ -151,22 +238,27 @@ pub unsafe extern "C" fn oi_host_start_window(
     }
 }
 
-/// The simulator window is Windows-only for now: always returns -5.
+/// Without a window process to connect to, the simulator window is
+/// Windows-only for now: returns -5.
 ///
 /// # Safety
-/// Never dereferences its arguments.
+/// `host` from `oi_host_create`; `ctx` as for the Windows version.
 #[cfg(not(windows))]
 #[no_mangle]
 pub unsafe extern "C" fn oi_host_start_window(
-    _host: *mut OiHost,
+    host: *mut OiHost,
     _width_pt: f32,
     _height_pt: f32,
     _title: *const u8,
     _title_len: usize,
-    _callback: EventFn,
-    _ctx: *mut c_void,
+    callback: EventFn,
+    ctx: *mut c_void,
 ) -> i32 {
-    -5
+    // SAFETY: caller guarantees `host` is live.
+    let Some(host) = (unsafe { host.as_ref() }) else {
+        return -1;
+    };
+    start_piped(host, callback, ctx).unwrap_or(-5)
 }
 
 /// Measures text (points). Thread-safe. Returns 0 on success.
@@ -223,6 +315,10 @@ pub unsafe extern "C" fn oi_host_submit(host: *mut OiHost, bytes: *const u8, len
     let Ok(list) = DisplayList::parse(data) else {
         return -3;
     };
+    if let Some(link) = host.pipe() {
+        link.send_frame(data.to_vec());
+        return 0;
+    }
     let started = Instant::now();
     let Ok(mut engine) = host.text.lock() else {
         return -2;
@@ -297,6 +393,126 @@ pub unsafe extern "C" fn oi_host_stats(
     }
 }
 
+/// 1 when this host sends its frames to an `openios live` window process (the
+/// app was started by it), else 0.
+///
+/// # Safety
+/// `host` from `oi_host_create`.
+#[no_mangle]
+pub unsafe extern "C" fn oi_host_piped(host: *mut OiHost) -> i32 {
+    // SAFETY: caller guarantees `host` is live.
+    let Some(host) = (unsafe { host.as_ref() }) else {
+        return 0;
+    };
+    i32::from(host.pipe().is_some())
+}
+
+/// Tells the window process that one more input event was fully handled (and
+/// the frame it caused was sent). Returns 0, or -5 without a window process.
+///
+/// # Safety
+/// `host` from `oi_host_create`.
+#[no_mangle]
+pub unsafe extern "C" fn oi_host_ack_input(host: *mut OiHost) -> i32 {
+    // SAFETY: caller guarantees `host` is live.
+    let Some(host) = (unsafe { host.as_ref() }) else {
+        return -1;
+    };
+    match host.pipe() {
+        Some(link) => {
+            link.ack_input();
+            0
+        }
+        None => -5,
+    }
+}
+
+/// Reports how many state values were kept (`phase` 0, at launch) or saved
+/// (`phase` 1, before exit), how many were lost, and how many could not be
+/// stored. Returns 0, or -5 without a window process.
+///
+/// # Safety
+/// `host` from `oi_host_create`.
+#[no_mangle]
+pub unsafe extern "C" fn oi_host_report_state(
+    host: *mut OiHost,
+    phase: u32,
+    kept: u32,
+    lost: u32,
+    skipped: u32,
+) -> i32 {
+    // SAFETY: caller guarantees `host` is live.
+    let Some(host) = (unsafe { host.as_ref() }) else {
+        return -1;
+    };
+    let phase = if phase == 0 {
+        StatePhase::Restore
+    } else {
+        StatePhase::Save
+    };
+    match host.pipe() {
+        Some(link) => {
+            link.send(&AppMsg::State {
+                phase,
+                kept,
+                lost,
+                skipped,
+            });
+            0
+        }
+        None => -5,
+    }
+}
+
+/// Sends one runtime note (a line of text) to the window process. Returns 0,
+/// or -5 without a window process.
+///
+/// # Safety
+/// `host` from `oi_host_create`; `text` points to `len` UTF-8 bytes.
+#[no_mangle]
+pub unsafe extern "C" fn oi_host_note(host: *mut OiHost, text: *const u8, len: usize) -> i32 {
+    // SAFETY: caller guarantees `host` is live.
+    let (Some(host), Some(text)) = (unsafe { host.as_ref() }, utf8(text, len)) else {
+        return -1;
+    };
+    match host.pipe() {
+        Some(link) => {
+            link.send(&AppMsg::Notes {
+                lines: vec![text.to_string()],
+            });
+            0
+        }
+        None => -5,
+    }
+}
+
+/// Takes the oldest text the window process typed. Returns its full length in
+/// bytes (0 if there is none) and copies at most `cap` bytes; the text is
+/// removed only when it fit.
+///
+/// # Safety
+/// `host` from `oi_host_create`; `buf` is null or points to `cap` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn oi_host_take_text(host: *mut OiHost, buf: *mut u8, cap: usize) -> usize {
+    // SAFETY: caller guarantees `host` is live.
+    let Some(host) = (unsafe { host.as_ref() }) else {
+        return 0;
+    };
+    let Ok(mut queue) = host.typed.lock() else {
+        return 0;
+    };
+    let Some(first) = queue.first() else {
+        return 0;
+    };
+    let len = first.len();
+    if !buf.is_null() && len <= cap {
+        // SAFETY: `len <= cap` and the caller guarantees `cap` writable bytes.
+        unsafe { std::ptr::copy_nonoverlapping(first.as_ptr(), buf, len) };
+        queue.remove(0);
+    }
+    len
+}
+
 /// Closes the window (if any) and frees the host.
 ///
 /// # Safety
@@ -309,6 +525,11 @@ pub unsafe extern "C" fn oi_host_stop(host: *mut OiHost) {
     // SAFETY: caller hands back ownership of the box.
     #[cfg_attr(not(windows), allow(unused_variables))]
     let host = unsafe { Box::from_raw(host) };
+    // End the pipe first: its reader thread uses the host.
+    let link = host.link.lock().ok().and_then(|mut slot| slot.take());
+    if let Some(link) = link {
+        link.close();
+    }
     #[cfg(windows)]
     let handle = host.window.lock().ok().and_then(|mut slot| slot.take());
     #[cfg(windows)]
