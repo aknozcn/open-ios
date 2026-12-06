@@ -75,6 +75,33 @@ claude mcp add openios -- C:\path\to\OpeniOS\target\release\openios.exe mcp --ro
 
 The server writes no files and refuses UNC and device paths from the client. Sources are limited to 1 MiB and a call to 10 seconds.
 
+## Experimental: iPhone builds on Windows
+
+```
+openios build <file.swift>... [-o <out>] [--sdk <Developer dir>] [--min-ios 17.0]
+              [--module-name <Name>]
+```
+
+Compiles SwiftUI sources into an **unsigned iPhone arm64 Mach-O executable**. It is not an
+installable app: there is no `.app` bundle and no signature, and the output has not been run on a
+device.
+
+**You supply Apple's SDK yourself.** OpenIOS ships no Apple files and downloads none. Apple's SDK
+license restricts its use on non-Apple hardware; read it and decide whether you may use it.
+
+You need:
+
+- the `Xcode.app/Contents/Developer` folder of your own unpacked copy of Xcode, given with `--sdk`
+  or `OPENIOS_SDK`;
+- a Swift toolchain with `swiftc` on `PATH` (or `OPENIOS_SWIFTC`);
+- a Mach-O linker: the `rust-lld` of your Rust toolchain, found through `rustc` (or `OPENIOS_LLD`).
+
+Apple ships most SwiftUI macro plugins only for macOS. Temporary copies of your sources (never the
+originals) are therefore rewritten, and each rewrite is reported: `@State` becomes an alias of the
+`SwiftUI.State` property wrapper, and top-level `#Preview` blocks are removed. `@Entry`,
+`@Animatable` and SwiftData's `@Model` are not handled and fail to compile. The default output name
+is the module name (`OpenIOSApp`). Exit codes are as for `preview`.
+
 ## Build
 
 ```
