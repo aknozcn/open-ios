@@ -1,0 +1,10 @@
+[package]
+name = "openios-deploy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Signing and device install for OpenIOS (P0 dependency spike)"
+
+[dependencies]
+apple-codesign = { workspace = true }
+idevice = { workspace = true }
