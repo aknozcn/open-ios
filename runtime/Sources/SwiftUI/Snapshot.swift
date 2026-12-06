@@ -15,10 +15,24 @@ import Foundation
 // Identity paths contain a tag per view type that is the same in every process
 // (a hash of the type's name), so a path survives a rebuild as long as the view
 // stays at the same place in the tree and keeps its type name. Editing a view
-// body does neither. Scroll offsets are not saved: there is no scrolling yet.
+// body does neither.
+//
+// Every entry has a kind. `state` is the only kind written today; `scroll` is
+// reserved for the settled offset of a scroll region (keyed by the region's
+// identity path alone, the label and type stay empty), so that scrolling can be
+// kept later without a new file format. No entry holds a node id: ids belong to
+// one process. A reader skips the kinds it does not know.
 
 enum _OIState {
+    /// What an entry holds.
+    enum Kind {
+        static let state = "state"
+        /// Reserved (nothing writes or reads it yet).
+        static let scroll = "scroll"
+    }
+
     struct Entry: Codable {
+        var kind: String
         var path: String
         var label: String
         var type: String
@@ -30,7 +44,7 @@ enum _OIState {
         var entries: [Entry]
     }
 
-    static let version = 1
+    static let version = 2
 
     /// The folder for state files, from the live loop (nil: nothing is kept).
     nonisolated(unsafe) static var directory: String? = {
@@ -79,10 +93,10 @@ enum _OIState {
             _OIContext.note("state", "the saved state could not be read; starting fresh")
             return
         }
-        for entry in file.entries {
+        for entry in file.entries where entry.kind == Kind.state {
             pending[key(entry.path, entry.label, entry.type)] = entry
+            loaded += 1
         }
-        loaded = file.entries.count
     }
 
     /// Called when a property's storage is created: gives it its saved value.
@@ -124,7 +138,7 @@ enum _OIState {
             for (i, object) in boxes.enumerated() {
                 guard let box = object as? _OISnapshotBox, i < labels.count else { continue }
                 if let json = box._oiEncodeJSON() {
-                    entries.append(Entry(path: viewPath, label: labels[i], type: box._oiTypeName, json: json))
+                    entries.append(Entry(kind: Kind.state, path: viewPath, label: labels[i], type: box._oiTypeName, json: json))
                 } else {
                     skipped += 1
                     _OIContext.note("state", "\(labels[i]) of \(box._oiTypeName) is not Codable and is not kept across a restart")

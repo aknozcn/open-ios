@@ -81,14 +81,42 @@ how much state was kept. This is a simulator build, not an iOS app.
 app is a separate process that is restarted on every successful build. It
 sends the engine's `DisplayList` frames, its notes and its state reports to
 `openios live` and receives pointer events, typed text and requests back. The
-protocol is in `crates/openios-sim-host/src/pipe.rs` (version 1, length-prefixed
-frames, every field bounds-checked; bytes that do not decode are an error,
-never a panic). The transport is a TCP connection on `127.0.0.1` (port chosen
+protocol and its codec are in `crates/openios-engine/src/pipe.rs` (the engine
+crate, so a headless host can loop the same messages back in-process). Every
+message is an 8-byte header (`u32` length, `u16` type, `u16` reserved) and a
+body; every field is bounds-checked, and bytes that do not decode are an error,
+never a panic. The transport is a TCP connection on `127.0.0.1` (port chosen
 by the OS) with a one-time token the app must present in its hello
 (`OPENIOS_SIM_PIPE`, `OPENIOS_SIM_PIPE_TOKEN`), not a named pipe: the app's
 own stdout and stderr stay free for `print`, and they go to `app.log` in the
 state folder. Without these variables an app opens its own window or, with
 `OPENIOS_SIM_HEADLESS=1`, runs without one (tests and screenshots), as before.
+
+What the protocol fixes now, so that scrolling and animation (a later phase)
+are not a breaking change:
+
+- Both sides start with a `Hello{proto, engine_build}`. A different protocol
+  number or engine build ends the connection with a banner ("rebuild the app
+  with this openios"); there is no partial compatibility.
+- A `Frame{seq, time_us, flags, sections[]}` carries tagged sections. Only
+  `DLST` (the display list) is filled today; `SCRL`, `ANIM` and `HITS` are
+  reserved tags, and a window skips a section it does not know. Message
+  numbers for a scroll request, a wheel event, a key, a time tick and a
+  settled scroll offset are reserved and refused until they exist.
+- The window process keeps the last decoded display list and draws it through
+  one path, compose, rasterize, banner (`Session::redraw_app` and
+  `Session::compose` in `live.rs`). Today compose is the list as it is; a redraw
+  timer can run the same path without the app (`Session::wants_redraw`, always
+  false today).
+- The pointer is forwarded raw: down, move, up and cancel, each with a
+  sequence number and a timestamp. The control channel's `tap` is a down and an
+  up through the same path as a real click.
+- Every timestamp is the window process's clock (microseconds). The app echoes
+  the time of the input a frame answers to in `Frame.time_us`; it never reads a
+  clock of its own for what is on screen.
+- The app's pipe reader runs on its own thread and may lock the host scene
+  (a layout dump is answered there). Only events that can run user closures
+  (pointer, text, save, close) hop to the Swift main thread.
 
 While a build runs the window shows the instant preview of the saved file
 (approximate, not iOS) and the old app keeps running. When the build works the
@@ -107,9 +135,10 @@ gives each value back to the property that matches and reports how many
 matched and how many could not be kept (the view was renamed, moved or removed;
 the banner says so for a few seconds). Values that are not `Codable` (an
 `@Observable` model, a class) are not stored and are counted as skipped. The
-SwiftData stand-in keeps its store in `app-state/swiftdata/`. Scroll offsets
-are not saved: nothing scrolls yet. A live session starts without the state of
-an earlier one.
+SwiftData stand-in keeps its store in `app-state/swiftdata/`. Entries carry a
+kind (`state` today; `scroll` is reserved for settled scroll offsets, keyed by
+identity path alone) and never a node id. Scroll offsets are not saved: nothing
+scrolls yet. A live session starts without the state of an earlier one.
 
 ### Control channel
 

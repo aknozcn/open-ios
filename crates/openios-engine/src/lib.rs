@@ -11,6 +11,7 @@ pub mod dump;
 pub mod fonts;
 pub mod icons;
 pub mod layout;
+pub mod pipe;
 pub mod render;
 pub mod scene;
 pub mod style;

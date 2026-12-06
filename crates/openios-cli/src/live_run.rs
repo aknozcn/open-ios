@@ -4,7 +4,7 @@
 //! simulator runtime. The window process (`openios live`) owns the window, the
 //! banners and the rasterizer. The compiled app is a separate process: it sends
 //! the engine's display lists to the window process over a loopback pipe
-//! (`openios_sim_host::pipe`) and gets pointer input back. When a build works,
+//! (`openios_engine::pipe`) and gets pointer input back. When a build works,
 //! the running app writes a state snapshot, the new app starts and restores it,
 //! and the old one ends only after the new one has sent its first frame. When a
 //! build fails, the old app keeps running and the compiler errors go to the
@@ -13,12 +13,12 @@
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use openios_sim_host::pipe::{AppMsg, HostMsg, Request, StatePhase};
+use openios_sim_host::pipe::{AppMsg, HostMsg, PointerPhase, Request, StatePhase};
 use openios_sim_host::{Banner, BannerKind, HostLink, LinkEvent, Listener, StateCounts};
 use serde_json::json;
 use tiny_skia::Pixmap;
@@ -37,6 +37,13 @@ const BANNER_ITEMS: usize = 3;
 pub const RESTORE_BANNER: Duration = Duration::from_secs(5);
 /// App notes kept for `state.json`.
 const MAX_NOTES: usize = 32;
+
+/// The window process's clock, in microseconds since it was first read. Every
+/// timestamp on the pipe comes from here; the app only echoes them.
+pub fn window_time_us() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_micros() as u64
+}
 
 /// Where a run-mode update stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,8 +79,13 @@ pub struct RunState {
     pub runtime_rebuilt: Vec<String>,
     pub build_mode: Option<&'static str>,
     pub compiler: Vec<CompilerDiagnostic>,
+    /// The last display list the app sent, as the window process keeps it:
+    /// the window can draw it again by itself (see `Session::redraw_app`).
+    pub app_list: Option<openios_sim_host::DisplayList>,
     /// The last frame of the app, rasterized in this process.
     pub app_frame: Option<Pixmap>,
+    /// Microseconds the last rasterization of the app's list took.
+    pub raster_us: Option<u64>,
     pub app_running: bool,
     /// Save to new app pixels.
     pub app_latency_ms: Option<u64>,
@@ -103,7 +115,9 @@ impl RunState {
             runtime_rebuilt: Vec::new(),
             build_mode: None,
             compiler: Vec::new(),
+            app_list: None,
             app_frame: None,
+            raster_us: None,
             app_running: false,
             app_latency_ms: None,
             note: None,
@@ -170,6 +184,7 @@ impl RunState {
                 "app": {
                     "pid": self.app_pid,
                     "frames": self.frames,
+                    "raster_us": self.raster_us,
                     "notes": self.app_notes,
                 },
                 "state": {
@@ -523,6 +538,9 @@ pub struct Input {
     open: AtomicBool,
     sent: AtomicU32,
     handled: AtomicU32,
+    /// Pointer events sent to the app on screen, from 1 (the `seq` of the next
+    /// one is this plus 1).
+    pointer_seq: AtomicU64,
 }
 
 impl Input {
@@ -532,6 +550,7 @@ impl Input {
             open: AtomicBool::new(false),
             sent: AtomicU32::new(0),
             handled: AtomicU32::new(0),
+            pointer_seq: AtomicU64::new(0),
         }
     }
 
@@ -541,6 +560,7 @@ impl Input {
         }
         self.sent.store(0, Ordering::SeqCst);
         self.handled.store(0, Ordering::SeqCst);
+        self.pointer_seq.store(0, Ordering::SeqCst);
     }
 
     /// Lets input through (the app's own pixels are on screen) or not.
@@ -568,9 +588,24 @@ impl Input {
         }
     }
 
-    /// A pointer event in device points (`openios_sim_host::pipe::POINTER_*`).
-    pub fn pointer(&self, kind: u8, x: f32, y: f32) -> bool {
-        self.send(&HostMsg::Pointer { kind, x, y })
+    /// A raw pointer event in device points, stamped with the window clock and
+    /// a sequence number. The window process forwards what the pointer does;
+    /// what counts as a tap is the app's call.
+    pub fn pointer(&self, phase: PointerPhase, x: f32, y: f32) -> bool {
+        let seq = self.pointer_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        self.send(&HostMsg::Pointer {
+            phase,
+            x,
+            y,
+            seq,
+            time_us: window_time_us(),
+        })
+    }
+
+    /// A tap: down and up at one point, through the same path a real pointer
+    /// takes (the control channel's `tap` and a click are the same events).
+    pub fn tap(&self, x: f32, y: f32) -> bool {
+        self.pointer(PointerPhase::Down, x, y) && self.pointer(PointerPhase::Up, x, y)
     }
 
     pub fn text(&self, text: &str) -> bool {
@@ -739,13 +774,20 @@ impl Launcher {
                 Vec::new()
             }
             LinkEvent::Msg(msg) => match msg {
-                AppMsg::Frame { list, .. } => {
+                AppMsg::Frame(frame) => {
                     let mut out = Vec::new();
                     if starting {
                         let pid = self.promote();
                         out.push(LaunchEvent::Ready { pid });
                     }
-                    out.push(LaunchEvent::Frame(list));
+                    // Sections the window does not know are skipped, not
+                    // refused: only the display list is drawn today.
+                    match frame.section(openios_sim_host::pipe::TAG_DLST) {
+                        Some(list) => out.push(LaunchEvent::Frame(list.to_vec())),
+                        None => out.push(LaunchEvent::Notes(vec![
+                            "the app sent a frame without a display list".to_string(),
+                        ])),
+                    }
                     out
                 }
                 AppMsg::Notes { lines } => vec![LaunchEvent::Notes(lines)],
@@ -762,7 +804,7 @@ impl Launcher {
                     }
                     Vec::new()
                 }
-                AppMsg::State { .. } | AppMsg::Hello { .. } | AppMsg::Bye => Vec::new(),
+                AppMsg::State { .. } | AppMsg::Hello(_) | AppMsg::Bye => Vec::new(),
             },
             LinkEvent::Closed(why) => {
                 if starting {
@@ -1032,10 +1074,11 @@ mod tests {
     #[test]
     fn input_is_refused_until_it_is_opened() {
         let input = Input::new();
-        assert!(!input.pointer(1, 1.0, 2.0));
+        assert!(!input.pointer(PointerPhase::Down, 1.0, 2.0));
         input.set_open(true);
         // Open, but nothing is connected.
-        assert!(!input.pointer(1, 1.0, 2.0));
+        assert!(!input.pointer(PointerPhase::Down, 1.0, 2.0));
+        assert!(!input.tap(1.0, 2.0));
         assert_eq!(input.sent(), 0);
         assert!(input.handled_at_least(0));
         assert!(!input.handled_at_least(1));

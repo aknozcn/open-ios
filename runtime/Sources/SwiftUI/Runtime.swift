@@ -78,6 +78,10 @@ enum _OIRuntime {
             let result = _OIState.save()
             _ = oi_host_report_state(host, 1, UInt32(result.saved), 0, UInt32(result.skipped))
         case 21: deliverText()
+        case 22:
+            // The window took the gesture back (a scroll will claim drags in a later
+            // phase): the press in progress is no tap.
+            pressed = nil
         default: break
         }
         // Tells the window process this event is done. It is queued behind the

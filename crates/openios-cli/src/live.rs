@@ -20,7 +20,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use clap::Args;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use openios_preview::{render_file, Device, Diagnostic, Options, Severity};
-use openios_sim_host::pipe::{POINTER_DOWN, POINTER_MOVE, POINTER_UP};
+use openios_sim_host::pipe::PointerPhase;
 use openios_sim_host::{Banner, BannerKind, LiveWindow};
 use serde_json::json;
 use tiny_skia::{Color, Pixmap};
@@ -166,9 +166,13 @@ fn run_loop(args: &LiveArgs, stop: &AtomicBool) -> anyhow::Result<()> {
             // The window process owns the pointer; the app on screen gets it.
             let input = runner.launcher_input();
             window.set_input(Box::new(move |kind, x, y| {
-                if (u32::from(POINTER_DOWN)..=u32::from(POINTER_MOVE)).contains(&kind) {
-                    input.pointer(kind as u8, x, y);
-                }
+                let phase = match kind {
+                    openios_sim_host::EVENT_DOWN => PointerPhase::Down,
+                    openios_sim_host::EVENT_MOVE => PointerPhase::Move,
+                    openios_sim_host::EVENT_UP => PointerPhase::Up,
+                    _ => return,
+                };
+                input.pointer(phase, x, y);
             }));
         }
         Some(window)
@@ -388,6 +392,15 @@ impl Live {
                 Err(why) => self.session.run.add_notes(vec![why]),
             }
         }
+        // The window's own redraw timer: later the app's list moves between two
+        // of its frames (scroll, animation). Nothing does today.
+        let now = live_run::window_time_us();
+        if self.session.wants_redraw(now) {
+            match self.session.redraw_app(now) {
+                Ok(()) => frame_shown = self.session.run.prefers_app_frame(),
+                Err(why) => self.session.run.add_notes(vec![why]),
+            }
+        }
         if self.restore_banner_due
             && self
                 .session
@@ -588,7 +601,7 @@ impl Live {
                     return;
                 };
                 let (x, y) = (x as f32, y as f32);
-                if input.pointer(POINTER_DOWN, x, y) && input.pointer(POINTER_UP, x, y) {
+                if input.tap(x, y) {
                     self.wait_for(id, Await::Settled(input.sent()), timeout);
                 } else {
                     failure(&id, "the app did not take the input");
@@ -1075,11 +1088,41 @@ impl Session {
     pub fn apply_frame(&mut self, list: &[u8]) -> Result<(), String> {
         let list = openios_sim_host::DisplayList::parse(list)
             .map_err(|e| format!("the app sent a frame that cannot be read: {e}"))?;
-        let frame = openios_sim_host::rasterize(&list, self.scale as f32, self.text.system())
-            .map_err(|e| format!("cannot draw the app's frame: {e}"))?;
-        self.run.app_frame = Some(frame);
+        self.run.app_list = Some(list);
         self.run.frames += 1;
+        self.redraw_app(live_run::window_time_us())
+    }
+
+    /// The step before the pixels: what the window draws of the app's last
+    /// list at window time `now_us`. Today that is the list as it is. Later
+    /// (scroll and animation) the window process applies scroll offsets and
+    /// interpolates layers here, between two frames of the app, without the
+    /// app's help.
+    fn compose_list(run: &RunState, _now_us: u64) -> Option<&openios_sim_host::DisplayList> {
+        run.app_list.as_ref()
+    }
+
+    /// compose -> rasterize: redraws the app from the list the window process
+    /// keeps. A new frame and a redraw timer both come through here; the banner
+    /// is the last step (`compose`). Leaves the old pixels when drawing fails.
+    pub fn redraw_app(&mut self, now_us: u64) -> Result<(), String> {
+        let scale = self.scale as f32;
+        let Some(list) = Self::compose_list(&self.run, now_us) else {
+            return Ok(());
+        };
+        let started = Instant::now();
+        let frame = openios_sim_host::rasterize(list, scale, self.text.system())
+            .map_err(|e| format!("cannot draw the app's frame: {e}"))?;
+        self.run.raster_us = Some(started.elapsed().as_micros() as u64);
+        self.run.app_frame = Some(frame);
         Ok(())
+    }
+
+    /// True when the window should redraw the app's list by itself at `now_us`
+    /// (the redraw timer's question). Nothing moves without the app yet, so
+    /// the answer is no.
+    pub fn wants_redraw(&self, _now_us: u64) -> bool {
+        false
     }
 
     /// The window and state files for what is known now.

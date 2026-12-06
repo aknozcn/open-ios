@@ -1,4 +1,4 @@
-//! The two ends of the pipe (see `pipe` for what travels on it).
+//! The two ends of the pipe (see `openios_engine::pipe` for what travels on it).
 //!
 //! The transport is a TCP connection on `127.0.0.1` with a port the OS picks:
 //! the app's own `stdout`/`stderr` stay free for the user's `print`, and the
@@ -6,8 +6,12 @@
 //! app connects with the address and a one-time token from its environment
 //! (`OPENIOS_SIM_PIPE`, `OPENIOS_SIM_PIPE_TOKEN`) and proves it with a hello.
 //! Only loopback is bound, and a connection that does not start with a valid
-//! hello is dropped.
+//! hello is dropped. The window process answers a good hello with its own, and
+//! the app waits for it: a peer on another protocol number or another engine
+//! build ends the connection with a message for the user (no partial
+//! compatibility).
 
+use std::collections::VecDeque;
 use std::hash::{BuildHasher, Hasher};
 use std::io::Write;
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
@@ -16,7 +20,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::pipe::{check_hello, read_payload, AppMsg, HostMsg, PipeError, StatePhase, VERSION};
+use openios_engine::pipe::{AppMsg, Frame, Hello, HostMsg, PipeError, StatePhase};
 
 /// `host:port` of the window process's listener.
 pub const ENV_PIPE: &str = "OPENIOS_SIM_PIPE";
@@ -46,7 +50,7 @@ pub type StateCounts = (u32, u32, u32);
 /// What the window process hears from one app connection.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LinkEvent {
-    /// The app said hello (right version, right token).
+    /// The app said hello (right protocol, right build, right token).
     Connected {
         pid: u32,
     },
@@ -203,13 +207,30 @@ fn serve(
             Ok((mut stream, _)) => {
                 let _ = stream.set_nonblocking(false);
                 let _ = stream.set_read_timeout(Some(HELLO_WAIT));
-                let hello = read_payload(&mut stream)
-                    .and_then(|payload| AppMsg::decode(&payload))
-                    .and_then(|msg| check_hello(&msg, &token));
-                match hello {
-                    Ok(pid) => break (stream, pid),
-                    // Not our app: keep listening until the time is up.
-                    Err(_) => continue,
+                // Garbage or anything but a hello: keep listening until the
+                // time is up.
+                if let Ok(AppMsg::Hello(hello)) = AppMsg::read(&mut stream) {
+                    match hello.check_app(&token) {
+                        Ok(pid) => {
+                            // Answer before anything else, so the app can
+                            // check us too.
+                            let reply = HostMsg::Hello(Hello::new("")).encode();
+                            if reply.is_ok_and(|bytes| stream.write_all(&bytes).is_ok()) {
+                                break (stream, pid);
+                            }
+                        }
+                        // Our app, but built for another protocol or engine:
+                        // tell it who we are and tell the user why.
+                        Err(error @ (PipeError::Version(_) | PipeError::Build(_))) => {
+                            if let Ok(bytes) = HostMsg::Hello(Hello::new("")).encode() {
+                                let _ = stream.write_all(&bytes);
+                            }
+                            sink(LinkEvent::Closed(error.to_string()));
+                            return;
+                        }
+                        // Not our app (wrong token): keep listening.
+                        Err(_) => {}
+                    }
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -234,7 +255,7 @@ fn serve(
     }
     sink(LinkEvent::Connected { pid });
     loop {
-        match read_payload(&mut stream).and_then(|payload| AppMsg::decode(&payload)) {
+        match AppMsg::read(&mut stream) {
             Ok(msg) => {
                 if let AppMsg::State {
                     phase: StatePhase::Save,
@@ -278,8 +299,16 @@ pub struct AppLink {
     writer: Mutex<TcpStream>,
     seq: AtomicU64,
     handled: AtomicU32,
+    /// Window-clock times of the input messages not yet acknowledged, oldest
+    /// first (0 for one that carries no time).
+    pending: Arc<Mutex<VecDeque<u64>>>,
+    /// The window-clock time of the newest input message acknowledged.
+    handled_time: AtomicU64,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
+
+/// Most input times kept for an app that never acknowledges.
+const MAX_PENDING: usize = 4096;
 
 impl AppLink {
     /// Connects to `addr` (`host:port`), says hello with `token`, and reads
@@ -299,19 +328,43 @@ impl AppLink {
         }
         let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
         stream.set_nodelay(true)?;
-        let hello = AppMsg::Hello {
-            version: VERSION,
-            token: token.to_string(),
-            pid: std::process::id(),
-        }
-        .encode()
-        .map_err(std::io::Error::other)?;
+        let hello = AppMsg::Hello(Hello::new(token))
+            .encode()
+            .map_err(std::io::Error::other)?;
         stream.write_all(&hello)?;
+        // The window process answers with its own hello: both must be the same
+        // protocol and engine build.
+        stream.set_read_timeout(Some(HELLO_WAIT))?;
+        match HostMsg::read(&mut stream) {
+            Ok(HostMsg::Hello(host)) => host.check_compatible().map_err(std::io::Error::other)?,
+            Ok(_) => {
+                return Err(std::io::Error::other(
+                    "the window process did not say hello",
+                ))
+            }
+            Err(e) => return Err(std::io::Error::other(e)),
+        }
+        stream.set_read_timeout(None)?;
         let mut reader = stream.try_clone()?;
+        let pending: Arc<Mutex<VecDeque<u64>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let queue = pending.clone();
         let thread = std::thread::Builder::new()
             .name("openios-pipe-app".into())
             .spawn(move || {
-                while let Ok(msg) = read_payload(&mut reader).and_then(|p| HostMsg::decode(&p)) {
+                while let Ok(msg) = HostMsg::read(&mut reader) {
+                    // Every message the runtime acknowledges (all but a close
+                    // and a request) leaves its window time behind, in order.
+                    let time = match &msg {
+                        HostMsg::Pointer { time_us, .. } => Some(*time_us),
+                        HostMsg::Text(_) | HostMsg::SaveState => Some(0),
+                        _ => None,
+                    };
+                    if let (Some(time), Ok(mut queue)) = (time, queue.lock()) {
+                        if queue.len() >= MAX_PENDING {
+                            queue.pop_front();
+                        }
+                        queue.push_back(time);
+                    }
                     handler(msg);
                 }
                 handler(HostMsg::Close);
@@ -320,6 +373,8 @@ impl AppLink {
             writer: Mutex::new(stream),
             seq: AtomicU64::new(0),
             handled: AtomicU32::new(0),
+            pending,
+            handled_time: AtomicU64::new(0),
             thread: Mutex::new(Some(thread)),
         })
     }
@@ -334,14 +389,33 @@ impl AppLink {
         }
     }
 
+    /// The window-clock time a frame made now answers to: the oldest input
+    /// message still being handled, else the newest one handled (0 before any).
+    /// The app never reads a clock of its own for what is on screen.
+    fn frame_time(&self) -> u64 {
+        let front = self
+            .pending
+            .lock()
+            .ok()
+            .and_then(|queue| queue.front().copied());
+        front.unwrap_or_else(|| self.handled_time.load(Ordering::SeqCst))
+    }
+
     /// Sends one display list as the next frame.
     pub fn send_frame(&self, list: Vec<u8>) -> bool {
         let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
-        self.send(&AppMsg::Frame { seq, list })
+        self.send(&AppMsg::Frame(Frame::with_list(
+            seq,
+            self.frame_time(),
+            list,
+        )))
     }
 
     /// Reports one more input message as handled.
     pub fn ack_input(&self) -> bool {
+        if let Some(time) = self.pending.lock().ok().and_then(|mut q| q.pop_front()) {
+            self.handled_time.store(time, Ordering::SeqCst);
+        }
         let count = self.handled.fetch_add(1, Ordering::SeqCst) + 1;
         self.send(&AppMsg::Handled { count })
     }
@@ -364,7 +438,7 @@ impl AppLink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pipe::{Request, POINTER_DOWN};
+    use openios_engine::pipe::{PointerPhase, Request};
     use std::sync::mpsc;
 
     fn host(
@@ -388,6 +462,16 @@ mod tests {
         env.iter().find(|(k, _)| *k == key).unwrap().1.clone()
     }
 
+    fn list_of(event: LinkEvent) -> (u64, u64, Vec<u8>) {
+        match event {
+            LinkEvent::Msg(AppMsg::Frame(frame)) => {
+                let list = frame.list().expect("a display list").to_vec();
+                (frame.seq, frame.time_us, list)
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
     #[test]
     fn frames_and_input_cross_the_pipe() {
         let (link, events, env) = host(Duration::from_secs(5));
@@ -407,12 +491,9 @@ mod tests {
         assert!(app.send_frame(b"OIDL2".to_vec()));
         assert!(app.ack_input());
         for (want_seq, want) in [(1, b"OIDL1"), (2, b"OIDL2")] {
-            match events.recv_timeout(Duration::from_secs(5)).unwrap() {
-                LinkEvent::Msg(AppMsg::Frame { seq, list }) => {
-                    assert_eq!((seq, list.as_slice()), (want_seq, &want[..]));
-                }
-                other => panic!("{other:?}"),
-            }
+            let (seq, time_us, list) =
+                list_of(events.recv_timeout(Duration::from_secs(5)).unwrap());
+            assert_eq!((seq, time_us, list.as_slice()), (want_seq, 0, &want[..]));
         }
         assert_eq!(
             events.recv_timeout(Duration::from_secs(5)).unwrap(),
@@ -420,9 +501,11 @@ mod tests {
         );
         // Input goes the other way.
         let down = HostMsg::Pointer {
-            kind: POINTER_DOWN,
+            phase: PointerPhase::Down,
             x: 1.0,
             y: 2.0,
+            seq: 1,
+            time_us: 7_000,
         };
         assert!(link.send(&down));
         assert!(link.send(&HostMsg::Request {
@@ -434,6 +517,23 @@ mod tests {
             msgs.recv_timeout(Duration::from_secs(5)).unwrap(),
             HostMsg::Request { id: 4, .. }
         ));
+        // A frame made while the event is being handled carries its window
+        // time; after the ack it keeps the time of the last handled event.
+        assert!(app.send_frame(vec![3]));
+        assert_eq!(
+            list_of(events.recv_timeout(Duration::from_secs(5)).unwrap()).1,
+            7_000
+        );
+        assert!(app.ack_input());
+        assert!(app.send_frame(vec![4]));
+        assert!(matches!(
+            events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            LinkEvent::Msg(AppMsg::Handled { count: 2 })
+        ));
+        assert_eq!(
+            list_of(events.recv_timeout(Duration::from_secs(5)).unwrap()).1,
+            7_000
+        );
         // A save report wakes `wait_saved`.
         assert!(link.wait_saved(Duration::from_millis(20)).is_none());
         assert!(app.send(&AppMsg::State {
@@ -465,8 +565,8 @@ mod tests {
     fn a_wrong_token_is_dropped_and_the_right_app_still_connects() {
         let (link, events, env) = host(Duration::from_secs(5));
         let addr = env_of(&env, ENV_PIPE);
-        // An impostor with the wrong token.
-        let impostor = AppLink::connect(&addr, "not-the-token", |_| {}).unwrap();
+        // An impostor with the wrong token never gets the window's hello.
+        assert!(AppLink::connect(&addr, "not-the-token", |_| {}).is_err());
         // Garbage bytes on another connection.
         let mut raw = TcpStream::connect(&addr).unwrap();
         raw.write_all(&[0xff; 64]).unwrap();
@@ -478,9 +578,8 @@ mod tests {
         assert!(real.send_frame(vec![1]));
         assert!(matches!(
             events.recv_timeout(Duration::from_secs(5)).unwrap(),
-            LinkEvent::Msg(AppMsg::Frame { .. })
+            LinkEvent::Msg(AppMsg::Frame(_))
         ));
-        impostor.close();
         real.close();
         drop(link);
     }
@@ -497,24 +596,57 @@ mod tests {
     #[test]
     fn a_peer_that_sends_bad_bytes_ends_the_connection_without_a_panic() {
         let (_link, events, env) = host(Duration::from_secs(5));
-        // Connect like an app, then send a message with an unknown tag.
+        // Connect like an app, then send a message with an unknown type.
         let mut stream = TcpStream::connect(env_of(&env, ENV_PIPE)).unwrap();
-        let hello = AppMsg::Hello {
-            version: VERSION,
-            token: env_of(&env, ENV_TOKEN),
-            pid: 1,
-        }
-        .encode()
-        .unwrap();
-        stream.write_all(&hello).unwrap();
+        let mut hello = Hello::new(&env_of(&env, ENV_TOKEN));
+        hello.pid = 1;
+        stream
+            .write_all(&AppMsg::Hello(hello).encode().unwrap())
+            .unwrap();
         assert!(matches!(
             events.recv_timeout(Duration::from_secs(5)).unwrap(),
             LinkEvent::Connected { pid: 1 }
         ));
-        stream.write_all(&[1, 0, 0, 0, 200]).unwrap();
+        stream.write_all(&[0, 0, 0, 0, 0xee, 0x7f, 0, 0]).unwrap();
         match events.recv_timeout(Duration::from_secs(5)).unwrap() {
-            LinkEvent::Closed(why) => assert!(why.contains("unknown message tag"), "{why}"),
+            LinkEvent::Closed(why) => assert!(why.contains("unknown message type"), "{why}"),
             other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_app_on_another_protocol_or_build_is_refused_with_a_message() {
+        for (name, bad) in [
+            (
+                "protocol",
+                Hello {
+                    proto: 1,
+                    ..Hello::new("")
+                },
+            ),
+            (
+                "build",
+                Hello {
+                    engine_build: openios_engine::pipe::engine_build() ^ 0xff,
+                    ..Hello::new("")
+                },
+            ),
+        ] {
+            let (_link, events, env) = host(Duration::from_secs(5));
+            let mut stream = TcpStream::connect(env_of(&env, ENV_PIPE)).unwrap();
+            let hello = Hello {
+                token: env_of(&env, ENV_TOKEN),
+                ..bad
+            };
+            stream
+                .write_all(&AppMsg::Hello(hello).encode().unwrap())
+                .unwrap();
+            match events.recv_timeout(Duration::from_secs(5)).unwrap() {
+                LinkEvent::Closed(why) => assert!(why.contains("rebuild"), "{name}: {why}"),
+                other => panic!("{name}: {other:?}"),
+            }
+            // The window still said who it is, so the app can say why too.
+            assert!(matches!(HostMsg::read(&mut stream), Ok(HostMsg::Hello(_))));
         }
     }
 

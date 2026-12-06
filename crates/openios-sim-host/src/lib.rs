@@ -10,7 +10,6 @@
 
 pub mod link;
 pub mod live;
-pub mod pipe;
 mod scene_abi;
 mod shared;
 mod text;
@@ -22,16 +21,19 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use pipe::{AppMsg, HostMsg, Request, StatePhase};
+use openios_engine::pipe::{AppMsg, HostMsg, PointerPhase, Request, StatePhase};
 
 use openios_engine::Device;
 
 pub use link::{AppLink, HostLink, LinkEvent, Listener, StateCounts, ENV_PIPE, ENV_TOKEN};
 pub use live::{Banner, BannerKind, LiveWindow};
 pub use openios_engine::display::{rasterize, DisplayList, DisplayListError, Op};
+/// The messages of the pipe (they live in the engine, so a headless host can
+/// loop them back in-process).
+pub use openios_engine::pipe;
 pub use shared::{
-    EventFn, WindowOptions, EVENT_CLOSE, EVENT_DOWN, EVENT_MOVE, EVENT_SAVE_STATE, EVENT_TEXT,
-    EVENT_UP,
+    EventFn, WindowOptions, EVENT_CANCEL, EVENT_CLOSE, EVENT_DOWN, EVENT_MOVE, EVENT_SAVE_STATE,
+    EVENT_TEXT, EVENT_UP,
 };
 pub use text::{Shaped, TextEngine};
 
@@ -93,12 +95,27 @@ fn start_piped(host: &OiHost, callback: EventFn, ctx: *mut c_void) -> Option<i32
         .filter(|v| !v.is_empty())?;
     let token = std::env::var(link::ENV_TOKEN).unwrap_or_default();
     let (ptr, ctx) = (HostPtr(host), CallbackCtx(ctx));
+    // This runs on the pipe's reader thread. Anything that only reads or writes
+    // host state (a layout dump, which locks the scene) is done right here; only
+    // an event that may run the user's closures goes through `callback`, which
+    // hops to the Swift main thread.
     let handler = move |msg: HostMsg| {
         let (ptr, ctx) = (ptr, ctx);
         // SAFETY: the host outlives the reader thread (see `HostPtr`).
         let host = unsafe { &*ptr.0 };
         match msg {
-            HostMsg::Pointer { kind, x, y } => callback(u32::from(kind), x, y, ctx.0),
+            // The handshake is done in `AppLink::connect`; a second hello says
+            // nothing new.
+            HostMsg::Hello(_) => {}
+            HostMsg::Pointer { phase, x, y, .. } => {
+                let kind = match phase {
+                    PointerPhase::Down => EVENT_DOWN,
+                    PointerPhase::Move => EVENT_MOVE,
+                    PointerPhase::Up => EVENT_UP,
+                    PointerPhase::Cancel => EVENT_CANCEL,
+                };
+                callback(kind, x, y, ctx.0);
+            }
             HostMsg::Text(text) => {
                 if let Ok(mut queue) = host.typed.lock() {
                     queue.push(text);

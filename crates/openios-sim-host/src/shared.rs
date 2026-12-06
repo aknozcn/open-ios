@@ -15,6 +15,9 @@ pub const EVENT_SAVE_STATE: u32 = 20;
 /// Only from an `openios live` window process: typed text is waiting
 /// (`oi_host_take_text`).
 pub const EVENT_TEXT: u32 = 21;
+/// Only from an `openios live` window process: the window took the gesture
+/// back (for example it became a scroll), so a press in progress is no tap.
+pub const EVENT_CANCEL: u32 = 22;
 
 pub type EventFn = extern "C" fn(kind: u32, x: f32, y: f32, ctx: *mut std::ffi::c_void);
 
