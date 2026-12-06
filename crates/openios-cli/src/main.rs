@@ -1,7 +1,10 @@
 mod debug;
 mod doctor;
 mod dump;
+mod output;
 mod preview;
+mod report;
+mod watch;
 
 use std::process::ExitCode;
 

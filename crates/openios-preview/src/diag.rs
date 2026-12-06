@@ -8,6 +8,7 @@ pub(crate) const SYNTAX_ERROR: &str = "OI1001";
 pub(crate) const VIEW_NOT_FOUND: &str = "OI1002";
 pub(crate) const MISSING_BODY: &str = "OI1003";
 pub(crate) const IGNORED_DECLARATION: &str = "OI1004";
+pub(crate) const CANNOT_READ: &str = "OI1005";
 pub(crate) const UNSUPPORTED_VIEW: &str = "OI2001";
 pub(crate) const UNSUPPORTED_MODIFIER: &str = "OI2002";
 pub(crate) const UNSUPPORTED_ARGUMENT: &str = "OI2003";
@@ -17,6 +18,14 @@ pub(crate) const MARKDOWN_NOT_INTERPRETED: &str = "OI2006";
 pub(crate) const MISSING_GLYPH: &str = "OI3001";
 pub(crate) const CONTENT_OVERFLOW: &str = "OI3002";
 pub(crate) const INVALID_DIMENSION: &str = "OI3003";
+/// The parser or renderer failed.
+pub const INTERNAL_ERROR: &str = "OI9001";
+/// An output file could not be written.
+pub const CANNOT_WRITE: &str = "OI9002";
+/// The input file could not be watched for changes.
+pub const CANNOT_WATCH: &str = "OI9003";
+/// An output path names the input file or the other output.
+pub const PATH_CONFLICT: &str = "OI9004";
 
 /// How serious a diagnostic is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +56,26 @@ pub struct Diagnostic {
     pub line: u32,
     /// 1-based column, counted in characters.
     pub col: u32,
+}
+
+impl Diagnostic {
+    /// An error about a whole file, which has no source position: it points
+    /// at line 1, column 1.
+    pub fn file_error(code: &'static str, file: &str, message: impl Into<String>) -> Self {
+        Self {
+            severity: Severity::Error,
+            code,
+            message: one_line(&message.into()),
+            file: file.to_string(),
+            line: 1,
+            col: 1,
+        }
+    }
+}
+
+/// Messages are one line by contract.
+fn one_line(message: &str) -> String {
+    message.replace(['\r', '\n'], " ")
 }
 
 /// rustc-style, two lines, without a trailing newline.
@@ -84,8 +113,7 @@ impl Diagnostics {
         self.items.push(Diagnostic {
             severity,
             code,
-            // Messages are one line by contract.
-            message: message.replace(['\r', '\n'], " "),
+            message: one_line(&message),
             file: self.file.clone(),
             line: span.line,
             col: span.col,
@@ -112,6 +140,15 @@ mod tests {
         assert_eq!(
             diags.into_vec()[0].to_string(),
             "warning[OI2002]: unsupported modifier '.shadow' (ignored)\n  --> ContentView.swift:12:9"
+        );
+    }
+
+    #[test]
+    fn formats_errors_rustc_style() {
+        let error = Diagnostic::file_error(CANNOT_WRITE, "out.png", "cannot write\nout.png");
+        assert_eq!(
+            error.to_string(),
+            "error[OI9002]: cannot write out.png\n  --> out.png:1:1"
         );
     }
 

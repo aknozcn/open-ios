@@ -14,14 +14,56 @@ Apple simulator shows.
 value are treated as constants. A status bar is drawn for both devices (`--device iphone-16`, the
 default, or `iphone-se`). Text uses the bundled Inter font (regular, medium, semibold and bold).
 Other views are drawn as dashed placeholders and other modifiers are ignored, each with a diagnostic
-([codes](crates/openios-preview/src/diag.rs)). `--dump-layout` writes the frames of every view as JSON;
-`--json` and `--watch` are not implemented yet.
+([codes](crates/openios-preview/src/diag.rs)).
+
+## Preview command
+
+```
+openios preview <file.swift> [-o <out.png>] [--device iphone-16|iphone-se] [--view <Name>]
+                [--json] [--dump-layout <out.json>] [--watch]
+```
+
+The exit code is 0 if everything asked for was written (warnings allowed), 1 on failure and 2 on a
+usage error. Without `--json`, diagnostics are printed to stderr:
+
+```
+warning[OI2002]: unsupported modifier '.shadow' (ignored)
+  --> ContentView.swift:12:9
+```
+
+- `--json` prints one JSON object on a single line to stdout, and diagnostics only inside it, not on
+  stderr. Usage errors (exit code 2) print no JSON.
+
+  ```
+  {"ok":true,"output":"preview.png","device":{"name":"iphone-16","width_pt":393,"height_pt":852,"scale":3},
+   "view":"ContentView","diagnostics":[],"duration_ms":41}
+  ```
+
+  Each diagnostic has `severity`, `code`, `message`, `file`, `line` and `col`. On failure `ok` is
+  `false` and every key is still present:
+  - `output` is the PNG written by this render, or `null` if none was. It is set if only the layout
+    file could not be written.
+  - `view` is the rendered view, or `null` if nothing was rendered (unreadable file, syntax error,
+    view not found). It is set if only writing an output failed.
+  - `diagnostics` says why. Problems with a whole file (it cannot be read, written or watched) point
+    at line 1, column 1 of that file.
+- `--dump-layout <out.json>` writes `{"device": {...}, "root": node}`, where each node is
+  `{"kind", "frame": {"x", "y", "w", "h"}, "line", "children"}`, in points from the top left of the
+  screen.
+- `--watch` renders once, then again whenever the file is saved, until Ctrl+C. A failed render is
+  reported and leaves the previous PNG in place. With `--json`, each render prints its own line.
+  Status messages go to stderr.
+
+The PNG and the layout file are replaced atomically, so a reader never sees a partial file. An `-o`
+or `--dump-layout` path that names the input file, or the same file for both, is refused with exit
+code 1 before anything is written.
 
 ## Build
 
 ```
 cargo run -p openios-cli -- doctor
 cargo run -p openios-cli -- preview fixtures/18-login.swift -o preview.png --dump-layout layout.json
+cargo run -p openios-cli -- preview fixtures/18-login.swift --json --watch
 ```
 
 ## License

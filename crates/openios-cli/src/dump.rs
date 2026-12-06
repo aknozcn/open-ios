@@ -1,4 +1,4 @@
-//! `--dump-layout` JSON (spec §2).
+//! `--dump-layout` JSON.
 
 use openios_preview::{DeviceInfo, LayoutNode};
 use serde::Serialize;
@@ -10,12 +10,24 @@ struct Dump {
     root: Node,
 }
 
+/// The `device` object of both JSON outputs.
 #[derive(Serialize)]
-struct Device {
+pub struct Device {
     name: &'static str,
     width_pt: u32,
     height_pt: u32,
     scale: u32,
+}
+
+impl From<DeviceInfo> for Device {
+    fn from(info: DeviceInfo) -> Self {
+        Self {
+            name: info.name,
+            width_pt: info.width_pt,
+            height_pt: info.height_pt,
+            scale: info.scale,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -63,12 +75,7 @@ fn node(layout: &LayoutNode) -> Node {
 /// The layout file for `root` on `device`, newline terminated.
 pub fn to_json(device: DeviceInfo, root: &LayoutNode) -> serde_json::Result<String> {
     let dump = Dump {
-        device: Device {
-            name: device.name,
-            width_pt: device.width_pt,
-            height_pt: device.height_pt,
-            scale: device.scale,
-        },
+        device: device.into(),
         root: node(root),
     };
     Ok(serde_json::to_string_pretty(&dump)? + "\n")
