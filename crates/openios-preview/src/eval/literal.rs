@@ -5,7 +5,7 @@ use tree_sitter::Node as Syntax;
 use super::{named_children, navigation, Evaluator};
 use crate::diag;
 use crate::style::{weight_named, Color, ColorValue, Font};
-use openios_engine::scene::{Alignment, Span};
+use openios_engine::scene::{Alignment, Span, FIRST_BASELINE, LAST_BASELINE};
 
 /// Largest magnitude accepted for a dimension; keeps all layout sums finite.
 pub(super) const MAX_DIMENSION: f32 = 1_000_000.0;
@@ -34,6 +34,12 @@ pub(super) fn alignment(name: &str) -> Option<Alignment> {
         "bottomLeading" => (0.0, 1.0),
         "bottom" => (0.5, 1.0),
         "bottomTrailing" => (1.0, 1.0),
+        "leadingFirstTextBaseline" => (0.0, FIRST_BASELINE),
+        "centerFirstTextBaseline" => (0.5, FIRST_BASELINE),
+        "trailingFirstTextBaseline" => (1.0, FIRST_BASELINE),
+        "leadingLastTextBaseline" => (0.0, LAST_BASELINE),
+        "centerLastTextBaseline" => (0.5, LAST_BASELINE),
+        "trailingLastTextBaseline" => (1.0, LAST_BASELINE),
         _ => return None,
     };
     Some(Alignment { x, y })

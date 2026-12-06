@@ -3,9 +3,12 @@
 //! Sizing runs on unrounded values; frames are snapped to device pixels only
 //! when a [`LayoutNode`] is emitted.
 
+mod guides;
 mod stack;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_guides;
 
 use std::collections::HashMap;
 
@@ -55,9 +58,11 @@ pub struct Rect {
 impl Rect {
     /// Where a child of `size` goes when aligned inside `self`.
     fn aligned(self, size: Size, alignment: Alignment) -> (f32, f32) {
+        // Baseline keys (negative) are handled by `guides`; here they centre.
+        let (fx, fy) = (guides::plain(alignment.x), guides::plain(alignment.y));
         (
-            self.x + (self.w - size.w) * alignment.x,
-            self.y + (self.h - size.h) * alignment.y,
+            self.x + (self.w - size.w) * fx,
+            self.y + (self.h - size.h) * fy,
         )
     }
 
@@ -335,6 +340,9 @@ impl<'a> Layout<'a> {
                 Some(chosen) => self.size_that_fits(chosen, proposal, env)?,
                 None => Size { w: 0.0, h: 0.0 },
             },
+            Kind::ZStack { alignment } if self.zstack_needs_guides(node, *alignment) => {
+                self.arrange_zstack(node, *alignment, proposal, env)?.size
+            }
             Kind::ZStack { .. } => {
                 let env = env.within(None);
                 let mut size = Size { w: 0.0, h: 0.0 };
@@ -371,7 +379,9 @@ impl<'a> Layout<'a> {
                     Modifier::Environment(value) => {
                         self.size_that_fits(child, proposal, &env.with(*value))?
                     }
-                    Modifier::LayoutPriority(_) | Modifier::IgnoresSafeArea { .. } => {
+                    Modifier::LayoutPriority(_)
+                    | Modifier::IgnoresSafeArea { .. }
+                    | Modifier::AlignmentGuide { .. } => {
                         self.size_that_fits(child, proposal, env)?
                     }
                     Modifier::FixedSize {
@@ -514,6 +524,15 @@ impl<'a> Layout<'a> {
                 }
                 ("ViewThatFits", Content::Nothing)
             }
+            Kind::ZStack { alignment } if self.zstack_needs_guides(node, *alignment) => {
+                let arranged = self.arrange_zstack(node, *alignment, proposal, env)?;
+                let env = env.within(None);
+                for (&view, offset) in node.children.iter().zip(&arranged.offsets) {
+                    let origin = (bounds.x + offset.0, bounds.y + offset.1);
+                    children.push(self.place(view, origin, proposal, &env)?);
+                }
+                ("ZStack", Content::Nothing)
+            }
             Kind::ZStack { alignment } => {
                 let env = env.within(None);
                 for &view in &node.children {
@@ -543,20 +562,25 @@ impl<'a> Layout<'a> {
                     } => {
                         let inner = frame_proposal(*width, *height, proposal);
                         let size = self.size_that_fits(child, inner, env)?;
-                        let origin = bounds.aligned(size, *alignment);
+                        let origin =
+                            self.frame_child_origin(child, bounds, size, inner, env, *alignment)?;
                         children.push(self.place(child, origin, inner, env)?);
                         ("Frame", Content::Nothing)
                     }
                     Modifier::Background { alignment, bleeds } => {
                         let view = self.child(node, 1)?;
-                        children.push(self.decorate(view, *alignment, *bleeds, bounds, env)?);
+                        let outer = (child, proposal);
+                        children
+                            .push(self.decorate(view, *alignment, *bleeds, bounds, outer, env)?);
                         children.push(self.place(child, origin, proposal, env)?);
                         ("Background", Content::Nothing)
                     }
                     Modifier::Overlay { alignment, bleeds } => {
                         let view = self.child(node, 1)?;
                         children.push(self.place(child, origin, proposal, env)?);
-                        children.push(self.decorate(view, *alignment, *bleeds, bounds, env)?);
+                        let outer = (child, proposal);
+                        children
+                            .push(self.decorate(view, *alignment, *bleeds, bounds, outer, env)?);
                         ("Overlay", Content::Nothing)
                     }
                     Modifier::Clip(shape) => {
@@ -577,7 +601,7 @@ impl<'a> Layout<'a> {
                         return self.place(child, origin, proposal, &env.with(*value));
                     }
                     // Layout values are read by the stack; they add no node either.
-                    Modifier::LayoutPriority(_) => {
+                    Modifier::LayoutPriority(_) | Modifier::AlignmentGuide { .. } => {
                         return self.place(child, origin, proposal, env);
                     }
                     Modifier::FixedSize {
@@ -655,15 +679,21 @@ impl<'a> Layout<'a> {
         alignment: Alignment,
         bleeds: bool,
         primary: Rect,
+        outer: (NodeId, Proposal),
         env: &Env,
     ) -> Result<LayoutNode, EngineError> {
+        let outer_env = env;
         let env = env.within(None);
         let proposal = Proposal {
             w: Some(primary.w),
             h: Some(primary.h),
         };
         let size = self.size_that_fits(view, proposal, &env)?;
-        let origin = primary.aligned(size, alignment);
+        let origin =
+            match self.decoration_origin(view, outer, alignment, primary, proposal, outer_env)? {
+                Some(origin) => origin,
+                None => primary.aligned(size, alignment),
+            };
         let mut placed = self.place(view, origin, proposal, &env)?;
         if bleeds {
             let bled = self.bleed(primary).snapped(self.scale);

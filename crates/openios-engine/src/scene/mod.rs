@@ -58,7 +58,25 @@ pub enum Modifier {
     /// the edges (a bit set, see [`edges`]) where it touches it. Children:
     /// `[child]`.
     IgnoresSafeArea { edges: u8 },
+    /// `.alignmentGuide(_:computeValue:)` for a closure that is linear in the
+    /// view's size: the guide `key` on `axis` is `offset + width * w + height * h`
+    /// (`w`, `h` = the view's size). `key` is an alignment factor (zero, one
+    /// half or one) or [`crate::scene::FIRST_BASELINE`] / [`crate::scene::LAST_BASELINE`].
+    /// It has no layout node of its own. Children: `[child]`.
+    AlignmentGuide {
+        axis: Axis,
+        key: f32,
+        offset: f32,
+        width: f32,
+        height: f32,
+    },
 }
+
+/// Alignment key (in `Alignment::y`, `Modifier::AlignmentGuide::key`) of the
+/// first text baseline. Ordinary alignments use the factors 0, 0.5 and 1.
+pub const FIRST_BASELINE: f32 = -1.0;
+/// Alignment key of the last text baseline.
+pub const LAST_BASELINE: f32 = -2.0;
 
 /// Bits of `Modifier::IgnoresSafeArea::edges`.
 pub mod edges {

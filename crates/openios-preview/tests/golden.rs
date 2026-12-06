@@ -305,3 +305,13 @@ fn view_that_fits() {
 fn ignores_safe_area() {
     snapshot("24-ignores-safe-area");
 }
+
+#[test]
+fn baseline_alignment() {
+    snapshot("25-baseline-alignment");
+}
+
+#[test]
+fn alignment_guides() {
+    snapshot("26-alignment-guide");
+}

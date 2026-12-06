@@ -70,6 +70,8 @@ final class Node {
         case ignoresSafeArea(UInt8)
         /// The first child whose ideal size fits on the checked axes; only it is laid out.
         case viewThatFits(horizontal: Bool, vertical: Bool)
+        /// `.alignmentGuide`: guide `key` on an axis is offset + width * w + height * h.
+        case alignmentGuide(vertical: Bool, key: Float, offset: Float, width: Float, height: Float)
     }
     let kind: Kind
     var children: [Node]
@@ -269,8 +271,45 @@ public struct VerticalAlignment {
     public static let top = VerticalAlignment(factor: 0)
     public static let center = VerticalAlignment(factor: 0.5)
     public static let bottom = VerticalAlignment(factor: 1)
-    public static let firstTextBaseline = VerticalAlignment(factor: 0)
-    public static let lastTextBaseline = VerticalAlignment(factor: 1)
+    /// Negative factors are the engine's baseline keys (see `scene::FIRST_BASELINE`).
+    public static let firstTextBaseline = VerticalAlignment(factor: -1)
+    public static let lastTextBaseline = VerticalAlignment(factor: -2)
+}
+
+/// The size of a view as `.alignmentGuide` closures see it. The runtime calls
+/// the closure with probe sizes to find out how the value depends on the size.
+public struct ViewDimensions {
+    public let width: CGFloat
+    public let height: CGFloat
+    /// Set when a closure asked for a baseline (it depends on the text).
+    nonisolated(unsafe) static var sawBaseline = false
+    init(width: CGFloat, height: CGFloat) { self.width = width; self.height = height }
+    public subscript(guide: HorizontalAlignment) -> CGFloat { CGFloat(guide.factor) * width }
+    public subscript(guide: VerticalAlignment) -> CGFloat {
+        if guide.factor < 0 {
+            ViewDimensions.sawBaseline = true
+            return height
+        }
+        return CGFloat(guide.factor) * height
+    }
+}
+
+/// `(offset, width, height)` with value = offset + width * w + height * h, or nil.
+@MainActor func _oiProbeGuide(_ compute: (ViewDimensions) -> CGFloat, _ what: String) -> (Float, Float, Float)? {
+    ViewDimensions.sawBaseline = false
+    func at(_ w: CGFloat, _ h: CGFloat) -> CGFloat { compute(ViewDimensions(width: w, height: h)) }
+    let base = at(0, 0), dw = at(1, 0) - base, dh = at(0, 1) - base
+    let linear = [(2.0, 3.0), (500.0, 300.0), (50.0, 400.0)].allSatisfy { w, h in
+        abs(at(CGFloat(w), CGFloat(h)) - (base + dw * CGFloat(w) + dh * CGFloat(h))) < 1e-3
+    }
+    if ViewDimensions.sawBaseline || !linear || !base.isFinite || !dw.isFinite || !dh.isFinite {
+        _OIContext.note(
+            "unsupported-alignment-guide",
+            "\(what): the closure is not a constant or a linear expression of the view's size; "
+                + "callbacks into Swift are not supported yet (using the default guide)")
+        return nil
+    }
+    return (Float(base), Float(dw), Float(dh))
 }
 
 public enum Edge: Int8, CaseIterable {
