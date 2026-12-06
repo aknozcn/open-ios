@@ -838,6 +838,7 @@ fn plan(
             .next()
             .and_then(|major| major.parse().ok())
             .unwrap_or(0),
+        write_car: std::env::var_os("OPENIOS_EXPERIMENTAL_CAR").is_some_and(|v| v == "1"),
     };
     Ok(Plan {
         product,

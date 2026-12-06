@@ -38,6 +38,9 @@ pub struct Settings {
     pub ipad: bool,
     /// The major version of the deployment target.
     pub min_ios: u32,
+    /// Write the colors-only `Assets.car`. Off by default: on an iPhone with
+    /// iOS 27 the installer dropped the connection for an app holding it.
+    pub write_car: bool,
 }
 
 /// What the catalogs add to the app.
@@ -786,14 +789,23 @@ pub fn compile(catalogs: &[PathBuf], settings: &Settings) -> Output {
             });
         }
     }
-    if let Some(bytes) = car::write(&colors) {
+    if !settings.write_car {
+        if !colors.is_empty() {
+            out.notes.push(format!(
+                "{} color set(s) are not compiled: the Assets.car writer is off until it installs on a device (OPENIOS_EXPERIMENTAL_CAR=1 turns it on); colors stay the system defaults",
+                colors.len()
+            ));
+        }
+        colors.clear();
+    } else if let Some(bytes) = car::write(&colors) {
         out.files.push(("Assets.car".to_string(), bytes));
         out.notes.push(
-            "Assets.car holds colors only and is written by OpenIOS, not actool; its layout is unverified on a device"
+            "Assets.car holds colors only and is written by OpenIOS, not actool; an iPhone installer has rejected it, so the app may not install"
                 .to_string(),
         );
     }
-    if let Some(accent) = settings.accent.as_deref().filter(|a| !a.is_empty()) {
+    let accent = settings.accent.as_deref().filter(|a| !a.is_empty());
+    if let Some(accent) = accent.filter(|_| settings.write_car) {
         if colors.iter().any(|c| c.name == accent) {
             out.info.insert(
                 "NSAccentColorName".into(),
@@ -901,7 +913,23 @@ mod tests {
             extensions: false,
             ipad: false,
             min_ios: 17,
+            write_car: true,
         }
+    }
+
+    #[test]
+    fn colors_are_skipped_while_the_car_writer_is_off() {
+        let dir = Dir::new("car-off");
+        dir.write(
+            "A.xcassets/AccentColor.colorset/Contents.json",
+            ACCENT.as_bytes(),
+        );
+        let mut s = settings();
+        s.write_car = false;
+        let out = compile(&[dir.0.join("A.xcassets")], &s);
+        assert!(out.files.is_empty());
+        assert!(!out.info.contains_key("NSAccentColorName"));
+        assert!(out.notes.join("\n").contains("not compiled"));
     }
 
     const ACCENT: &str = r#"{ "colors": [
