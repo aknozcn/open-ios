@@ -44,14 +44,21 @@ fn shared_key() -> InMemorySigningKeyPair {
     InMemorySigningKeyPair::from_pkcs8_der(shared_key_der()).expect("reload key")
 }
 
+/// One certificate for the whole file: the builder stamps the current time
+/// into it, so building it per call gives different DER across a second
+/// boundary and the profile no longer lists the returned certificate.
 fn shared_cert() -> CapturedX509Certificate {
-    let mut builder = X509CertificateBuilder::default();
-    builder
-        .subject()
-        .append_common_name_utf8_string("OpenIOS fake Apple Development")
-        .expect("subject");
-    builder.validity_duration(chrono::Duration::days(365));
-    builder.create_with_key_pair(&shared_key()).expect("cert")
+    static CERT: OnceLock<CapturedX509Certificate> = OnceLock::new();
+    CERT.get_or_init(|| {
+        let mut builder = X509CertificateBuilder::default();
+        builder
+            .subject()
+            .append_common_name_utf8_string("OpenIOS fake Apple Development")
+            .expect("subject");
+        builder.validity_duration(chrono::Duration::days(365));
+        builder.create_with_key_pair(&shared_key()).expect("cert")
+    })
+    .clone()
 }
 
 #[derive(Default)]
