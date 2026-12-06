@@ -9,6 +9,7 @@
 #![allow(unsafe_code)]
 
 pub mod live;
+mod scene_abi;
 mod shared;
 mod text;
 #[cfg(windows)]
@@ -43,6 +44,8 @@ pub struct OiDevice {
 pub struct OiHost {
     scale: f32,
     text: Mutex<TextEngine>,
+    /// The scene protocol state (see `scene_abi`).
+    scene: Mutex<scene_abi::SceneState>,
     shared: Arc<Shared>,
     #[cfg(windows)]
     window: Mutex<Option<WindowHandle>>,
@@ -90,6 +93,7 @@ pub extern "C" fn oi_host_create(scale: f32) -> *mut OiHost {
     Box::into_raw(Box::new(OiHost {
         scale,
         text: Mutex::new(TextEngine::new()),
+        scene: Mutex::new(scene_abi::SceneState::new(scale)),
         shared: Arc::new(Shared {
             frame: Mutex::new(None),
             stats: shared::Stats::default(),
@@ -227,6 +231,12 @@ pub unsafe extern "C" fn oi_host_submit(host: *mut OiHost, bytes: *const u8, len
         return -4;
     };
     drop(engine);
+    present(host, pixmap, started);
+    0
+}
+
+/// Stores `pixmap` as the latest frame and asks the window to redraw.
+fn present(host: &OiHost, pixmap: tiny_skia::Pixmap, started: Instant) {
     host.shared
         .stats
         .raster_us
@@ -240,7 +250,6 @@ pub unsafe extern "C" fn oi_host_submit(host: *mut OiHost, bytes: *const u8, len
             let _ = handle.proxy.send_event(UserEvent::Redraw);
         }
     }
-    0
 }
 
 /// Writes the latest frame as PNG. Returns 0 on success.

@@ -45,7 +45,8 @@ final class Node {
         case stack(vertical: Bool, spacing: Float?, cross: Float)
         case spacer
         case padding(top: Float, left: Float, bottom: Float, right: Float)
-        /// A colored rectangle; radius < 0 means a pill (half the short side).
+        /// A colored shape. Radius -1 is a capsule, -2 a circle, -3 an ellipse (the
+        /// engine has none: a placeholder).
         case fill(RGBA, radius: Float)
         /// Fixed and/or maximum size around one child; align = (x, y) factors.
         case frame(w: Float?, h: Float?, maxW: Float?, maxH: Float?, ax: Float, ay: Float)
@@ -57,6 +58,10 @@ final class Node {
         /// Fills that cover the whole rect get rounded corners, and the
         /// children are clipped to the rounded rect.
         case clip(radius: Float)
+        /// Everything below is drawn at this opacity (a scene Opacity wrapper).
+        case opacity(Float)
+        /// Moves the child without changing its layout size.
+        case offset(x: Float, y: Float)
     }
     let kind: Kind
     var children: [Node]
@@ -66,8 +71,21 @@ final class Node {
     var tabItem: [Node]?
     var lineLimit: Int?
     var hitDisabled = false
-    var x: Float = 0, y: Float = 0, w: Float = 0, h: Float = 0
+    /// Identity across updates: the path of the view that made the node.
+    let key: String
+    /// A `Color` view (not a shape): it may extend into the safe area as a background.
+    var colorView = false
+    /// A hairline `Divider` (a scene Divider, not a fill).
+    var isDivider = false
+    var spacerMin: Float?
+    /// Not expressible in the engine: lowered to a Placeholder with this name.
+    var placeholder: String?
+    /// Set by `_oiAligned`: the alignment of a background/overlay content, which the engine applies itself.
+    var decoAlign: (x: Float, y: Float)?
+    /// The scene node that holds this node's frame after layout.
+    var frameId: UInt64 = 0
     init(_ kind: Kind, _ children: [Node] = [], action: (() -> Void)? = nil) {
+        key = _OIContext.nodeKey()
         self.kind = kind
         self.children = children
         self.action = action
@@ -90,7 +108,11 @@ final class Node {
 public struct Color: ShapeStyle, View, _Primitive {
     public typealias Body = Never
     public var body: Never { fatalError() }
-    func _nodes(_ env: _Env) -> [Node] { [Node(.fill(env.tinted(resolved(env)), radius: 0))] }
+    func _nodes(_ env: _Env) -> [Node] {
+        let node = Node(.fill(env.tinted(resolved(env)), radius: 0))
+        node.colorView = true
+        return [node]
+    }
     let rgba: RGBA
     /// Used instead of `rgba` when the color scheme is dark.
     let darkRGBA: RGBA?
@@ -311,10 +333,15 @@ public struct Text: View, _Primitive {
 }
 
 public struct Spacer: View, _Primitive {
-    public init(minLength: CGFloat? = nil) {}
+    let minLength: Float?
+    public init(minLength: CGFloat? = nil) { self.minLength = minLength.map { Float($0) } }
     public typealias Body = Never
     public var body: Never { fatalError() }
-    func _nodes(_ env: _Env) -> [Node] { [Node(.spacer)] }
+    func _nodes(_ env: _Env) -> [Node] {
+        let node = Node(.spacer)
+        node.spacerMin = minLength
+        return [node]
+    }
 }
 
 public struct VStack<Content: View>: View, _Primitive {

@@ -141,11 +141,16 @@ public struct TupleView<T>: View, _Primitive {
 
 public struct _ConditionalContent<T: View, F: View>: View, _Primitive {
     let content: any View
-    init(first: T) { content = first }
-    init(second: F) { content = second }
+    /// 0 for the `if` branch, 1 for `else`: each is its own identity.
+    let arm: Int
+    init(first: T) { content = first; arm = 0 }
+    init(second: F) { content = second; arm = 1 }
     public typealias Body = Never
     public var body: Never { fatalError() }
-    func _nodes(_ env: _Env) -> [Node] { _oiResolve(content, env) }
+    func _nodes(_ env: _Env) -> [Node] {
+        _OIContext.branch(at: _OIContext.path, arm)
+        return _OIContext.keyed("#a\(arm);") { _oiResolve(content, env) }
+    }
 }
 
 extension Optional: View where Wrapped: View {

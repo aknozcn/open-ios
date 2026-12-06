@@ -26,4 +26,19 @@ int32_t oi_host_screenshot(OiHost *host, const uint8_t *path, size_t len);
 void oi_host_stats(OiHost *host, uint64_t *raster_us, uint64_t *present_us);
 void oi_host_stop(OiHost *host);
 
+/* Scene protocol (crates/openios-sim-host/src/scene_abi.rs). Return codes: 0 ok,
+ * -1 bad argument, -2 poisoned lock, -3 bad bytes or nothing to render,
+ * -4 scene rejected / layout failed, -9 internal panic. Functions that copy
+ * text return its full length and copy at most `cap` bytes. */
+int32_t oi_scene_commit(OiHost *host, const uint8_t *bytes, size_t len);
+size_t oi_scene_last_error(OiHost *host, uint8_t *buf, size_t cap);
+int32_t oi_scene_render(OiHost *host);
+size_t oi_scene_diag_count(OiHost *host);
+size_t oi_scene_diag(OiHost *host, size_t index, uint8_t *buf, size_t cap);
+/* Id of the innermost button containing the point (device points), 0 if none. */
+uint64_t oi_scene_hit_test(OiHost *host, float x, float y);
+/* Frame x, y, w, h of a placed scene node (out: four floats); -3 if not placed. */
+int32_t oi_scene_frame(OiHost *host, uint64_t id, float *out);
+size_t oi_scene_dump(OiHost *host, uint8_t *buf, size_t cap);
+
 #endif

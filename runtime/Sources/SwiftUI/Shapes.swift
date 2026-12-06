@@ -44,7 +44,8 @@ public struct Divider: View, _Primitive {
     public var body: Never { fatalError() }
     func _nodes(_ env: _Env) -> [Node] {
         let line = Node(.fill(env.tinted(RGBA(r: 60, g: 60, b: 67, a: 73)), radius: 0))
-        return [Node(.frame(w: nil, h: 0.5, maxW: .infinity, maxH: nil, ax: 0.5, ay: 0.5), [line])]
+        line.isDivider = true
+        return [line]
     }
 }
 
@@ -97,7 +98,10 @@ struct _FilledShape: View, _Primitive {
     typealias Body = Never
     var body: Never { fatalError() }
     func _nodes(_ env: _Env) -> [Node] {
-        [_oiPaintNode(paint ?? .solid(Color(_rgba: env.color, dark: nil)), env, radius: radius)]
+        // A filled shape is a shape in the engine, even a plain Rectangle (only `Color` is a Color).
+        let node = _oiPaintNode(paint ?? .solid(Color(_rgba: env.color, dark: nil)), env, radius: radius)
+        node.colorView = false
+        return [node]
     }
 }
 
@@ -153,16 +157,16 @@ public struct Circle: Shape, _Primitive, _OIRounded {
     public init() {}
     public typealias Body = Never
     public var body: Never { fatalError() }
-    var _radius: Float { -1 }
-    func _nodes(_ env: _Env) -> [Node] { [Node(.fill(env.tinted(env.color), radius: -1))] }
+    var _radius: Float { -2 }
+    func _nodes(_ env: _Env) -> [Node] { [Node(.fill(env.tinted(env.color), radius: -2))] }
 }
 
 public struct Ellipse: Shape, _Primitive, _OIRounded {
     public init() {}
     public typealias Body = Never
     public var body: Never { fatalError() }
-    var _radius: Float { -1 }
-    func _nodes(_ env: _Env) -> [Node] { [Node(.fill(env.tinted(env.color), radius: -1))] }
+    var _radius: Float { -3 }
+    func _nodes(_ env: _Env) -> [Node] { [Node(.fill(env.tinted(env.color), radius: -3))] }
 }
 
 // MARK: ForEach
@@ -181,8 +185,10 @@ public struct ForEach<Data: RandomAccessCollection, ID: Hashable, Content: View>
     public var body: Never { fatalError() }
     func _nodes(_ env: _Env) -> [Node] {
         var out: [Node] = []
+        _OIContext.keys(at: _OIContext.path, ids.map { "\($0)" })
         for (item, id) in zip(items, ids) {
-            let nodes = _oiResolve(item, env)
+            // Each item is its own identity, whatever its position.
+            let nodes = _OIContext.keyed("#id:\(id);") { _oiResolve(item, env) }
             // The id doubles as the Picker tag unless `.tag` already set one.
             for node in nodes where node.tag == nil { node.tag = id }
             out += nodes
@@ -215,8 +221,11 @@ public struct SafeAreaRegions: OptionSet {
 
 /// Wraps an overlay or background child so it is aligned inside the rect.
 func _oiAligned(_ nodes: [Node], _ alignment: Alignment) -> Node {
-    Node(.frame(w: nil, h: nil, maxW: .infinity, maxH: .infinity, ax: alignment.x, ay: alignment.y),
-         [_oiGroup(nodes)])
+    // Several views in a background/overlay closure are layered, as in SwiftUI.
+    let inner = nodes.count == 1 ? nodes[0] : Node(.zstack(ax: alignment.x, ay: alignment.y), nodes)
+    let node = Node(.frame(w: nil, h: nil, maxW: .infinity, maxH: .infinity, ax: alignment.x, ay: alignment.y), [inner])
+    node.decoAlign = (alignment.x, alignment.y)
+    return node
 }
 
 extension View {
@@ -310,11 +319,9 @@ extension View {
     public func contentShape<S: Shape>(_ shape: S) -> some View { self }
 
     public func opacity(_ value: Double) -> some View {
-        _Modified(content: self, apply: { env in
-            var env = env
-            env.opacity *= Float(max(0, min(1, value)))
-            return env
-        }, wrap: nil)
+        _Modified(content: self, apply: { $0 }, wrap: { nodes in
+            [Node(.opacity(Float(max(0, min(1, value)))), nodes)]
+        })
     }
 
     public func hidden() -> some View { opacity(0) }
@@ -330,7 +337,9 @@ extension View {
     }
 
     public func offset(x: CGFloat = 0, y: CGFloat = 0) -> some View {
-        self  // offsets are ignored
+        _Modified(content: self, apply: { $0 }, wrap: { nodes in
+            [Node(.offset(x: Float(x), y: Float(y)), nodes)]
+        })
     }
     public func offset(_ size: CGSize) -> some View { offset(x: size.width, y: size.height) }
 

@@ -23,6 +23,59 @@ enum _OIContext {
     nonisolated(unsafe) static var after: [() -> Void] = []
     /// Diagnostics, in first-seen order: "kind|detail".
     nonisolated(unsafe) static var notes: [String] = []
+    /// Nodes created so far at each path in this pass (see `nodeKey`).
+    nonisolated(unsafe) static var nodeCounts: [String: Int] = [:]
+    /// The branch or the keys last seen under a path, to drop the state of
+    /// what disappeared.
+    nonisolated(unsafe) static var lastArm: [String: Int] = [:]
+    nonisolated(unsafe) static var lastKeys: [String: [String]] = [:]
+    /// View types that have no dynamic properties (found once by `Mirror`).
+    nonisolated(unsafe) static var plainTypes: Set<ObjectIdentifier> = []
+
+    /// The identity of the next node created at the current path: the path
+    /// of the view that creates it plus how many nodes it made before.
+    static func nodeKey() -> String {
+        let n = nodeCounts[path, default: 0]
+        nodeCounts[path] = n + 1
+        return path + "#n\(n)"
+    }
+
+    /// Runs `body` one level down under a path suffix, with fresh child counters
+    /// so the children's identity does not depend on their siblings' order.
+    static func keyed<T>(_ suffix: String, _ body: () -> T) -> T {
+        let saved = path
+        path += suffix
+        counters.append(0)
+        defer {
+            counters.removeLast()
+            path = saved
+        }
+        return body()
+    }
+
+    /// Forgets the state and one-shot markers of every view under `prefix`.
+    static func drop(prefix: String) {
+        store = store.filter { !$0.key.hasPrefix(prefix) }
+        once = once.filter { !$0.hasPrefix(prefix) }
+        memory = memory.filter { !$0.key.hasPrefix(prefix) }
+    }
+
+    /// Records which branch of a conditional is shown at `at`; the other
+    /// branch loses its state when the branch changes.
+    static func branch(at: String, _ arm: Int) {
+        if let last = lastArm[at], last != arm { drop(prefix: at + "#a\(last);") }
+        lastArm[at] = arm
+    }
+
+    /// Records the keys shown under `at` (ForEach ids, `.id`); the state of keys
+    /// that are gone is dropped.
+    static func keys(at: String, _ keys: [String]) {
+        if let last = lastKeys[at] {
+            let now = Set(keys)
+            for key in last where !now.contains(key) { drop(prefix: at + "#id:" + key + ";") }
+        }
+        lastKeys[at] = keys
+    }
 
     struct Saved {
         let env: _Env
@@ -69,19 +122,28 @@ enum _OIContext {
 
     /// Re-links @State boxes and binds @Environment values of a freshly built view.
     static func adoptState(_ view: Any) {
+        // Whether a view type has dynamic properties is a property of the type:
+        // look once, then skip the reflection.
+        let type = ObjectIdentifier(Swift.type(of: view))
+        if plainTypes.contains(type) { return }
         var boxes = store[path] ?? []
         var index = 0
         var touched = false
+        var found = false
         for child in Mirror(reflecting: view).children {
-            if let bindable = child.value as? _OIEnvironmentBindable { bindable._oiBind(env.values) }
+            if let bindable = child.value as? _OIEnvironmentBindable {
+                bindable._oiBind(env.values)
+                found = true
+            }
             guard let stateful = child.value as? _OIStateful else { continue }
             let existing = index < boxes.count ? boxes[index] : nil
             let adopted = stateful._oiAdopt(existing)
             if index < boxes.count { boxes[index] = adopted } else { boxes.append(adopted) }
             index += 1
             touched = true
+            found = true
         }
-        if touched { store[path] = boxes }
+        if touched { store[path] = boxes } else if !found { plainTypes.insert(type) }
     }
 }
 
@@ -365,10 +427,8 @@ struct _IDView<Content: View>: View, _Primitive {
     typealias Body = Never
     var body: Never { fatalError() }
     func _nodes(_ env: _Env) -> [Node] {
-        let saved = _OIContext.path
-        _OIContext.path += "#id:" + key
-        defer { _OIContext.path = saved }
-        return _oiResolve(content, env)
+        _OIContext.keys(at: _OIContext.path, [key])
+        return _OIContext.keyed("#id:" + key + ";") { _oiResolve(content, env) }
     }
 }
 

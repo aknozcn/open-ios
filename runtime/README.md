@@ -43,6 +43,27 @@ implicitly into the app, as Apple's SwiftUI re-exports them.
 Build and run the spike: `powershell -ExecutionPolicy Bypass -File runtime/build.ps1`.
 The end-to-end test lives in `crates/openios-sim-host/tests/e2e.rs`.
 
+## Scene protocol (generated Swift encoder)
+
+The Rust engine (`crates/openios-engine`) owns layout and drawing; a front-end
+changes the screen by sending scene transactions (`Create`, `SetProps`,
+`SetChildren`, `Remove`, `SetRoot`) as one byte buffer to the host
+(`oi_scene_commit`, then `oi_scene_render`; see `crates/openios-sim-host/src/scene_abi.rs`).
+
+`Sources/SwiftUI/Generated/SceneWire.swift` is **generated, do not edit**. It
+holds the `Wire*` value types and `SceneWriter`, which appends ops and returns
+the bytes with `finished()`. It comes from
+`crates/openios-engine/schema/scene.schema`, the same file that generates the
+Rust decoder, so the two cannot drift: a Rust unit test fails when either
+checked-in file differs from what the schema produces.
+
+After changing the schema (the comment at its top explains how to add a node
+kind or property), regenerate with:
+
+    cargo run -p openios-engine --example gen_scene_wire
+
+and commit the schema, `src/wire/generated.rs` and `SceneWire.swift` together.
+
 ## Live run
 
 `openios live <project> --run` watches a project folder and, on every save,
