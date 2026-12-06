@@ -38,20 +38,29 @@ struct Edit {
     message: &'static str,
 }
 
-/// Rewrites `@State` and removes top-level `#Preview`. The copy starts with a
+/// [`rewrite_in_place`] for a copy that lives elsewhere: it starts with a
 /// `#sourceLocation` directive, so that the compiler reports `file`; every
 /// following line keeps its number.
 pub fn rewrite(source: &str, file: &str) -> Result<Rewritten, Error> {
+    let mut rewritten = rewrite_in_place(source, file)?;
+    let location = format!(
+        "#sourceLocation(file:\"{}\", line:1)\n",
+        location_name(file)
+    );
+    rewritten.source.insert_str(0, &location);
+    Ok(rewritten)
+}
+
+/// Rewrites `@State` and removes top-level `#Preview`, keeping line numbers.
+/// The notes name `file`.
+pub fn rewrite_in_place(source: &str, file: &str) -> Result<Rewritten, Error> {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let tree = parse(source)?;
     let mut edits = Vec::new();
     collect(&tree, source, &mut edits);
     edits.sort_by_key(|edit| edit.range.start);
 
-    let mut out = format!(
-        "#sourceLocation(file:\"{}\", line:1)\n",
-        location_name(file)
-    );
+    let mut out = String::with_capacity(source.len());
     let mut notes = Vec::new();
     let mut done = 0;
     for edit in edits {

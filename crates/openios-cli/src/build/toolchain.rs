@@ -4,9 +4,14 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use serde_json::json;
+
 pub const SDK_VAR: &str = "OPENIOS_SDK";
 pub const SWIFTC_VAR: &str = "OPENIOS_SWIFTC";
 pub const LLD_VAR: &str = "OPENIOS_LLD";
+
+/// The name of the Swift SDK in the generated bundle, and its target triple.
+pub const SDK_ID: &str = "arm64-apple-ios";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -25,6 +30,18 @@ pub enum Error {
     NoSwiftc,
     #[error("linker not found: set OPENIOS_LLD to rust-lld, or put rustc on PATH ({0})")]
     NoLinker(String),
+    #[error("{name} not found in {dir}, the folder of swiftc; a package build needs it")]
+    NoTool { name: &'static str, dir: String },
+    #[error(
+        "SDKROOT is not set: SwiftPM needs the Windows SDK of the Swift toolchain to compile \
+         Package.swift. The Swift installer sets it for new terminals \
+         (...\\Platforms\\<version>\\Windows.platform\\Developer\\SDKs\\Windows.sdk)"
+    )]
+    NoHostSdk,
+    #[error("cannot learn the host triple from 'swiftc -print-target-info': {0}")]
+    NoHostTriple(String),
+    #[error("a Swift SDK bundle cannot name a path that is not UTF-8: {0}")]
+    NotUtf8(String),
 }
 
 /// The files of the SDK that compiling and linking need.
@@ -109,7 +126,7 @@ fn absolute(path: &Path) -> PathBuf {
     std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-fn executable(name: &str) -> String {
+pub fn executable(name: &str) -> String {
     format!("{name}{}", std::env::consts::EXE_SUFFIX)
 }
 
@@ -168,6 +185,133 @@ fn rust_lld(sysroot: &Path) -> Option<PathBuf> {
     entries(&sysroot.join("lib/rustlib"))
         .map(|host| host.join("bin").join(executable("rust-lld")))
         .find(|file| file.is_file())
+}
+
+/// A tool from the folder of `swiftc`.
+pub fn beside(swiftc: &Path, name: &'static str) -> Result<PathBuf, Error> {
+    let dir = swiftc.parent().unwrap_or(Path::new("."));
+    let tool = dir.join(executable(name));
+    if tool.is_file() {
+        return Ok(tool);
+    }
+    Err(Error::NoTool {
+        name,
+        dir: dir.display().to_string(),
+    })
+}
+
+/// On Windows the manifest cannot be compiled without `SDKROOT`.
+pub fn check_host_sdk(windows: bool, sdkroot: Option<OsString>) -> Result<(), Error> {
+    if windows && sdkroot.is_none_or(|v| v.is_empty()) {
+        return Err(Error::NoHostSdk);
+    }
+    Ok(())
+}
+
+/// The triple this host's `swiftc` builds for by default.
+pub fn host_triple(swiftc: &Path) -> Result<String, Error> {
+    let output = Command::new(swiftc)
+        .arg("-print-target-info")
+        .output()
+        .map_err(|e| Error::NoHostTriple(e.to_string()))?;
+    if !output.status.success() {
+        return Err(Error::NoHostTriple(format!(
+            "it failed ({})",
+            output.status
+        )));
+    }
+    parse_triple(&output.stdout)
+}
+
+fn parse_triple(json: &[u8]) -> Result<String, Error> {
+    let info: serde_json::Value =
+        serde_json::from_slice(json).map_err(|e| Error::NoHostTriple(e.to_string()))?;
+    info["target"]["triple"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| Error::NoHostTriple("no target.triple in its output".to_string()))
+}
+
+/// A path as the bundle's JSON spells it, with `/` on Windows.
+fn json_path(path: &Path) -> Result<String, Error> {
+    let text = path
+        .to_str()
+        .ok_or_else(|| Error::NotUtf8(path.display().to_string()))?;
+    Ok(if cfg!(windows) {
+        text.replace('\\', "/")
+    } else {
+        text.to_string()
+    })
+}
+
+/// The files of a Swift SDK artifact bundle that makes SwiftPM on `host` build
+/// for iOS with the user's Apple SDK. `linker` must be named `ld64.lld`.
+pub fn bundle_files(
+    sdk: &Sdk,
+    host: &str,
+    librarian: &Path,
+    linker: &Path,
+) -> Result<[(&'static str, String); 3], Error> {
+    let info = json!({
+        "schemaVersion": "1.0",
+        "artifacts": { "openios": {
+            "type": "swiftSDK",
+            "version": "0.0.1",
+            "variants": [{ "path": ".", "supportedTriples": [host] }],
+        }},
+    });
+    let root = json_path(&sdk.root)?;
+    let static_resources = sdk.resources.with_file_name("swift_static");
+    let swift_sdk = json!({
+        "schemaVersion": "4.0",
+        "targetTriples": { SDK_ID: {
+            "sdkRootPath": root,
+            "swiftResourcesPath": json_path(&sdk.resources)?,
+            "swiftStaticResourcesPath": json_path(&static_resources)?,
+            "toolsetPaths": ["toolset.json"],
+        }},
+    });
+    let options = [
+        format!("-use-ld={}", json_path(linker)?),
+        // Without it clang takes a linker given by path for an old ld64.
+        "-Xclang-linker".into(),
+        "-mlinker-version=1000".into(),
+        // clang reads the SDK version stamped into the binary from here.
+        "-Xclang-linker".into(),
+        "-isysroot".into(),
+        "-Xclang-linker".into(),
+        root,
+        "-F".into(),
+        json_path(&sdk.root.join("System/Library/SubFrameworks"))?,
+    ];
+    let toolset = json!({
+        "schemaVersion": "1.0",
+        "librarian": { "path": json_path(librarian)? },
+        "swiftCompiler": { "extraCLIOptions": options },
+        "linker": { "extraCLIOptions": ["-rpath", "/usr/lib/swift"] },
+    });
+    let text = |value: serde_json::Value| format!("{value:#}\n");
+    Ok([
+        ("info.json", text(info)),
+        ("swift-sdk.json", text(swift_sdk)),
+        ("toolset.json", text(toolset)),
+    ])
+}
+
+/// Copies the linker to the name by which it acts as `ld64.lld`, unless an
+/// up-to-date copy is there.
+pub fn copy_linker(from: &Path, to: &Path) -> std::io::Result<()> {
+    let source = std::fs::metadata(from)?;
+    let current = std::fs::symlink_metadata(to).is_ok_and(|copy| {
+        copy.is_file()
+            && copy.len() == source.len()
+            && matches!((copy.modified(), source.modified()), (Ok(a), Ok(b)) if a >= b)
+    });
+    if !current {
+        super::stage::remove(to)?;
+        std::fs::copy(from, to)?;
+    }
+    Ok(())
 }
 
 /// What one build compiles and links.
@@ -270,7 +414,7 @@ pub mod tests {
         dir
     }
 
-    fn touch(path: PathBuf, contents: &str) -> PathBuf {
+    pub fn touch(path: PathBuf, contents: &str) -> PathBuf {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, contents).unwrap();
         path
@@ -340,6 +484,65 @@ pub mod tests {
         let bin = dir.join("lib/rustlib/some-host/bin");
         let lld = touch(bin.join(executable("rust-lld")), "");
         assert_eq!(rust_lld(&dir), Some(lld));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn generates_the_swift_sdk_bundle() {
+        let sdk = Sdk {
+            root: "/dev/iPhoneOS27.1.sdk".into(),
+            version: "27.1".into(),
+            resources: "/tc/usr/lib/swift".into(),
+            builtins: "/rt.a".into(),
+        };
+        let librarian = Path::new("/bin/llvm-ar");
+        let linker = Path::new("/w d/ld64.lld");
+        let files = bundle_files(&sdk, "some-host-triple", librarian, linker).unwrap();
+        let [info, swift_sdk, toolset] =
+            files.map(|(_, text)| serde_json::from_str::<serde_json::Value>(&text).unwrap());
+        let variant = &info["artifacts"]["openios"]["variants"][0];
+        assert_eq!(variant["supportedTriples"], json!(["some-host-triple"]));
+        let slashes = |v: &serde_json::Value| v.as_str().unwrap().replace('\\', "/");
+        let target = &swift_sdk["targetTriples"]["arm64-apple-ios"];
+        assert_eq!(slashes(&target["sdkRootPath"]), "/dev/iPhoneOS27.1.sdk");
+        let static_resources = slashes(&target["swiftStaticResourcesPath"]);
+        assert_eq!(static_resources, "/tc/usr/lib/swift_static");
+        assert_eq!(target["toolsetPaths"], json!(["toolset.json"]));
+        assert_eq!(slashes(&toolset["librarian"]["path"]), "/bin/llvm-ar");
+        let options = toolset["swiftCompiler"]["extraCLIOptions"]
+            .as_array()
+            .unwrap();
+        let line = options.iter().map(slashes).collect::<Vec<_>>().join("|");
+        assert!(line.starts_with("-use-ld=/w d/ld64.lld|"), "{line}");
+        assert!(line.contains("-Xclang-linker|-mlinker-version=1000"));
+        assert!(line.contains("-Xclang-linker|-isysroot|-Xclang-linker|/dev/iPhoneOS27.1.sdk"));
+        assert!(line.contains("-F|/dev/iPhoneOS27.1.sdk/System/Library/SubFrameworks"));
+        let rpath = &toolset["linker"]["extraCLIOptions"];
+        assert_eq!(*rpath, json!(["-rpath", "/usr/lib/swift"]));
+    }
+
+    #[test]
+    fn explains_what_a_package_build_lacks() {
+        let dir = scratch("beside");
+        let swiftc = touch(dir.join(executable("swiftc")), "");
+        let error = beside(&swiftc, "llvm-ar").unwrap_err().to_string();
+        assert!(error.starts_with("llvm-ar not found"), "{error}");
+        let tool = touch(dir.join(executable("llvm-ar")), "");
+        assert_eq!(beside(&swiftc, "llvm-ar").unwrap(), tool);
+        let error = check_host_sdk(true, None).unwrap_err().to_string();
+        assert!(error.contains("SDKROOT"), "{error}");
+        assert!(check_host_sdk(true, Some(OsString::new())).is_err());
+        assert!(check_host_sdk(true, Some("x".into())).is_ok());
+        assert!(check_host_sdk(false, None).is_ok());
+        let json = br#"{"target":{"triple":"x86_64-unknown-linux-gnu"}}"#;
+        assert_eq!(parse_triple(json).unwrap(), "x86_64-unknown-linux-gnu");
+        assert!(parse_triple(b"{}").is_err());
+        let copy = dir.join("copy");
+        for contents in ["one", "three"] {
+            std::fs::write(&swiftc, contents).unwrap();
+            copy_linker(&swiftc, &copy).unwrap();
+            assert_eq!(std::fs::read_to_string(&copy).unwrap(), contents);
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

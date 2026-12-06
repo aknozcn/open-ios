@@ -1,7 +1,10 @@
-//! `openios build`: compiles SwiftUI sources into an unsigned iPhone arm64
-//! executable with a Swift toolchain, rust-lld and a user-supplied Apple SDK.
+//! `openios build`: compiles SwiftUI sources, or a SwiftPM package, into an
+//! unsigned iPhone arm64 executable with a Swift toolchain, rust-lld and a
+//! user-supplied Apple SDK.
 
+mod package;
 mod rewrite;
+mod stage;
 mod toolchain;
 
 use std::ffi::OsString;
@@ -19,27 +22,45 @@ use toolchain::Job;
 const CANNOT_READ: &str = "OI1005";
 const BUILD_SETUP: &str = "OI9006";
 const BUILD_FAILED: &str = "OI9007";
+const PACKAGE_UNSUPPORTED: &str = "OI9008";
 
 /// Stands in for the file of a diagnostic that is about no file.
 const NO_FILE: &str = "<build>";
 
 #[derive(Args)]
 pub struct BuildArgs {
-    /// SwiftUI source files; one of them declares the `@main` app
-    #[arg(required = true, value_name = "FILE.SWIFT")]
+    /// SwiftUI source files, one of which declares the `@main` app; or one
+    /// SwiftPM package folder (or its Package.swift)
+    #[arg(required = true, value_name = "FILE.SWIFT|PACKAGE")]
     files: Vec<PathBuf>,
-    /// Output executable [default: the module name]
+    /// Output executable [default: the module or product name]
     #[arg(short = 'o', value_name = "OUT")]
     output: Option<PathBuf>,
     /// `Xcode.app/Contents/Developer` of your own Apple SDK [default: $OPENIOS_SDK]
     #[arg(long, value_name = "DEVELOPER_DIR")]
     sdk: Option<PathBuf>,
-    /// Oldest iOS version to run on
-    #[arg(long, value_name = "VERSION", default_value = "17.0", value_parser = ios_version)]
-    min_ios: String,
-    /// Swift module name
-    #[arg(long, value_name = "NAME", default_value = "OpenIOSApp", value_parser = module_name)]
-    module_name: String,
+    /// Oldest iOS version to run on, for source files [default: 17.0]
+    #[arg(long, value_name = "VERSION", value_parser = ios_version)]
+    min_ios: Option<String>,
+    /// Swift module name, for source files [default: OpenIOSApp]
+    #[arg(long, value_name = "NAME", value_parser = module_name)]
+    module_name: Option<String>,
+    /// The executable product of a package to build, if it has several
+    #[arg(long, value_name = "NAME")]
+    product: Option<String>,
+    /// Build a package in the release configuration
+    #[arg(long)]
+    release: bool,
+}
+
+const DEFAULT_MIN_IOS: &str = "17.0";
+const DEFAULT_MODULE: &str = "OpenIOSApp";
+
+/// What a build wrote.
+struct Built {
+    output: PathBuf,
+    /// Resource folders copied next to the executable.
+    bundles: Vec<PathBuf>,
 }
 
 fn ios_version(text: &str) -> Result<String, String> {
@@ -62,27 +83,50 @@ fn module_name(text: &str) -> Result<String, String> {
 }
 
 pub fn run(args: &BuildArgs) -> anyhow::Result<ExitCode> {
-    let output = args
-        .output
-        .clone()
-        .unwrap_or_else(|| PathBuf::from(&args.module_name));
-    if let Err(error) = build(args, &output) {
-        writeln!(std::io::stderr(), "{error}")?;
-        return Ok(ExitCode::FAILURE);
+    let built = package::package_dir(&args.files).and_then(|dir| match dir {
+        Some(dir) => package::build(args, &dir),
+        None => build_files(args),
+    });
+    let built = match built {
+        Ok(built) => built,
+        Err(error) => {
+            writeln!(std::io::stderr(), "{error}")?;
+            return Ok(ExitCode::FAILURE);
+        }
+    };
+    let mut out = std::io::stdout();
+    for bundle in &built.bundles {
+        let shown = bundle.display();
+        writeln!(out, "copied resource bundle {shown} next to the executable")?;
     }
     writeln!(
-        std::io::stdout(),
+        out,
         "wrote {}: unsigned arm64 iOS Mach-O executable (not an installable app: \
          no .app bundle, not signed, not run on a device)",
-        output.display()
+        built.output.display()
     )?;
     Ok(ExitCode::SUCCESS)
 }
 
-fn build(args: &BuildArgs, output: &Path) -> Result<(), Diagnostic> {
+/// Compiles and links source files directly, without SwiftPM.
+fn build_files(args: &BuildArgs) -> Result<Built, Diagnostic> {
+    let package_only = [
+        ("--product", args.product.is_some()),
+        ("--release", args.release),
+    ];
+    if let Some((flag, _)) = package_only.iter().find(|(_, given)| *given) {
+        let message = format!("{flag} applies only to a package build");
+        return Err(Diagnostic::file_error(
+            PACKAGE_UNSUPPORTED,
+            NO_FILE,
+            message,
+        ));
+    }
+    let module = args.module_name.as_deref().unwrap_or(DEFAULT_MODULE);
+    let output = args.output.clone().unwrap_or_else(|| PathBuf::from(module));
     let file = output.display().to_string();
     // Checked before anything is written, so that no source is overwritten.
-    if args.files.iter().any(|input| same_file(output, input)) {
+    if args.files.iter().any(|input| same_file(&output, input)) {
         let message = format!("-o {file} is an input file; refusing to overwrite it");
         return Err(Diagnostic::file_error(PATH_CONFLICT, &file, message));
     }
@@ -99,8 +143,8 @@ fn build(args: &BuildArgs, output: &Path) -> Result<(), Diagnostic> {
     let sources = prepare(&args.files, temp.path(), &mut std::io::stderr())?;
     let job = Job {
         sdk: &sdk,
-        min_ios: &args.min_ios,
-        module: &args.module_name,
+        min_ios: args.min_ios.as_deref().unwrap_or(DEFAULT_MIN_IOS),
+        module,
         module_cache: &temp.path().join("cache"),
         sources: &sources,
         object: &temp.path().join("main.o"),
@@ -121,9 +165,13 @@ fn build(args: &BuildArgs, output: &Path) -> Result<(), Diagnostic> {
 
     let bytes = std::fs::read(job.executable)
         .map_err(|e| internal(format!("cannot read the linked executable: {e}")))?;
-    write_atomic(output, &bytes).map_err(|e| {
+    write_atomic(&output, &bytes).map_err(|e| {
         let message = format!("cannot write {file}: {e}");
         Diagnostic::file_error(CANNOT_WRITE, &file, message)
+    })?;
+    Ok(Built {
+        output,
+        bundles: Vec::new(),
     })
 }
 

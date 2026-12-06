@@ -102,6 +102,35 @@ originals) are therefore rewritten, and each rewrite is reported: `@State` becom
 `@Animatable` and SwiftData's `@Model` are not handled and fail to compile. The default output name
 is the module name (`OpenIOSApp`). Exit codes are as for `preview`.
 
+### SwiftPM packages
+
+```
+openios build <package-dir | Package.swift> [-o <out>] [--sdk <Developer dir>]
+              [--product <Name>] [--release]
+```
+
+**Building a package runs its manifest and build plugins, and those of its dependencies,
+unsandboxed on your machine.** Build only packages you trust.
+
+SwiftPM from the folder of `swiftc` does the build, with `swift` and `llvm-ar` taken from there and
+a Swift SDK bundle that `openios` generates for your Apple SDK. It uses
+`--build-system native`, which SwiftPM has deprecated and may remove. On Windows `SDKROOT` must name
+the toolchain's Windows SDK (the Swift installer sets it), because the manifest is compiled for your
+machine. SwiftPM may also warn that it cannot create a `debug` or `release` symbolic link.
+
+- Your files are not modified. A copy of the package, the SDK bundle and SwiftPM's build folder live
+  in `<package>/.build/openios/`. The same `@State` and `#Preview` rewrites are applied to that copy
+  and to SwiftPM's dependency checkouts there; manifests are never rewritten. A dependency that
+  declares its own attribute named `State` would be rewritten wrongly and fail to compile.
+- SwiftPM fetches remote dependencies over the network. Your `Package.resolved` is used if present;
+  otherwise the one in the copy is kept between builds.
+- `.git`, `.build`, symbolic links and junctions are not copied; skipped links are reported.
+- The output is the executable of the one executable product (`--product` if there are several),
+  named after it unless `-o` says otherwise. Resource `*.bundle` folders are copied next to it.
+- Not supported, with an error: packages without an executable product, local path dependencies
+  outside the package folder (or given as absolute paths), registry dependencies, and `--min-ios` or
+  `--module-name` (the manifest decides).
+
 ## Build
 
 ```

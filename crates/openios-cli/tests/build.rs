@@ -67,6 +67,62 @@ fn bad_arguments_are_usage_errors() {
     }
 }
 
+const PACKAGE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/build/NotesPackage"
+);
+
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("create dir");
+    for entry in std::fs::read_dir(from).expect("list") {
+        let entry = entry.expect("entry");
+        let target = to.join(entry.file_name());
+        if entry.file_name() == ".build" {
+            continue;
+        } else if entry.file_type().expect("type").is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).expect("copy");
+        }
+    }
+}
+
+#[test]
+fn options_that_do_not_apply_are_refused() {
+    let manifest = Path::new(PACKAGE).join("Package.swift");
+    let cases: [(&Path, &[&str]); 5] = [
+        (Path::new(PACKAGE), &["--min-ios", "17.0"]),
+        (&manifest, &["--module-name", "X"]),
+        (Path::new(PACKAGE), &[SAMPLE]),
+        (Path::new(SAMPLE), &["--release"]),
+        (Path::new(SAMPLE), &["--product", "X"]),
+    ];
+    for (input, more) in cases {
+        let (out, text) = run(openios().arg(input).args(more));
+        assert_eq!(out.status.code(), Some(1), "{text}");
+        assert!(text.contains("error[OI9008]"), "{more:?}: {text}");
+    }
+}
+
+#[test]
+fn a_folder_without_a_manifest_is_refused() {
+    let dir = scratch("build-no-manifest");
+    let (out, text) = run(openios().arg(&dir));
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text.contains("no Package.swift"), "{text}");
+}
+
+#[test]
+fn a_manifest_is_never_overwritten() {
+    let dir = scratch("build-manifest-output");
+    copy_tree(Path::new(PACKAGE), &dir);
+    let manifest = dir.join("Package.swift");
+    let (out, text) = run(openios().arg(&dir).arg("-o").arg(&manifest));
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text.contains("error[OI9004]"), "{text}");
+    assert!(!dir.join(".build").exists());
+}
+
 /// Whether the end-to-end tests can run here.
 fn have_sdk() -> bool {
     let set = std::env::var_os("OPENIOS_SDK").is_some_and(|v| !v.is_empty());
@@ -80,12 +136,17 @@ fn word(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(bytes[at..at + 4].try_into().expect("four bytes"))
 }
 
-/// The platform of the `LC_BUILD_VERSION` load command of a 64-bit Mach-O.
-fn platform(bytes: &[u8]) -> Option<u32> {
+/// The platform, minimum OS and SDK version of the `LC_BUILD_VERSION` load
+/// command of a 64-bit Mach-O; versions are `major << 16 | minor << 8`.
+fn build_version(bytes: &[u8]) -> Option<(u32, u32, u32)> {
     let mut at = 32;
     for _ in 0..word(bytes, 16) {
         if word(bytes, at) == 0x32 {
-            return Some(word(bytes, at + 8));
+            return Some((
+                word(bytes, at + 8),
+                word(bytes, at + 12),
+                word(bytes, at + 16),
+            ));
         }
         at += word(bytes, at + 4) as usize;
     }
@@ -106,7 +167,38 @@ fn builds_the_sample_into_an_ios_executable() {
     assert_eq!(word(&bytes, 0), 0xfeed_facf, "64-bit Mach-O");
     assert_eq!(word(&bytes, 4), 0x0100_000c, "arm64");
     assert_eq!(word(&bytes, 12), 2, "executable");
-    assert_eq!(platform(&bytes), Some(2), "iOS");
+    assert_eq!(build_version(&bytes).map(|v| v.0), Some(2), "iOS");
+}
+
+#[test]
+fn builds_the_package_twice_without_touching_its_sources() {
+    if !have_sdk() {
+        return;
+    }
+    let dir = scratch("build-package");
+    let package = dir.join("NotesPackage");
+    copy_tree(Path::new(PACKAGE), &package);
+    let source = package.join("Sources/NotesCore/Greeting.swift");
+    let before = std::fs::read(&source).expect("read source");
+    let output = dir.join("out").join("Notes");
+    std::fs::create_dir(dir.join("out")).expect("create dir");
+    for round in 0..2 {
+        let (out, text) = run(openios().arg(&package).arg("-o").arg(&output));
+        assert_eq!(out.status.code(), Some(0), "round {round}: {text}");
+        assert_eq!(text.matches("info[OI2007]").count(), 2, "{text}");
+        assert!(text.contains("info[OI2008]"), "{text}");
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(said.contains("not an installable app") && said.contains("resource bundle"));
+        let bytes = std::fs::read(&output).expect("read executable");
+        assert_eq!(word(&bytes, 0), 0xfeed_facf, "64-bit Mach-O");
+        assert_eq!(word(&bytes, 4), 0x0100_000c, "arm64");
+        let (platform, min, sdk) = build_version(&bytes).expect("build version");
+        assert_eq!((platform, min), (2, 17 << 16), "iOS 17.0");
+        assert!(sdk > min, "stamped with the SDK's version");
+        let resource = dir.join("out/Notes_NotesCore.bundle/greeting.txt");
+        assert!(resource.is_file(), "round {round}");
+    }
+    assert_eq!(std::fs::read(&source).expect("read source"), before);
 }
 
 #[test]
