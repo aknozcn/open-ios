@@ -86,6 +86,10 @@ impl Edges {
 impl Evaluator<'_> {
     /// A numeric literal, possibly negated, or `.infinity` / `.nan`.
     pub(super) fn number(&self, node: Syntax) -> Option<f32> {
+        // Proxy members and arithmetic over them, inside a GeometryReader.
+        if let Some(value) = self.proxy_number(node) {
+            return Some(value);
+        }
         let text = self.text(node);
         match node.kind() {
             "integer_literal" | "real_literal" => text.replace('_', "").parse().ok(),

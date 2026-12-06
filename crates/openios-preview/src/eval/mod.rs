@@ -1,6 +1,7 @@
 //! Syntax tree → [`Node`] tree, evaluating literals only (spec §5).
 
 mod controls;
+mod geometry;
 mod guide_expr;
 mod literal;
 mod modifiers;
@@ -13,6 +14,7 @@ use tree_sitter::{Node as Syntax, Tree};
 
 use crate::diag::{self, Diagnostics};
 use crate::style::ColorValue;
+pub(crate) use geometry::Proxies;
 use literal::{member_of, MAX_DIMENSION};
 use openios_engine::scene::nested::{Node, NodeKind};
 use openios_engine::scene::{Alignment, Axis, ShapeKind, Span, FIRST_BASELINE, LAST_BASELINE};
@@ -28,22 +30,39 @@ pub(crate) struct View {
 const MAX_SYNTAX_ERRORS: usize = 10;
 
 /// Evaluates the requested view. Returns `None` after reporting an error.
+#[cfg(test)]
 pub(crate) fn eval_file(
     tree: &Tree,
     source: &str,
     wanted: Option<&str>,
     diags: &mut Diagnostics,
 ) -> Option<View> {
+    eval_file_with(tree, source, wanted, diags, &Proxies::new())
+}
+
+/// Like [`eval_file`], with the proxy each `GeometryReader` closure sees (by
+/// the source position of the reader; zero where missing).
+pub(crate) fn eval_file_with(
+    tree: &Tree,
+    source: &str,
+    wanted: Option<&str>,
+    diags: &mut Diagnostics,
+    proxies: &Proxies,
+) -> Option<View> {
     let mut eval = Evaluator {
         source,
         diags,
         state: State::default(),
+        proxies,
+        scope: Vec::new(),
+        layout_types: Vec::new(),
     };
     let root = tree.root_node();
     if root.has_error() {
         eval.report_syntax_errors(root);
         return None;
     }
+    eval.layout_types = eval.find_layout_types(root);
     let (name, declaration) = eval.find_view(root, wanted)?;
     let Some(body) = eval.body_of(declaration) else {
         let span = eval.span(declaration);
@@ -154,6 +173,12 @@ struct Evaluator<'a> {
     diags: &'a mut Diagnostics,
     /// `@State` properties of the view being evaluated.
     state: State<'a>,
+    /// The proxy of each `GeometryReader` (see `geometry.rs`).
+    proxies: &'a Proxies,
+    /// The parameters of the `GeometryReader` closures being evaluated.
+    scope: Vec<(&'a str, openios_engine::geometry::Proxy)>,
+    /// Structs of the file that conform to `Layout`.
+    layout_types: Vec<&'a str>,
 }
 
 impl<'a> Evaluator<'a> {
@@ -440,6 +465,42 @@ impl<'a> Evaluator<'a> {
         self.unsupported_view(node, &name)
     }
 
+    /// A struct of this file that conforms to `Layout`: the interpreter cannot
+    /// run its `sizeThatFits` and `placeSubviews`, so it says so and shows a
+    /// box instead of guessing a layout.
+    fn custom_layout(&mut self, node: Syntax, name: &str) -> Node {
+        let span = self.span(node);
+        self.diags.warning(
+            diag::UNSUPPORTED_VIEW,
+            span,
+            format!(
+                "custom Layout '{name}' cannot be evaluated by the interpreter \
+                 (needs the compiled runtime); its container is shown as a placeholder"
+            ),
+        );
+        placeholder(&format!("{name} (custom Layout)"), span)
+    }
+
+    /// The names of the structs declared with a `Layout` conformance.
+    fn find_layout_types(&self, root: Syntax<'a>) -> Vec<&'a str> {
+        let mut found = Vec::new();
+        let mut stack = vec![root];
+        while let Some(node) = stack.pop() {
+            if node.kind() == "class_declaration"
+                && children(node).into_iter().any(|c| {
+                    c.kind() == "inheritance_specifier"
+                        && matches!(self.text(c), "Layout" | "SwiftUI.Layout")
+                })
+            {
+                if let Some(name) = node.child_by_field_name("name") {
+                    found.push(self.text(name));
+                }
+            }
+            stack.extend(named_children(node));
+        }
+        found
+    }
+
     fn unsupported_view(&mut self, node: Syntax, name: &str) -> Node {
         let span = self.span(node);
         self.diags.warning(
@@ -463,6 +524,17 @@ impl<'a> Evaluator<'a> {
             "Button" => return self.button(span, suffix),
             "Divider" => self.divider(suffix),
             "ViewThatFits" => self.view_that_fits(suffix),
+            "GeometryReader" => {
+                return match self.geometry_reader(span, suffix) {
+                    Some(node) => node,
+                    None => self.bad_arguments(name, span),
+                }
+            }
+            // The built-in stack layouts are the stacks themselves.
+            "HStackLayout" => self.stack("HStack", suffix),
+            "VStackLayout" => self.stack("VStack", suffix),
+            "ZStackLayout" => self.stack("ZStack", suffix),
+            _ if self.is_layout_type(name) => return self.custom_layout(call, name),
             "ScrollView" => {
                 return match self.scroll_view(span, suffix) {
                     Some(node) => node,

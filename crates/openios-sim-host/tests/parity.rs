@@ -26,12 +26,20 @@ use std::process::Command;
 
 /// `(fixture, node, A vs B, reason)`. Every entry starts with `known difference:`
 /// in the report. Class (b) = interpreter, class (c) = engine gap.
-const KNOWN: &[(&str, &str, &str, &str)] = &[(
-    "sim/07-graph/observable",
-    "node 0 (the whole panel)",
-    "A Placeholder 40.3x30.3 vs B Text 70.7x20.7",
-    "class (b): the interpreter cannot evaluate `@State` holding an `@Observable` model and shows a placeholder",
-)];
+const KNOWN: &[(&str, &str, &str, &str)] = &[
+    (
+        "sim/07-graph/observable",
+        "node 0 (the whole panel)",
+        "A Placeholder 40.3x30.3 vs B Text 70.7x20.7",
+        "class (b): the interpreter cannot evaluate `@State` holding an `@Observable` model and shows a placeholder",
+    ),
+    (
+        "47-custom-layout",
+        "node 0 (the EqualRow container)",
+        "A Placeholder (a labelled box) vs B three Color views placed by the Swift layout",
+        "class (b): the interpreter cannot run a custom Layout (sizeThatFits and placeSubviews are Swift code); it shows a placeholder and a diagnostic",
+    ),
+];
 
 fn swiftc_available() -> bool {
     Command::new("swiftc")
