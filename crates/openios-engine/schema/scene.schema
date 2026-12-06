@@ -118,6 +118,12 @@ union Kind rust=crate::scene::Kind {
   20 Scroll { horizontal: bool, vertical: bool, indicators: bool, key_hash: u64 }
   21 LazyStack { axis: Axis, spacing: f32?, alignment: Alignment }
   22 Grid { axis: Axis, tracks: [GridTrack], spacing: f32?, alignment: Alignment }
+  # Tags 23 to 29 stay free; geometry and custom layout start at 30.
+  30 GeometryReader
+  # epoch: the front-end changes it when the layout value (its properties)
+  # changed, because the engine cannot compare them; it keeps the node from
+  # looking unchanged, so layout runs again.
+  31 CustomLayout { name: string, epoch: u64 }
 }
 
 struct SceneNode rust=crate::scene::SceneNode {

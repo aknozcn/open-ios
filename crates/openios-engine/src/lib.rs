@@ -10,6 +10,7 @@ pub mod diag;
 pub mod display;
 pub mod dump;
 pub mod fonts;
+pub mod geometry;
 pub mod icons;
 pub mod layout;
 pub mod render;
