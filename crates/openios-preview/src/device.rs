@@ -1,5 +1,7 @@
 //! Device table (spec §8).
 
+use crate::layout::Rect;
+
 /// A supported device.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Device {
@@ -17,6 +19,19 @@ pub struct DeviceInfo {
     pub scale: u32,
     pub safe_top: u32,
     pub safe_bottom: u32,
+}
+
+impl DeviceInfo {
+    /// The area, in points, the status bar is drawn in: the whole top
+    /// safe-area inset. Mask it when comparing with real screenshots.
+    pub fn status_bar(&self) -> Rect {
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            w: self.width_pt as f32,
+            h: self.safe_top as f32,
+        }
+    }
 }
 
 impl Device {
@@ -61,5 +76,7 @@ mod tests {
             ("iphone-se", 375, 667, 2)
         );
         assert_eq!((b.safe_top, b.safe_bottom), (20, 0));
+        let bar = a.status_bar();
+        assert_eq!((bar.x, bar.y, bar.w, bar.h), (0.0, 0.0, 393.0, 59.0));
     }
 }

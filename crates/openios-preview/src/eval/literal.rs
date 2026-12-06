@@ -2,12 +2,16 @@
 
 use tree_sitter::Node as Syntax;
 
-use super::{named_children, Evaluator};
-use crate::ir::Alignment;
-use crate::style::Color;
+use super::{named_children, navigation, Evaluator};
+use crate::diag;
+use crate::ir::{Alignment, Span};
+use crate::style::{weight_named, Color, ColorValue, Font};
 
 /// Largest magnitude accepted for a dimension; keeps all layout sums finite.
 pub(super) const MAX_DIMENSION: f32 = 1_000_000.0;
+
+/// Accepted range of explicit font sizes, in points.
+const FONT_SIZES: std::ops::RangeInclusive<f32> = 1.0..=500.0;
 
 /// The name in `.name`, `Owner.name` or `SwiftUI.Owner.name`.
 pub(super) fn member_of<'a>(text: &'a str, owners: &[&str]) -> Option<&'a str> {
@@ -102,36 +106,140 @@ impl Evaluator<'_> {
         }
     }
 
-    /// `.red`, `Color.red` or `Color(red:green:blue:)`.
-    pub(super) fn color(&self, node: Syntax) -> Option<Color> {
+    /// `.red`, `Color.red` or `Color(red:green:blue:)`, optionally followed
+    /// by `.opacity(x)`.
+    pub(super) fn color(&self, node: Syntax) -> Option<ColorValue> {
+        let node = self.resolve(node);
         if node.kind() != "call_expression" {
-            return Color::named(member_of(self.text(node), &["Color"])?);
+            return ColorValue::named(member_of(self.text(node), &["Color"])?);
         }
         let [callee, suffix] = named_children(node)[..] else {
             return None;
         };
-        if !matches!(self.text(callee), "Color" | "SwiftUI.Color") {
-            return None;
+        if matches!(self.text(callee), "Color" | "SwiftUI.Color") {
+            return self.rgb(suffix).map(ColorValue::Fixed);
         }
-        self.rgb(suffix)
+        let base = match callee.kind() {
+            // `Color.red.opacity` or `Color(...).opacity`.
+            "navigation_expression" => {
+                let (target, member) = navigation(callee)?;
+                (self.member_name(member) == "opacity").then(|| self.color(target))??
+            }
+            // `.red.opacity` parses as a prefix `.` before `red.opacity`.
+            "prefix_expression" if self.text(callee).starts_with('.') => {
+                let (target, member) = navigation(callee.child_by_field_name("target")?)?;
+                (self.member_name(member) == "opacity")
+                    .then(|| ColorValue::named(self.text(target)))??
+            }
+            _ => return None,
+        };
+        let arguments = self.arguments(suffix)?;
+        match arguments.values[..] {
+            [(None, amount)] if arguments.closure.is_none() => {
+                let amount = self.number(amount).filter(|a| a.is_finite())?;
+                Some(base.faded(amount))
+            }
+            _ => None,
+        }
     }
 
-    /// The `(red:green:blue:)` arguments of a `Color` call.
+    /// The `(red:green:blue:)` or `(red:green:blue:opacity:)` arguments of a
+    /// `Color` call.
     pub(super) fn rgb(&self, suffix: Syntax) -> Option<Color> {
         let arguments = self.arguments(suffix)?;
         if arguments.closure.is_some() {
             return None;
         }
-        let [(Some("red"), r), (Some("green"), g), (Some("blue"), b)] = arguments.values[..] else {
+        let (rgb, opacity) = match arguments.values[..] {
+            [ref rgb @ .., (Some("opacity"), opacity)] => (rgb, Some(opacity)),
+            ref rgb => (rgb, None),
+        };
+        let &[(Some("red"), r), (Some("green"), g), (Some("blue"), b)] = rgb else {
             return None;
         };
-        let channel = |node| {
+        let unit = |node| {
             let value = self.number(node)?;
-            value
-                .is_finite()
-                .then(|| (value.clamp(0.0, 1.0) * 255.0).round() as u8)
+            value.is_finite().then(|| value.clamp(0.0, 1.0))
         };
-        Some(Color::rgb(channel(r)?, channel(g)?, channel(b)?))
+        let channel = |node| Some((unit(node)? * 255.0).round() as u8);
+        let color = Color::rgb(channel(r)?, channel(g)?, channel(b)?);
+        match opacity {
+            Some(opacity) => Some(color.faded(unit(opacity)?)),
+            None => Some(color),
+        }
+    }
+
+    /// A text style such as `.title`, or `.system(size:weight:design:)`.
+    pub(super) fn font(&mut self, node: Syntax, span: Span) -> Option<Font> {
+        if node.kind() != "call_expression" {
+            return Font::style(member_of(self.text(node), &["Font"])?);
+        }
+        let [callee, suffix] = named_children(node)[..] else {
+            return None;
+        };
+        if member_of(self.text(callee), &["Font"])? != "system" {
+            return None;
+        }
+        let arguments = self.arguments(suffix)?;
+        if arguments.closure.is_some() {
+            return None;
+        }
+        let mut size = None;
+        let mut weight = None;
+        let mut design = None;
+        for &(label, value) in &arguments.values {
+            match label? {
+                "size" => size = Some(self.number(value).filter(|s| !s.is_nan())?),
+                "weight" => weight = Some(value),
+                "design" => design = Some(member_of(self.text(value), &["Font.Design"])?),
+                _ => return None,
+            }
+        }
+        let mut size = size?;
+        let weight = match weight {
+            Some(weight) => self.font_weight(weight, span)?,
+            None => None,
+        };
+        if !FONT_SIZES.contains(&size) {
+            let adjusted = size.clamp(*FONT_SIZES.start(), *FONT_SIZES.end());
+            self.diags.warning(
+                diag::INVALID_DIMENSION,
+                span,
+                format!("invalid font size {size} (using {adjusted})"),
+            );
+            size = adjusted;
+        }
+        if let Some(design) = design.filter(|&d| d != "default") {
+            self.diags.warning(
+                diag::UNSUPPORTED_ARGUMENT,
+                span,
+                format!("font design '.{design}' is unsupported (using the default design)"),
+            );
+        }
+        Some(Font::new(size, weight.unwrap_or(Font::BODY.weight)))
+    }
+
+    /// A weight such as `.bold`, or `nil`. Weights without a bundled font are
+    /// replaced by the nearest one, with a warning.
+    pub(super) fn font_weight(&mut self, node: Syntax, span: Span) -> Option<Option<u16>> {
+        if self.text(node) == "nil" {
+            return Some(None);
+        }
+        let name = member_of(self.text(node), &["Font.Weight"])?;
+        let (weight, exact) = weight_named(name)?;
+        if !exact {
+            let used = if weight > Font::BODY.weight {
+                "bold"
+            } else {
+                "regular"
+            };
+            self.diags.warning(
+                diag::UNSUPPORTED_ARGUMENT,
+                span,
+                format!("font weight '.{name}' is not bundled (using .{used})"),
+            );
+        }
+        Some(Some(weight))
     }
 
     pub(super) fn alignment_value(&self, node: Syntax) -> Option<Alignment> {

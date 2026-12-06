@@ -14,17 +14,63 @@ use crate::style::{Color, Font};
 use crate::Error;
 
 const FAMILY: &str = "Inter";
+/// Appended to text cut short by a line limit.
+const ELLIPSIS: char = '\u{2026}';
+/// Rounding tolerance when fitting truncated text, in points.
+const FIT_SLACK: f32 = 0.01;
 
 /// Shaped and wrapped text, in points relative to its top-left corner.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TextBlock {
     pub width: f32,
     pub height: f32,
-    pub line_count: usize,
     /// Characters the bundled fonts cannot draw.
     pub missing: Vec<char>,
-    /// Glyphs with the baseline of their line.
-    glyphs: Vec<(LayoutGlyph, f32)>,
+    lines: Vec<Line>,
+}
+
+/// One visual line.
+#[derive(Debug, Clone, Default)]
+struct Line {
+    width: f32,
+    /// Horizontal shift from multiline alignment.
+    x: f32,
+    baseline: f32,
+    glyphs: Vec<LayoutGlyph>,
+    /// The source paragraph and the byte offset in it where the line starts.
+    paragraph: String,
+    start: usize,
+}
+
+/// How to shape a string.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TextOptions {
+    pub font: Font,
+    /// Wraps at this width (words first, then glyphs).
+    pub max_width: Option<f32>,
+    /// Further lines are dropped and the last one ends in an ellipsis.
+    pub line_limit: Option<usize>,
+    /// 0 = leading, 0.5 = center, 1 = trailing.
+    pub alignment: f32,
+}
+
+impl TextOptions {
+    /// Unwrapped, unlimited, leading-aligned text.
+    pub(crate) fn new(font: Font) -> Self {
+        Self {
+            font,
+            max_width: None,
+            line_limit: None,
+            alignment: 0.0,
+        }
+    }
+}
+
+#[cfg(test)]
+impl TextBlock {
+    pub(crate) fn line_count(&self) -> usize {
+        self.lines.len()
+    }
 }
 
 pub(crate) struct TextSystem {
@@ -65,44 +111,121 @@ impl TextSystem {
         Ok(units * font.size / f32::from(metrics.units_per_em))
     }
 
-    /// Shapes `content`, wrapping at `max_width` if given (words first, then glyphs).
+    /// Shapes `content` into lines.
     pub(crate) fn layout(
         &mut self,
         content: &str,
-        font: Font,
-        max_width: Option<f32>,
+        options: TextOptions,
     ) -> Result<TextBlock, Error> {
         if content.is_empty() {
             return Ok(TextBlock::default());
         }
+        let font = options.font;
         let line_height = self.line_height(font)?;
+        let max_width = options.max_width.filter(|w| w.is_finite());
+        let (mut lines, mut missing) = self.shape(content, font, line_height, max_width);
+        let limit = options.line_limit.map(|limit| limit.max(1));
+        if let Some(limit) = limit.filter(|&limit| lines.len() > limit) {
+            lines.truncate(limit);
+            if let Some(last) = lines.pop() {
+                let rest = last.paragraph.get(last.start..).unwrap_or_default();
+                let (mut cut, more) = self.truncated(rest, font, line_height, max_width);
+                cut.baseline = last.baseline;
+                lines.push(cut);
+                for c in more {
+                    if !missing.contains(&c) {
+                        missing.push(c);
+                    }
+                }
+            }
+        }
+        let width = lines.iter().map(|line| line.width).fold(0.0, f32::max);
+        for line in &mut lines {
+            line.x = (width - line.width) * options.alignment;
+        }
+        Ok(TextBlock {
+            width,
+            height: lines.len() as f32 * line_height,
+            missing,
+            lines,
+        })
+    }
+
+    /// The longest start of `rest` that fits on one line followed by an
+    /// ellipsis (the ellipsis alone if nothing fits), and its missing glyphs.
+    fn truncated(
+        &mut self,
+        rest: &str,
+        font: Font,
+        line_height: f32,
+        max_width: Option<f32>,
+    ) -> (Line, Vec<char>) {
+        let ends: Vec<usize> = rest
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain([rest.len()])
+            .collect();
+        let candidate = |system: &mut Self, end: usize| {
+            let mut text = rest[..end].trim_end().to_string();
+            text.push(ELLIPSIS);
+            let (lines, missing) = system.shape(&text, font, line_height, None);
+            (lines.into_iter().next().unwrap_or_default(), missing)
+        };
+        // Binary search for the longest prefix that fits; widths grow with
+        // the length of the prefix.
+        let (mut low, mut high) = (0, ends.len() - 1);
+        while low < high {
+            let middle = (low + high).div_ceil(2);
+            let width = candidate(self, ends[middle]).0.width;
+            if max_width.is_none_or(|max| width <= max + FIT_SLACK) {
+                low = middle;
+            } else {
+                high = middle - 1;
+            }
+        }
+        candidate(self, ends[low])
+    }
+
+    /// The visual lines of `content` and the characters it could not draw.
+    fn shape(
+        &mut self,
+        content: &str,
+        font: Font,
+        line_height: f32,
+        max_width: Option<f32>,
+    ) -> (Vec<Line>, Vec<char>) {
         let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(font.size, line_height));
         buffer.set_wrap(Wrap::WordOrGlyph);
-        buffer.set_size(max_width.filter(|w| w.is_finite()), None);
+        buffer.set_size(max_width, None);
         let attrs = Attrs::new()
             .family(Family::Name(FAMILY))
             .weight(Weight(font.weight));
         buffer.set_text(content, &attrs, Shaping::Advanced, Some(Align::Left));
         buffer.shape_until_scroll(&mut self.fonts, false);
 
-        let mut block = TextBlock::default();
+        let mut lines = Vec::new();
+        let mut missing = Vec::new();
         for run in buffer.layout_runs() {
-            block.line_count += 1;
-            block.width = block.width.max(run.line_w);
-            block.height = block.height.max(run.line_top + run.line_height);
             for glyph in run.glyphs {
                 if glyph.glyph_id == 0 {
                     let cluster = run.text.get(glyph.start..glyph.end).unwrap_or_default();
                     for c in cluster.chars() {
-                        if !c.is_whitespace() && !c.is_control() && !block.missing.contains(&c) {
-                            block.missing.push(c);
+                        if !c.is_whitespace() && !c.is_control() && !missing.contains(&c) {
+                            missing.push(c);
                         }
                     }
                 }
-                block.glyphs.push((glyph.clone(), run.line_y));
             }
+            lines.push(Line {
+                width: run.line_w,
+                x: 0.0,
+                baseline: run.line_y,
+                glyphs: run.glyphs.to_vec(),
+                paragraph: run.text.to_string(),
+                start: run.glyphs.iter().map(|g| g.start).min().unwrap_or(0),
+            });
         }
-        Ok(block)
+        (lines, missing)
     }
 
     /// Draws a block with its top-left corner at (`x`, `y`) points.
@@ -114,8 +237,13 @@ impl TextSystem {
         scale: f32,
         color: Color,
     ) {
-        for (glyph, baseline) in &block.glyphs {
-            let physical = glyph.physical((x * scale, ((y + baseline) * scale).round()), scale);
+        let glyphs = block
+            .lines
+            .iter()
+            .flat_map(|line| line.glyphs.iter().map(move |glyph| (line, glyph)));
+        for (line, glyph) in glyphs {
+            let origin = ((x + line.x) * scale, ((y + line.baseline) * scale).round());
+            let physical = glyph.physical(origin, scale);
             let Some(image) = self.cache.get_image(&mut self.fonts, physical.cache_key) else {
                 continue;
             };
@@ -153,6 +281,20 @@ impl TextSystem {
 mod tests {
     use super::*;
 
+    fn body(max_width: Option<f32>) -> TextOptions {
+        TextOptions {
+            max_width,
+            ..TextOptions::new(Font::BODY)
+        }
+    }
+
+    fn limited(line_limit: usize, max_width: Option<f32>) -> TextOptions {
+        TextOptions {
+            line_limit: Some(line_limit),
+            ..body(max_width)
+        }
+    }
+
     #[test]
     fn loads_only_bundled_inter() {
         let system = TextSystem::new().unwrap();
@@ -164,8 +306,8 @@ mod tests {
     #[test]
     fn single_line_uses_font_line_height() {
         let mut system = TextSystem::new().unwrap();
-        let block = system.layout("Merhaba", Font::BODY, None).unwrap();
-        assert_eq!(block.line_count, 1);
+        let block = system.layout("Merhaba", body(None)).unwrap();
+        assert_eq!(block.line_count(), 1);
         assert!(block.width > 50.0 && block.width < 90.0, "{}", block.width);
         // Inter: (1984 + 494) / 2048 em.
         assert!((block.height - 20.57).abs() < 0.05, "{}", block.height);
@@ -175,11 +317,11 @@ mod tests {
     #[test]
     fn wraps_at_word_boundaries() {
         let mut system = TextSystem::new().unwrap();
-        let one = system.layout("Merhaba", Font::BODY, None).unwrap();
+        let one = system.layout("Merhaba", body(None)).unwrap();
         let two = system
-            .layout("Merhaba Merhaba", Font::BODY, Some(one.width + 10.0))
+            .layout("Merhaba Merhaba", body(Some(one.width + 10.0)))
             .unwrap();
-        assert_eq!(two.line_count, 2);
+        assert_eq!(two.line_count(), 2);
         assert!((two.width - one.width).abs() < 0.01);
         assert!((two.height - 2.0 * one.height).abs() < 0.01);
     }
@@ -187,16 +329,73 @@ mod tests {
     #[test]
     fn empty_text_has_no_size() {
         let mut system = TextSystem::new().unwrap();
-        let block = system.layout("", Font::BODY, None).unwrap();
+        let block = system.layout("", body(None)).unwrap();
         assert_eq!((block.width, block.height), (0.0, 0.0));
     }
 
     #[test]
     fn reports_missing_glyphs() {
         let mut system = TextSystem::new().unwrap();
-        let block = system
-            .layout("a \u{6f22}\u{6f22}", Font::BODY, None)
-            .unwrap();
+        let block = system.layout("a \u{6f22}\u{6f22}", body(None)).unwrap();
         assert_eq!(block.missing, ['\u{6f22}']);
+    }
+
+    #[test]
+    fn newlines_break_lines() {
+        let mut system = TextSystem::new().unwrap();
+        let block = system.layout("a\n\nbbb", body(None)).unwrap();
+        assert_eq!(block.line_count(), 3);
+        let one = system.layout("a", body(None)).unwrap();
+        assert!((block.height - 3.0 * one.height).abs() < 0.01);
+    }
+
+    #[test]
+    fn long_words_break_between_glyphs() {
+        let mut system = TextSystem::new().unwrap();
+        let word = "x".repeat(200);
+        for width in [100.0, 3.0, 0.0] {
+            let block = system.layout(&word, body(Some(width))).unwrap();
+            assert!(block.line_count() > 1, "{width}");
+            let cut = system.layout(&word, limited(2, Some(width))).unwrap();
+            assert_eq!(cut.line_count(), 2, "{width}");
+        }
+    }
+
+    #[test]
+    fn line_limit_truncates_the_tail() {
+        let mut system = TextSystem::new().unwrap();
+        let content = "one two three four five six seven eight nine ten";
+        let block = system.layout(content, limited(2, Some(90.0))).unwrap();
+        assert_eq!(block.line_count(), 2);
+        assert!(block.width <= 90.01, "{}", block.width);
+        let last = &block.lines[1].paragraph;
+        assert!(last.ends_with(ELLIPSIS), "{last}");
+        assert!(content.contains(last.trim_end_matches(ELLIPSIS)), "{last}");
+        // Text within the limit is left alone.
+        let block = system.layout(content, limited(50, Some(90.0))).unwrap();
+        assert!(block.lines.iter().all(|l| !l.paragraph.contains(ELLIPSIS)));
+    }
+
+    #[test]
+    fn line_limit_without_a_width_cuts_at_newlines() {
+        let mut system = TextSystem::new().unwrap();
+        let block = system.layout("first\nsecond", limited(1, None)).unwrap();
+        assert_eq!(block.line_count(), 1);
+        assert_eq!(block.lines[0].paragraph, "first\u{2026}");
+    }
+
+    #[test]
+    fn alignment_shifts_shorter_lines() {
+        let mut system = TextSystem::new().unwrap();
+        for factor in [0.0, 0.5, 1.0] {
+            let options = TextOptions {
+                alignment: factor,
+                ..body(None)
+            };
+            let block = system.layout("wide line\ni", options).unwrap();
+            let short = &block.lines[1];
+            assert_eq!(block.lines[0].x, 0.0);
+            assert!((short.x - (block.width - short.width) * factor).abs() < 0.001);
+        }
     }
 }

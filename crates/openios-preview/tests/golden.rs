@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use openios_preview::{render_file, Options};
+use openios_preview::{render_file, Device, Options};
 use tiny_skia::{ColorU8, Pixmap};
 
 const MAX_CHANNEL_DELTA: u8 = 2;
@@ -93,12 +93,26 @@ fn snapshot(name: &str) {
 
 /// Like [`snapshot`], for a fixture that produces the given diagnostic codes.
 fn snapshot_with(name: &str, codes: &[&str]) {
+    snapshot_on(Device::Iphone16, name, codes);
+}
+
+/// Renders `name.swift` on `device`. The golden is `name.png`, or
+/// `name.<device>.png` for devices other than the default one.
+fn snapshot_on(device: Device, name: &str, codes: &[&str]) {
     let source = fixtures().join(format!("{name}.swift"));
-    let out = render_file(&source, &Options::default()).expect("render failed");
+    let options = Options {
+        device,
+        ..Options::default()
+    };
+    let out = render_file(&source, &options).expect("render failed");
     let found: Vec<_> = out.diagnostics.iter().map(|d| d.code).collect();
     assert_eq!(found, codes, "{:?}", out.diagnostics);
-    let golden = fixtures().join(format!("{name}.png"));
-    if let Err(message) = check_golden(&golden, &out.png, blessing()) {
+    let golden = if device == Device::default() {
+        format!("{name}.png")
+    } else {
+        format!("{name}.{}.png", device.info().name)
+    };
+    if let Err(message) = check_golden(&fixtures().join(golden), &out.png, blessing()) {
         panic!("{name}: {message}");
     }
 }
@@ -161,6 +175,51 @@ fn card() {
 #[test]
 fn unsupported_content_stays_visible() {
     snapshot_with("12-unsupported", &["OI2001", "OI2002"]);
+}
+
+#[test]
+fn text_styles() {
+    snapshot("13-text-styles");
+}
+
+#[test]
+fn text_wrapping_and_truncation() {
+    snapshot("14-text-wrapping");
+}
+
+#[test]
+fn buttons_tint_and_state() {
+    snapshot("15-buttons");
+}
+
+#[test]
+fn dividers() {
+    snapshot("16-dividers");
+}
+
+#[test]
+fn color_clip_opacity_and_offset() {
+    snapshot("17-effects");
+}
+
+#[test]
+fn login_screen() {
+    snapshot("18-login");
+}
+
+#[test]
+fn login_screen_on_iphone_se() {
+    snapshot_on(Device::IphoneSe, "18-login", &[]);
+}
+
+#[test]
+fn unsupported_controls_stay_visible() {
+    snapshot_with(
+        "19-unsupported-controls",
+        &[
+            "OI2001", "OI2001", "OI2001", "OI2002", "OI2002", "OI2003", "OI2003", "OI2003",
+        ],
+    );
 }
 
 #[test]
