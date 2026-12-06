@@ -1,7 +1,8 @@
 //! `openios build` for an Xcode project: the main application target of a
 //! `.xcodeproj`, compiled like source files, with its Info.plist expanded and
-//! its plain resources copied. Asset catalogs, string catalogs, interface
-//! files, other targets and phases are not built; each one is reported.
+//! its plain resources copied, string catalogs compiled and `.strings` files
+//! placed in their `.lproj` folders. Asset catalogs, interface files, other
+//! targets and phases are not built; each one is reported.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
@@ -14,6 +15,7 @@ use super::app::{self, ProjectParts};
 use super::pbxproj::{self, Dict, Value};
 use super::scrub::HostPaths;
 use super::stage::{refused, report, warning};
+use super::{catalog, infokeys};
 use super::{
     foundation_shim, internal, macro_plugin, prepare, run_tool, setup, toolchain, var, BuildArgs,
     Built, TempDir, DEFAULT_MIN_IOS,
@@ -595,6 +597,8 @@ fn phase_files(
 #[derive(Debug, PartialEq, Eq)]
 enum Resource {
     Copy,
+    /// A string catalog, compiled into `.lproj` files.
+    Catalog,
     Unsupported(&'static str),
 }
 
@@ -604,9 +608,7 @@ fn classify(path: &Path) -> Resource {
         Some("xcassets") => {
             Resource::Unsupported("asset catalog: images, app icon and colors are not compiled")
         }
-        Some("xcstrings" | "strings" | "stringsdict") => {
-            Resource::Unsupported("string catalog or strings file: localized text is not compiled")
-        }
+        Some("xcstrings") => Resource::Catalog,
         Some("storyboard" | "xib") => Resource::Unsupported("interface file: not compiled"),
         Some("xcdatamodeld" | "xcdatamodel" | "xcmappingmodel") => {
             Resource::Unsupported("Core Data model: not compiled")
@@ -631,6 +633,8 @@ struct Plan {
     swiftc_extra: Vec<OsString>,
     sources: Vec<PathBuf>,
     resources: Vec<PathBuf>,
+    /// String catalogs (`.xcstrings`), compiled when the app is packaged.
+    catalogs: Vec<PathBuf>,
     info: Option<plist::Dictionary>,
     device_family: Vec<u32>,
 }
@@ -779,6 +783,7 @@ fn plan(
     }
 
     let mut resources = Vec::new();
+    let mut catalogs = Vec::new();
     for file in phase_files(project, target, "PBXResourcesBuildPhase", &places) {
         let shown = &file.name;
         let skipped = |why: String| format!("resource {shown} is not copied: {why}");
@@ -788,29 +793,21 @@ fn plan(
                 Resource::Unsupported(what) => {
                     note(log, RESOURCE_SKIPPED, skipped(what.to_string()))
                 }
-                Resource::Copy if !path.exists() => {
+                _ if !path.exists() => {
                     let why = format!("{} does not exist", path.display());
                     note(log, RESOURCE_SKIPPED, skipped(why));
+                }
+                Resource::Catalog => {
+                    if !catalogs.contains(&path) {
+                        catalogs.push(path);
+                    }
                 }
                 Resource::Copy => resources.push(path),
             },
         }
     }
 
-    let info = match info_file {
-        Some(file) => Some(read_info(project, &vars, &file, log)?),
-        None => {
-            if vars
-                .settings
-                .keys()
-                .any(|k| k.starts_with("INFOPLIST_KEY_"))
-            {
-                let message = "INFOPLIST_KEY_ settings are not applied: there is no INFOPLIST_FILE";
-                note(log, SETTING_IGNORED, message.to_string());
-            }
-            None
-        }
-    };
+    let info = build_info(project, &vars, info_file.as_deref(), log)?;
     Ok(Plan {
         product,
         module,
@@ -821,9 +818,72 @@ fn plan(
         swiftc_extra: flags.args,
         sources,
         resources,
+        catalogs,
         info,
         device_family,
     })
+}
+
+/// The Info.plist: the project's file, with the keys that `INFOPLIST_KEY_*`
+/// settings generate when `GENERATE_INFOPLIST_FILE` is `YES`.
+fn build_info(
+    project: &Project,
+    vars: &Vars,
+    info_file: Option<&str>,
+    log: &mut dyn Write,
+) -> Result<Option<plist::Dictionary>, Diagnostic> {
+    let note = |log: &mut dyn Write, code: &'static str, message: String| {
+        report(log, &warning(code, &project.file, &message));
+    };
+    let mut key_unknown = Vec::new();
+    let generate = vars
+        .get("GENERATE_INFOPLIST_FILE", &mut key_unknown)
+        .is_some_and(|v| v.eq_ignore_ascii_case("YES"));
+    let keys: Vec<(String, String)> = vars
+        .settings
+        .keys()
+        .filter_map(|name| {
+            let short = name.strip_prefix("INFOPLIST_KEY_")?;
+            let value = vars.get(name, &mut key_unknown).unwrap_or_default();
+            Some((short.to_string(), value))
+        })
+        .collect();
+    for name in key_unknown {
+        let message = format!("build setting {name} is not defined; it is empty");
+        note(log, SETTING_IGNORED, message);
+    }
+    let generated = if generate {
+        let region = text(&project.root, "developmentRegion").unwrap_or("en");
+        let generated = infokeys::generate(&keys, region);
+        for message in generated.notes {
+            note(log, SETTING_IGNORED, message);
+        }
+        Some(generated.info)
+    } else {
+        if !keys.is_empty() {
+            let message =
+                "INFOPLIST_KEY_ settings are not applied: GENERATE_INFOPLIST_FILE is not YES";
+            note(log, SETTING_IGNORED, message.to_string());
+        }
+        None
+    };
+    let from_file = match info_file {
+        Some(file) => Some(read_info(project, vars, file, log)?),
+        None => None,
+    };
+    // A key the Info.plist file has wins over a generated one.
+    let info = match (from_file, generated) {
+        (Some(mut file), Some(generated)) => {
+            for (key, value) in generated {
+                if !file.contains_key(&key) {
+                    file.insert(key, value);
+                }
+            }
+            Some(file)
+        }
+        (file, generated) => file.or(generated),
+    };
+    Ok(info)
 }
 
 /// Reads the Info.plist and expands its variables.
@@ -856,7 +916,17 @@ fn read_resource(path: &Path, files: &mut Vec<(String, Vec<u8>)>, log: &mut dyn 
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return;
     };
-    let mut pending = vec![(path.to_path_buf(), name.to_string())];
+    // A file of a variant group lives in its language's folder.
+    let region = path
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|n| n.to_str())
+        .filter(|n| n.to_ascii_lowercase().ends_with(".lproj"));
+    let first = match region {
+        Some(region) if path.is_file() => format!("{region}/{name}"),
+        _ => name.to_string(),
+    };
+    let mut pending = vec![(path.to_path_buf(), first)];
     while let Some((path, inside)) = pending.pop() {
         let Ok(kind) = std::fs::symlink_metadata(&path).map(|m| m.file_type()) else {
             continue;
@@ -886,6 +956,32 @@ fn read_resource(path: &Path, files: &mut Vec<(String, Vec<u8>)>, log: &mut dyn 
         if let Some(why) = failure {
             let message = format!("resource {inside} is not copied: {why}");
             report(log, &warning(RESOURCE_SKIPPED, &path, &message));
+        }
+    }
+}
+
+/// Compiles a string catalog into the `.lproj` files of the app.
+fn read_catalog(path: &Path, files: &mut Vec<(String, Vec<u8>)>, log: &mut dyn Write) {
+    let Some(table) = path.file_stem().and_then(|s| s.to_str()) else {
+        return;
+    };
+    let shown = path
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let compiled = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read it: {e}"))
+        .and_then(|text| catalog::compile(table, &text));
+    match compiled {
+        Ok(compiled) => {
+            files.extend(compiled.files);
+            for why in compiled.notes {
+                let message = format!("string catalog {shown}: {why}");
+                report(log, &warning(RESOURCE_SKIPPED, path, &message));
+            }
+        }
+        Err(why) => {
+            let message = format!("resource {shown} is not compiled: {why}");
+            report(log, &warning(RESOURCE_SKIPPED, path, &message));
         }
     }
 }
@@ -982,6 +1078,9 @@ pub fn build(args: &BuildArgs, xcodeproj: &Path) -> Result<Built, Diagnostic> {
             let mut files = Vec::new();
             for resource in &plan.resources {
                 read_resource(resource, &mut files, &mut log);
+            }
+            for catalog in &plan.catalogs {
+                read_catalog(catalog, &mut files, &mut log);
             }
             let mut info = plan.info;
             let overrides = [
@@ -1151,8 +1250,8 @@ mod tests {
             ("data.json", true),
             ("logo.PNG", true),
             ("Assets.xcassets", false),
-            ("Localizable.xcstrings", false),
-            ("de.lproj/Localizable.strings", false),
+            ("Localizable.stringsdict", true),
+            ("de.lproj/Localizable.strings", true),
             ("Main.storyboard", false),
             ("View.xib", false),
             ("Model.xcdatamodeld", false),
@@ -1171,10 +1270,169 @@ mod tests {
             .filter_map(|r| Some(r.file_name()?.to_str()?.to_string()))
             .collect();
         assert_eq!(names, ["PrivacyInfo.xcprivacy", "data.json"]);
-        for skipped in ["Assets.xcassets", "Localizable.xcstrings"] {
-            let line = log.lines().find(|l| l.contains(skipped)).unwrap();
-            assert!(line.contains("warning[OI2102]"), "{line}");
-        }
+        let line = log.lines().find(|l| l.contains("Assets.xcassets")).unwrap();
+        assert!(line.contains("warning[OI2102]"), "{line}");
+        assert!(!log.contains("Localizable.xcstrings"), "{log}");
+        assert_eq!(classify(Path::new("L.xcstrings")), Resource::Catalog);
+    }
+
+    /// A project with a variant group, a catalog, and the given settings.
+    fn localized(settings: &str) -> Project {
+        let text = format!(
+            "{{ rootObject = P; objects = {{
+              P = {{ isa = PBXProject; mainGroup = G; developmentRegion = tr; targets = (T); }};
+              G = {{ isa = PBXGroup; path = App; sourceTree = SOURCE_ROOT; children = (V, C); }};
+              V = {{ isa = PBXVariantGroup; name = Localizable.strings; sourceTree = \"<group>\";
+                     children = (VE, VT); }};
+              VE = {{ isa = PBXFileReference; name = en; path = en.lproj/Localizable.strings;
+                      sourceTree = \"<group>\"; }};
+              VT = {{ isa = PBXFileReference; name = tr; path = tr.lproj/Localizable.strings;
+                      sourceTree = \"<group>\"; }};
+              C = {{ isa = PBXFileReference; path = InfoPlist.xcstrings; sourceTree = \"<group>\"; }};
+              BV = {{ isa = PBXBuildFile; fileRef = V; }};
+              BC = {{ isa = PBXBuildFile; fileRef = C; }};
+              RP = {{ isa = PBXResourcesBuildPhase; files = (BV, BC); }};
+              T = {{ isa = PBXNativeTarget; name = L; productType = \"{APPLICATION}\";
+                     buildPhases = (RP); buildConfigurationList = CL; }};
+              CL = {{ isa = XCConfigurationList; buildConfigurations = (CF); }};
+              CF = {{ isa = XCBuildConfiguration; name = Debug; buildSettings = {{ {settings} }}; }};
+            }}; }}"
+        );
+        Project::parse(&text, "p".into(), "/root".into()).unwrap()
+    }
+
+    #[test]
+    fn resolves_variant_group_files_into_lproj_folders() {
+        let project = localized("");
+        let target = project.targets()[0];
+        let places = locations(&project);
+        let found = phase_files(&project, target, "PBXResourcesBuildPhase", &places);
+        let mut paths: Vec<String> = found
+            .into_iter()
+            .map(|f| f.path.unwrap().to_string_lossy().replace('\\', "/"))
+            .collect();
+        paths.sort();
+        assert_eq!(
+            paths,
+            [
+                "/root/App/InfoPlist.xcstrings",
+                "/root/App/en.lproj/Localizable.strings",
+                "/root/App/tr.lproj/Localizable.strings",
+            ]
+        );
+    }
+
+    #[test]
+    fn places_copied_strings_in_their_lproj_folder() {
+        let dir = std::env::temp_dir().join(format!("openios-lproj-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("tr.lproj")).unwrap();
+        std::fs::write(dir.join("tr.lproj/Localizable.strings"), "\"a\" = \"b\";").unwrap();
+        std::fs::write(dir.join("plain.json"), "{}").unwrap();
+        let mut files = Vec::new();
+        let mut log = Vec::new();
+        read_resource(
+            &dir.join("tr.lproj/Localizable.strings"),
+            &mut files,
+            &mut log,
+        );
+        read_resource(&dir.join("plain.json"), &mut files, &mut log);
+        let _ = std::fs::remove_dir_all(&dir);
+        let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["tr.lproj/Localizable.strings", "plain.json"]);
+    }
+
+    #[test]
+    fn compiles_a_catalog_file_into_lproj_files() {
+        let dir = std::env::temp_dir().join(format!("openios-catalog-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("InfoPlist.xcstrings");
+        std::fs::write(
+            &path,
+            r#"{"sourceLanguage": "en", "strings": {"K": {"localizations": {
+            "tr": {"stringUnit": {"state": "translated", "value": "Anahtar"}}}}}}"#,
+        )
+        .unwrap();
+        let (mut files, mut log) = (Vec::new(), Vec::new());
+        read_catalog(&path, &mut files, &mut log);
+        std::fs::write(&path, "{").unwrap();
+        read_catalog(&path, &mut files, &mut log);
+        let _ = std::fs::remove_dir_all(&dir);
+        let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(
+            names,
+            ["en.lproj/InfoPlist.strings", "tr.lproj/InfoPlist.strings"]
+        );
+        let log = String::from_utf8(log).unwrap();
+        assert!(
+            log.contains("warning[OI2102]") && log.contains("not compiled"),
+            "{log}"
+        );
+    }
+
+    fn info_of(settings: &str, file: Option<&str>) -> (Option<plist::Dictionary>, String) {
+        let project = localized(settings);
+        let vars = Vars::new(
+            merge(&Settings::new(), &settings_of(&project)),
+            "L",
+            &project,
+        );
+        let mut log = Vec::new();
+        let info = build_info(&project, &vars, file, &mut log).unwrap();
+        (info, String::from_utf8(log).unwrap())
+    }
+
+    fn settings_of(project: &Project) -> Settings {
+        let target = project.targets()[0];
+        let list = text(target, "buildConfigurationList");
+        configuration(project, list, "Debug").unwrap().0
+    }
+
+    #[test]
+    fn generates_info_from_settings_without_an_info_plist_file() {
+        let (info, log) = info_of(
+            "GENERATE_INFOPLIST_FILE = YES; PRODUCT_NAME = L;              INFOPLIST_KEY_NSCameraUsageDescription = \"Scan $(PRODUCT_NAME)\";              INFOPLIST_KEY_UILaunchScreen_Generation = YES; INFOPLIST_KEY_Bogus = x;",
+            None,
+        );
+        let info = info.unwrap();
+        let get = |k: &str| info.get(k).and_then(|v| v.as_string());
+        assert_eq!(get("NSCameraUsageDescription"), Some("Scan L"));
+        assert_eq!(get("CFBundleDevelopmentRegion"), Some("tr"));
+        assert!(info.contains_key("UILaunchScreen"));
+        assert!(
+            log.contains("INFOPLIST_KEY_Bogus") && log.contains("OI2103"),
+            "{log}"
+        );
+    }
+
+    #[test]
+    fn ignores_info_keys_unless_the_info_plist_is_generated() {
+        let (info, log) = info_of("INFOPLIST_KEY_NSCameraUsageDescription = Hi;", None);
+        assert!(info.is_none());
+        assert!(log.contains("GENERATE_INFOPLIST_FILE is not YES"), "{log}");
+        let (info, log) = info_of("PRODUCT_NAME = L;", None);
+        assert!(info.is_none() && log.is_empty());
+    }
+
+    #[test]
+    fn keys_of_the_info_plist_file_win_over_generated_ones() {
+        let plist = Path::new(FIXTURE)
+            .parent()
+            .unwrap()
+            .join("Demo/Resources/Info.plist");
+        let project = localized(
+            "GENERATE_INFOPLIST_FILE = YES; INFOPLIST_KEY_NSCameraUsageDescription = Generated;              INFOPLIST_KEY_CFBundleDisplayName = Shown;",
+        );
+        let vars = Vars::new(settings_of(&project), "L", &project);
+        let mut log = Vec::new();
+        let file = plist.to_string_lossy().into_owned();
+        let info = build_info(&project, &vars, Some(&file), &mut log)
+            .unwrap()
+            .unwrap();
+        let get = |k: &str| info.get(k).and_then(|v| v.as_string());
+        assert_eq!(get("NSCameraUsageDescription"), Some("Used for L"));
+        assert_eq!(get("CFBundleDisplayName"), Some("Shown"));
     }
 
     #[test]
