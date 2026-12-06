@@ -1,0 +1,46 @@
+{
+ "expandAttachedMacro": {
+  "attributeSyntax": {
+   "kind": "attribute",
+   "location": {
+    "column": 17,
+    "fileID": "App/Item.swift",
+    "fileName": "Sources/Item.swift",
+    "line": 24,
+    "offset": 446
+   },
+   "source": "\n    @Query(sort: \\Item.title, order: .reverse) "
+  },
+  "declSyntax": {
+   "kind": "declaration",
+   "location": {
+    "column": 17,
+    "fileID": "App/Item.swift",
+    "fileName": "Sources/Item.swift",
+    "line": 24,
+    "offset": 446
+   },
+   "source": "\n    @Query(sort: \\Item.title, order: .reverse) private var items: [Item]"
+  },
+  "discriminator": "$s2T01VV5items33_C22931CBE5BEC6E71DEB7B199CC009C9LL5QueryfMp_",
+  "lexicalContext": [
+   {
+    "kind": "declaration",
+    "location": {
+     "column": 0,
+     "fileID": "",
+     "fileName": "Sources/Item.swift",
+     "line": 0,
+     "offset": 0
+    },
+    "source": "\n\nstruct V: View {}"
+   }
+  ],
+  "macro": {
+   "moduleName": "SwiftDataMacros",
+   "name": "Query",
+   "typeName": "QueryMacro"
+  },
+  "macroRole": "peer"
+ }
+}

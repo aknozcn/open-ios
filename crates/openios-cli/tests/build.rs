@@ -381,3 +381,23 @@ fn builds_an_xcode_project_into_an_app() {
     assert!(app.join("data.json").is_file() && app.join("PrivacyInfo.xcprivacy").is_file());
     assert!(!app.join("Assets.xcassets").exists());
 }
+
+#[test]
+fn builds_a_swiftdata_app_with_models_queries_and_predicates() {
+    if !have_sdk() {
+        return;
+    }
+    let sample = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/build/Notes.swift"
+    );
+    let output = scratch("build-swiftdata").join("Notes");
+    let (out, text) = run(openios().arg(sample).arg("-o").arg(&output));
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    let bytes = std::fs::read(&output).expect("read executable");
+    assert_eq!(word(&bytes, 4), 0x0100_000c, "arm64");
+    assert!(
+        contains(&bytes, "_SwiftDataNoType"),
+        "the @Model expansion is compiled in"
+    );
+}

@@ -15,7 +15,8 @@ use super::pbxproj::{self, Dict, Value};
 use super::scrub::HostPaths;
 use super::stage::{refused, report, warning};
 use super::{
-    internal, prepare, run_tool, setup, toolchain, var, BuildArgs, Built, TempDir, DEFAULT_MIN_IOS,
+    foundation_shim, internal, macro_plugin, prepare, run_tool, setup, toolchain, var, BuildArgs,
+    Built, TempDir, DEFAULT_MIN_IOS,
 };
 use crate::output::{same_file, write_atomic};
 
@@ -940,12 +941,16 @@ pub fn build(args: &BuildArgs, xcodeproj: &Path) -> Result<Built, Diagnostic> {
 
     let temp =
         TempDir::new().map_err(|e| internal(format!("cannot create a temporary folder: {e}")))?;
+    let plugin = macro_plugin(&mut log);
     let sources = prepare(&plan.sources, temp.path(), &mut log)?;
+    let shim = foundation_shim(&swiftc, &sdk, &plan.min_ios, temp.path(), &mut log);
     let job = toolchain::Job {
         sdk: &sdk,
         min_ios: &plan.min_ios,
         module: &plan.module,
         swiftc_extra: &plan.swiftc_extra,
+        plugin: plugin.as_deref(),
+        shim: shim.as_deref(),
         module_cache: &temp.path().join("cache"),
         sources: &sources,
         object: &temp.path().join("main.o"),

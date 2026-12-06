@@ -11,6 +11,7 @@ use openios_preview::{Diagnostic, PATH_CONFLICT};
 use serde::Deserialize;
 
 use super::app;
+use super::plugin;
 use super::scrub::HostPaths;
 use super::stage::{self, key, refused, RewrittenFiles, SUPPORT_NAME};
 use super::zip;
@@ -637,6 +638,13 @@ pub fn build(
     ]);
     if options.release {
         command.extend(args(&[&"-c", &"release"]));
+    }
+    command.extend(plugin::swiftpm_cross_import());
+    if let Some(plugin) = super::macro_plugin(&mut log) {
+        command.extend(plugin::swiftpm_flags(&plugin));
+    }
+    if let Some(dir) = super::foundation_shim(&swiftc, &sdk, "17.0", &work.linker, &mut log) {
+        command.extend(plugin::swiftpm_shim_flags(&dir));
     }
     let mut query = command.clone();
     query.push("--show-bin-path".into());

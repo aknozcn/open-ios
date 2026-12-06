@@ -1,0 +1,46 @@
+{
+ "expandAttachedMacro": {
+  "attributeSyntax": {
+   "kind": "attribute",
+   "location": {
+    "column": 27,
+    "fileID": "App/Item.swift",
+    "fileName": "Sources/Item.swift",
+    "line": 6,
+    "offset": 88
+   },
+   "source": "\n    @Attribute(.unique) "
+  },
+  "declSyntax": {
+   "kind": "declaration",
+   "location": {
+    "column": 27,
+    "fileID": "App/Item.swift",
+    "fileName": "Sources/Item.swift",
+    "line": 6,
+    "offset": 88
+   },
+   "source": "\n    @Attribute(.unique) var n: Int = 0"
+  },
+  "discriminator": "$s2T04ItemC1n9AttributefMp_",
+  "lexicalContext": [
+   {
+    "kind": "declaration",
+    "location": {
+     "column": 0,
+     "fileID": "",
+     "fileName": "Sources/Item.swift",
+     "line": 0,
+     "offset": 0
+    },
+    "source": "\n\n@Model\nfinal class Item {}"
+   }
+  ],
+  "macro": {
+   "moduleName": "SwiftDataMacros",
+   "name": "Attribute",
+   "typeName": "AttributePropertyMacro"
+  },
+  "macroRole": "peer"
+ }
+}

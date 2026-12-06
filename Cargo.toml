@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/openios-cli", "crates/openios-preview", "crates/openios-deploy"]
+members = ["crates/openios-cli", "crates/openios-preview", "crates/openios-deploy", "crates/openios-macros"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,6 +10,7 @@ license = "MIT"
 [workspace.dependencies]
 openios-preview = { path = "crates/openios-preview" }
 openios-deploy = { path = "crates/openios-deploy" }
+openios-macros = { path = "crates/openios-macros" }
 anyhow = "=1.0.105"
 clap = { version = "=4.6.10", features = ["derive"] }
 serde = { version = "=1.0.229", features = ["derive"] }
