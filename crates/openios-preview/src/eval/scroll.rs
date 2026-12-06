@@ -150,7 +150,7 @@ impl Evaluator<'_> {
     }
 
     /// `true` or `false`.
-    fn flag(&self, value: Syntax) -> Option<bool> {
+    pub(super) fn flag(&self, value: Syntax) -> Option<bool> {
         match self.text(value) {
             "true" => Some(true),
             "false" => Some(false),

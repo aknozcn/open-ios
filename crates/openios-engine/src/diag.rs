@@ -22,6 +22,10 @@ pub const INVALID_DIMENSION: &str = "OI3003";
 pub const LAZY_APPROXIMATED: &str = "OI3050";
 /// `ScrollViewReader` / `scrollTo` and similar: accepted, no effect.
 pub const SCROLL_UNSUPPORTED: &str = "OI3051";
+/// An `Image(systemName:)` without a stand-in icon (drawn as a placeholder).
+pub const UNKNOWN_SYMBOL: &str = "OI3060";
+/// `.symbolRenderingMode(.palette)` or `.multicolor`: drawn in one color.
+pub const SYMBOL_MODE_APPROXIMATED: &str = "OI3061";
 /// The parser or renderer failed.
 pub const INTERNAL_ERROR: &str = "OI9001";
 /// An output file could not be written.

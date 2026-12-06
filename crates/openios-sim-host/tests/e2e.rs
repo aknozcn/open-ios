@@ -262,7 +262,7 @@ fn cards_app_draws_backgrounds_shapes_and_clipped_corners() {
 }
 
 #[test]
-fn ui_app_renders_controls_keeps_state_and_reports_symbols() {
+fn ui_app_renders_controls_keeps_state_and_draws_symbols() {
     let Some((stdout, _out)) =
         build_and_run("fixtures/sim/05-ui/App.swift", "sim-e2e-ui", &|out| {
             format!(
@@ -292,10 +292,14 @@ fn ui_app_renders_controls_keeps_state_and_reports_symbols() {
     }
     // @State survives the rebuild after the tap.
     assert!(second.iter().any(|t| t == "Row: 1"), "{second:?}");
-    // Symbols are never drawn: a note is reported instead.
+    // Symbols are drawn by the engine (stand-in icons): no placeholder note.
     assert!(
-        stdout.contains("NOTE|unsupported-symbol|play.fill"),
-        "symbol note missing:\n{stdout}"
+        !stdout.contains("unsupported-symbol"),
+        "symbols are drawn now:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("FRAME|symbol|") && stdout.contains("|play.fill"),
+        "the play.fill symbol is a node:\n{stdout}"
     );
 }
 

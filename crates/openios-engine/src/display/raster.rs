@@ -117,6 +117,15 @@ pub fn rasterize(
                     );
                 }
             }
+            Op::FillPath { path, rgba } => {
+                target.fill_path(
+                    path,
+                    &paint_of(*rgba),
+                    FillRule::Winding,
+                    Transform::from_translate(offset.0, offset.1).post_scale(scale, scale),
+                    None,
+                );
+            }
             Op::Text {
                 origin,
                 size,
