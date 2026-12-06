@@ -1,8 +1,18 @@
-//! Signing and device install. P0: dependency spike only; each function proves
-//! a dependency links, without any device, account or network access.
+//! Offline signing and checking of iOS app bundles, and read-only device
+//! info. The P0 smoke functions below only prove that the dependencies link.
 #![forbid(unsafe_code)]
 
+mod check;
 pub mod devices;
+mod profile;
+mod sign;
+pub mod test_only;
+mod walk;
+
+pub use check::{check_app, Problem, Report};
+pub use profile::{Profile, ProfileError};
+pub use sign::{sign_app, SignError, SigningInput};
+pub use x509_certificate::{CapturedX509Certificate, InMemorySigningKeyPair};
 
 use apple_codesign::{SettingsScope, SigningSettings};
 use idevice::usbmuxd::UsbmuxdAddr;

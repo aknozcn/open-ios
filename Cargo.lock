@@ -2255,9 +2255,13 @@ name = "openios-deploy"
 version = "0.1.0"
 dependencies = [
  "apple-codesign",
+ "chrono",
  "idevice",
+ "plist",
+ "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
+ "x509-certificate",
 ]
 
 [[package]]

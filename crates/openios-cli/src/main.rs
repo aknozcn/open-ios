@@ -8,6 +8,7 @@ mod mcp;
 mod output;
 mod preview;
 mod report;
+mod sign_test;
 mod watch;
 
 use std::path::PathBuf;
