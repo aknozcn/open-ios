@@ -2239,6 +2239,7 @@ dependencies = [
  "anyhow",
  "clap",
  "notify",
+ "openios-deploy",
  "openios-preview",
  "rmcp",
  "serde",
@@ -2254,7 +2255,12 @@ name = "openios-deploy"
 version = "0.1.0"
 dependencies = [
  "apple-codesign",
+ "chrono",
  "idevice",
+ "plist",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "x509-certificate",
 ]
 
 [[package]]

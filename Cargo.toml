@@ -9,6 +9,7 @@ license = "MIT"
 
 [workspace.dependencies]
 openios-preview = { path = "crates/openios-preview" }
+openios-deploy = { path = "crates/openios-deploy" }
 anyhow = "=1.0.105"
 clap = { version = "=4.6.10", features = ["derive"] }
 serde = { version = "=1.0.229", features = ["derive"] }
@@ -23,3 +24,7 @@ rmcp = { version = "=3.12.1", default-features = false, features = ["server", "m
 tokio = { version = "=1.54.1", features = ["rt", "sync", "time"] }
 apple-codesign = { version = "=0.29.0", default-features = false }
 idevice = { version = "=0.1.68", default-features = false, features = ["ring", "usbmuxd", "afc", "installation_proxy", "amfi"] }
+plist = "=1.10.5"
+sha2 = "=0.10.9"
+x509-certificate = "=0.24.0"
+chrono = { version = "=0.4.45", default-features = false }

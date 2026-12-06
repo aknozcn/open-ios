@@ -528,3 +528,48 @@ fn usage_errors_exit_2() {
         assert!(out.stdout.is_empty(), "args: {args:?}");
     }
 }
+
+#[test]
+fn sign_test_signs_a_copy_and_leaves_the_input_alone() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli-sign-test");
+    let _ = std::fs::remove_dir_all(&dir);
+    let app = dir.join("Probe.app");
+    std::fs::create_dir_all(&app).expect("mkdir");
+    std::fs::write(app.join("Probe"), openios_deploy::test_only::test_macho()).expect("exe");
+    let info = "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict>\
+        <key>CFBundleExecutable</key><string>Probe</string>\
+        <key>CFBundleIdentifier</key><string>dev.openios.cli</string>\
+        <key>CFBundlePackageType</key><string>APPL</string></dict></plist>";
+    std::fs::write(app.join("Info.plist"), info).expect("info");
+    let before = std::fs::read(app.join("Probe")).expect("read");
+
+    let out = dir.join("out");
+    let result = Command::new(env!("CARGO_BIN_EXE_openios"))
+        .args(["debug", "sign-test"])
+        .arg(&app)
+        .args(["--bundle-id", "dev.openios.cli", "--out"])
+        .arg(&out)
+        .output()
+        .expect("run openios");
+    let text = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        result.status.success(),
+        "{text}{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(text.contains("No iPhone will accept"), "{text}");
+    assert!(text.contains("Structural check passed"), "{text}");
+    assert!(out.join("Probe.app/_CodeSignature/CodeResources").is_file());
+    assert_eq!(std::fs::read(app.join("Probe")).expect("read"), before);
+    assert!(!app.join("embedded.mobileprovision").exists());
+
+    // A second run into the same folder is refused, not overwritten.
+    let again = Command::new(env!("CARGO_BIN_EXE_openios"))
+        .args(["debug", "sign-test"])
+        .arg(&app)
+        .args(["--bundle-id", "dev.openios.cli", "--out"])
+        .arg(&out)
+        .output()
+        .expect("run openios");
+    assert!(!again.status.success());
+}

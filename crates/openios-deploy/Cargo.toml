@@ -3,8 +3,13 @@ name = "openios-deploy"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Signing and device install for OpenIOS (P0 dependency spike)"
+description = "Signing and device install for OpenIOS (offline signing and checking)"
 
 [dependencies]
 apple-codesign = { workspace = true }
 idevice = { workspace = true }
+thiserror = { workspace = true }
+plist = { workspace = true }
+sha2 = { workspace = true }
+x509-certificate = { workspace = true }
+chrono = { workspace = true }
