@@ -4,13 +4,15 @@
 //! when a [`LayoutNode`] is emitted.
 
 mod stack;
+#[cfg(test)]
+mod tests;
 
 use std::collections::HashMap;
 
 use crate::device::DeviceInfo;
 use crate::diag::{self, Diagnostics};
 use crate::scene::{
-    Alignment, Axis, FrameDim, Insets, Kind, Modifier, NodeId, Scene, SceneError, SceneNode,
+    edges, Alignment, Axis, FrameDim, Insets, Kind, Modifier, NodeId, Scene, SceneError, SceneNode,
     ShapeKind, Span,
 };
 use crate::style::{Color, Env, Font};
@@ -326,6 +328,13 @@ impl<'a> Layout<'a> {
                 };
                 self.allocate(stack, proposal, env)?.size
             }
+            Kind::ViewThatFits {
+                horizontal,
+                vertical,
+            } => match self.pick_fitting(node, (*horizontal, *vertical), proposal, env)? {
+                Some(chosen) => self.size_that_fits(chosen, proposal, env)?,
+                None => Size { w: 0.0, h: 0.0 },
+            },
             Kind::ZStack { .. } => {
                 let env = env.within(None);
                 let mut size = Size { w: 0.0, h: 0.0 };
@@ -362,9 +371,53 @@ impl<'a> Layout<'a> {
                     Modifier::Environment(value) => {
                         self.size_that_fits(child, proposal, &env.with(*value))?
                     }
+                    Modifier::LayoutPriority(_) | Modifier::IgnoresSafeArea { .. } => {
+                        self.size_that_fits(child, proposal, env)?
+                    }
+                    Modifier::FixedSize {
+                        horizontal,
+                        vertical,
+                    } => {
+                        let inner = fixed_proposal(proposal, *horizontal, *vertical);
+                        self.size_that_fits(child, inner, env)?
+                    }
                 }
             }
         })
+    }
+
+    /// The alternative `ViewThatFits` shows: the first whose ideal size fits
+    /// the proposal on the checked axes, else the last.
+    fn pick_fitting(
+        &mut self,
+        node: &SceneNode,
+        axes: (bool, bool),
+        proposal: Proposal,
+        env: &Env,
+    ) -> Result<Option<NodeId>, EngineError> {
+        let ideal = Proposal { w: None, h: None };
+        for &child in &node.children {
+            let size = self.size_that_fits(child, ideal, env)?;
+            let fits = |checked: bool, length: f32, room: Option<f32>| {
+                !checked || room.is_none_or(|room| length <= room + EDGE_SLACK)
+            };
+            if fits(axes.0, size.w, proposal.w) && fits(axes.1, size.h, proposal.h) {
+                return Ok(Some(child));
+            }
+        }
+        Ok(node.children.last().copied())
+    }
+
+    /// How far the safe area reaches in from each screen edge, in points:
+    /// `(top, leading, bottom, trailing)`.
+    fn safe_insets(&self) -> (f32, f32, f32, f32) {
+        let safe = self.safe;
+        (
+            safe.y,
+            safe.x,
+            self.screen.h - safe.y - safe.h,
+            self.screen.w - safe.x - safe.w,
+        )
     }
 
     /// Places node `id` at `origin` with the proposal it was measured with.
@@ -386,6 +439,7 @@ impl<'a> Layout<'a> {
         };
         let frame = bounds.snapped(self.scale);
         let mut children = Vec::new();
+        let mut frame_override = None;
         let (kind, content) = match &node.kind {
             Kind::Text { content } => {
                 let block = self.text_block(content, proposal, env)?;
@@ -449,6 +503,17 @@ impl<'a> Layout<'a> {
                 };
                 (kind, Content::Nothing)
             }
+            Kind::ViewThatFits {
+                horizontal,
+                vertical,
+            } => {
+                if let Some(chosen) =
+                    self.pick_fitting(node, (*horizontal, *vertical), proposal, env)?
+                {
+                    children.push(self.place(chosen, origin, proposal, env)?);
+                }
+                ("ViewThatFits", Content::Nothing)
+            }
             Kind::ZStack { alignment } => {
                 let env = env.within(None);
                 for &view in &node.children {
@@ -511,12 +576,71 @@ impl<'a> Layout<'a> {
                     Modifier::Environment(value) => {
                         return self.place(child, origin, proposal, &env.with(*value));
                     }
+                    // Layout values are read by the stack; they add no node either.
+                    Modifier::LayoutPriority(_) => {
+                        return self.place(child, origin, proposal, env);
+                    }
+                    Modifier::FixedSize {
+                        horizontal,
+                        vertical,
+                    } => {
+                        let inner = fixed_proposal(proposal, *horizontal, *vertical);
+                        children.push(self.place(child, origin, inner, env)?);
+                        ("FixedSize", Content::Nothing)
+                    }
+                    Modifier::IgnoresSafeArea { edges } => {
+                        let (top, leading, bottom, trailing) = self.safe_insets();
+                        let touches = |edge: f32, safe: f32| (edge - safe).abs() <= EDGE_SLACK;
+                        let safe = self.safe;
+                        let mut grown = bounds;
+                        if edges & edges::TOP != 0 && touches(bounds.y, safe.y) {
+                            grown.y -= top;
+                            grown.h += top;
+                        }
+                        if edges & edges::LEADING != 0 && touches(bounds.x, safe.x) {
+                            grown.x -= leading;
+                            grown.w += leading;
+                        }
+                        if edges & edges::BOTTOM != 0
+                            && touches(bounds.y + bounds.h, safe.y + safe.h)
+                        {
+                            grown.h += bottom;
+                        }
+                        if edges & edges::TRAILING != 0
+                            && touches(bounds.x + bounds.w, safe.x + safe.w)
+                        {
+                            grown.w += trailing;
+                        }
+                        let inner = Proposal {
+                            w: proposal.w.map(|_| grown.w),
+                            h: proposal.h.map(|_| grown.h),
+                        };
+                        let size = self.size_that_fits(child, inner, env)?;
+                        // A child that fills the grown rect starts at its edge; a
+                        // smaller one stays where it would have been.
+                        let kept = bounds.aligned(size, Alignment::CENTER);
+                        let origin = (
+                            if size.w >= grown.w - EDGE_SLACK {
+                                grown.x
+                            } else {
+                                kept.0
+                            },
+                            if size.h >= grown.h - EDGE_SLACK {
+                                grown.y
+                            } else {
+                                kept.1
+                            },
+                        );
+                        children.push(self.place(child, origin, inner, env)?);
+                        frame_override = Some(grown.snapped(self.scale));
+                        ("IgnoresSafeArea", Content::Nothing)
+                    }
                 }
             }
         };
         Ok(LayoutNode {
             kind,
-            frame,
+            frame: frame_override.unwrap_or(frame),
             line: node.span.line,
             node: id,
             children,
@@ -587,13 +711,27 @@ impl<'a> Layout<'a> {
         proposal: Proposal,
         env: &Env,
     ) -> Result<TextBlock, EngineError> {
-        let options = TextOptions {
+        let mut options = TextOptions {
             font: env.text_font(),
             max_width: proposal.w,
             line_limit: env.line_limit,
             alignment: env.text_alignment,
         };
-        self.text.layout(content, options)
+        let block = self.text.layout(content, options)?;
+        // A proposed height below the wrapped height keeps only the lines
+        // that fit (at least one), the last ending in an ellipsis.
+        let lines = block.line_count();
+        if let Some(room) = proposal.h.filter(|h| h.is_finite()) {
+            if lines > 1 && block.height > room + EDGE_SLACK {
+                let line_height = block.height / lines as f32;
+                let fit = (((room + EDGE_SLACK) / line_height).floor() as usize).max(1);
+                if fit < lines {
+                    options.line_limit = Some(options.line_limit.map_or(fit, |l| l.min(fit)));
+                    return self.text.layout(content, options);
+                }
+            }
+        }
+        Ok(block)
     }
 
     fn placeholder_label(
@@ -623,6 +761,14 @@ impl<'a> Layout<'a> {
             span,
             format!("no glyph in the bundled fonts for {}", list.join(", ")),
         );
+    }
+}
+
+/// The proposal for the child of `.fixedSize`: ideal (`None`) on the fixed axes.
+fn fixed_proposal(proposal: Proposal, horizontal: bool, vertical: bool) -> Proposal {
+    Proposal {
+        w: if horizontal { None } else { proposal.w },
+        h: if vertical { None } else { proposal.h },
     }
 }
 

@@ -7,7 +7,7 @@ use super::{named_children, Arguments, Evaluator};
 use crate::diag;
 use crate::style::{EnvValue, BOLD};
 use openios_engine::scene::nested::{Decoration, Modifier, Node, NodeKind};
-use openios_engine::scene::{Alignment, FrameDim, Insets, ShapeKind, Span};
+use openios_engine::scene::{self, Alignment, FrameDim, Insets, ShapeKind, Span};
 
 /// Default `.padding()` amount.
 const DEFAULT_PADDING: f32 = 16.0;
@@ -36,6 +36,11 @@ const SUPPORTED: &[&str] = &[
     "clipShape",
     "opacity",
     "offset",
+    "layoutPriority",
+    "fixedSize",
+    "ignoresSafeArea",
+    "edgesIgnoringSafeArea",
+    "truncationMode",
 ];
 
 /// What a modifier does to the view it is applied to.
@@ -43,6 +48,8 @@ enum Effect {
     Wrap(Modifier),
     /// `.fill` and `Color.opacity` change the view itself.
     Replace(NodeKind),
+    /// A modifier that is already the default (`.truncationMode(.tail)`).
+    Keep,
 }
 
 impl Evaluator<'_> {
@@ -74,6 +81,10 @@ impl Evaluator<'_> {
                 .map(|d| Effect::Wrap(Modifier::Overlay(d))),
             "fill" => self.fill(&base, &arguments),
             "offset" => self.offset(&arguments, span),
+            "fixedSize" => self.fixed_size(&arguments),
+            "ignoresSafeArea" | "edgesIgnoringSafeArea" => {
+                self.ignores_safe_area(&arguments, name == "edgesIgnoringSafeArea")
+            }
             _ if arguments.closure.is_some() => None,
             "bold" => self.bold(&arguments),
             _ => match arguments.values[..] {
@@ -93,6 +104,7 @@ impl Evaluator<'_> {
                 kind,
                 span: base.span,
             },
+            Some(Effect::Keep) => base,
             None => {
                 self.diags.warning(
                     diag::UNSUPPORTED_ARGUMENT,
@@ -144,6 +156,19 @@ impl Evaluator<'_> {
                 return Some(Effect::Wrap(Modifier::Clip(shape)));
             }
             "opacity" => return self.opacity(base, value, span),
+            "layoutPriority" => {
+                let priority = self.number(value)?;
+                if !priority.is_finite() {
+                    return None;
+                }
+                return Some(Effect::Wrap(Modifier::LayoutPriority(priority)));
+            }
+            // Tail truncation is what the engine always does.
+            "truncationMode" => {
+                return (member_of(self.text(value), &["Text.TruncationMode", "TruncationMode"])
+                    == Some("tail"))
+                .then_some(Effect::Keep);
+            }
             _ => return None,
         };
         Some(Effect::Wrap(Modifier::Environment(environment)))
@@ -253,6 +278,56 @@ impl Evaluator<'_> {
             x: length(x)?,
             y: length(y)?,
         }))
+    }
+
+    /// `.fixedSize()` or `.fixedSize(horizontal:vertical:)`.
+    fn fixed_size(&mut self, arguments: &Arguments) -> Option<Effect> {
+        if arguments.closure.is_some() {
+            return None;
+        }
+        let flag = |this: &Self, value: Syntax| match this.text(value) {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        };
+        let (horizontal, vertical) = match arguments.values[..] {
+            [] => (true, true),
+            [(Some("horizontal"), h), (Some("vertical"), v)] => (flag(self, h)?, flag(self, v)?),
+            _ => return None,
+        };
+        Some(Effect::Wrap(Modifier::FixedSize {
+            horizontal,
+            vertical,
+        }))
+    }
+
+    /// `.ignoresSafeArea()`, `.ignoresSafeArea(_ regions, edges:)` and the
+    /// older `.edgesIgnoringSafeArea(_)`. The keyboard region is unsupported.
+    fn ignores_safe_area(&mut self, arguments: &Arguments, legacy: bool) -> Option<Effect> {
+        if arguments.closure.is_some() {
+            return None;
+        }
+        let mut edges = Edges::ALL;
+        let mut seen_edges = false;
+        for (index, &(label, value)) in arguments.values.iter().enumerate() {
+            match (label, index, legacy) {
+                (None, _, true) | (Some("edges"), _, false) if !seen_edges => {
+                    edges = self.edges(value)?;
+                    seen_edges = true;
+                }
+                (None, 0, false) => {
+                    member_of(self.text(value), &["SafeAreaRegions"])
+                        .filter(|r| matches!(*r, "all" | "container"))?;
+                }
+                _ => return None,
+            }
+        }
+        let bit = |on: bool, bit: u8| if on { bit } else { 0 };
+        let edges = bit(edges.top, scene::edges::TOP)
+            | bit(edges.leading, scene::edges::LEADING)
+            | bit(edges.bottom, scene::edges::BOTTOM)
+            | bit(edges.trailing, scene::edges::TRAILING);
+        Some(Effect::Wrap(Modifier::IgnoresSafeArea { edges }))
     }
 
     /// A finite amount, or 0 with a warning.

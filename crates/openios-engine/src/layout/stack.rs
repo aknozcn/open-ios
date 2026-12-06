@@ -53,10 +53,28 @@ impl Layout<'_> {
                 | Modifier::Clip(_)
                 | Modifier::Opacity(_)
                 | Modifier::Offset { .. }
-                | Modifier::Environment(_),
+                | Modifier::Environment(_)
+                | Modifier::LayoutPriority(_),
             ) => node.children.first().is_some_and(|&c| self.spacer_like(c)),
             _ => false,
         }
+    }
+
+    /// The layout priority of a child: the outermost `.layoutPriority` among
+    /// the modifiers that wrap it (SwiftUI passes it up through modifiers).
+    fn priority(&self, id: NodeId) -> f32 {
+        let mut current = id;
+        while let Some(node) = self.scene.node(current) {
+            match &node.kind {
+                Kind::Modified(Modifier::LayoutPriority(value)) => return *value,
+                Kind::Modified(_) => match node.children.first() {
+                    Some(&child) => current = child,
+                    None => break,
+                },
+                _ => break,
+            }
+        }
+        0.0
     }
 
     fn gaps(&self, spacing: Option<f32>, children: &[NodeId]) -> Vec<f32> {
@@ -133,15 +151,36 @@ impl Layout<'_> {
             lowest.push(min);
             flexibility.push(if flex.is_nan() { f32::INFINITY } else { flex });
         }
+        // Groups from the highest priority to the lowest; spacers are always last.
         let (spacers, ordinary): (Vec<usize>, Vec<usize>) =
             (0..children.len()).partition(|&i| self.spacer_like(children[i]));
-        let reserved: f32 = spacers.iter().map(|&i| lowest[i]).sum();
+        let mut levels: Vec<f32> = ordinary
+            .iter()
+            .map(|&i| self.priority(children[i]))
+            .collect();
+        levels.sort_by(|a, b| b.total_cmp(a));
+        levels.dedup();
+        let mut groups: Vec<Vec<usize>> = levels
+            .iter()
+            .map(|&level| {
+                ordinary
+                    .iter()
+                    .copied()
+                    .filter(|&i| self.priority(children[i]) == level)
+                    .collect()
+            })
+            .collect();
+        if !spacers.is_empty() {
+            groups.push(spacers);
+        }
+        // Every group but the first keeps its minimum reserved until its turn.
+        let reserved: f32 = groups.iter().skip(1).flatten().map(|&i| lowest[i]).sum();
         let unset = (axis.proposal(None, None), Size { w: 0.0, h: 0.0 });
         let mut items = vec![unset; children.len()];
         let mut remaining = total - reserved;
-        for (index, mut group) in [ordinary, spacers].into_iter().enumerate() {
+        for (index, mut group) in groups.into_iter().enumerate() {
             if index > 0 {
-                remaining += reserved;
+                remaining += group.iter().map(|&i| lowest[i]).sum::<f32>();
             }
             // A stable sort, so remaining ties keep source order.
             group.sort_by(|&a, &b| {

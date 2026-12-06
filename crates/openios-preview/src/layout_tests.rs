@@ -437,7 +437,9 @@ fn placeholder_pads_its_label() {
 
 #[test]
 fn overflow_and_missing_glyphs_are_diagnosed() {
-    let tall = format!("Text(\"{}\")", "a\\n".repeat(60));
+    // P6a: a single tall Text is now truncated to the proposed height (old input:
+    // one Text of 60 lines); sixty Texts in a stack still overflow.
+    let tall = format!("VStack(spacing: 0) {{\n{}}}", "Text(\"a\")\n".repeat(60));
     let (_, diags) = layout_on(&tall, Device::IphoneSe);
     assert_eq!(diags[0].code, "OI3002");
     let (_, diags) = layout_on("Text(\"\u{6f22}\")", Device::Iphone16);

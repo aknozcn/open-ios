@@ -344,13 +344,23 @@ extension View {
     public func offset(_ size: CGSize) -> some View { offset(x: size.width, y: size.height) }
 
     public func ignoresSafeArea(_ regions: SafeAreaRegions = .all, edges: Edge.Set = .all) -> some View {
-        self  // full-bleed is not supported yet
+        _Modified(content: self, apply: { env in
+            if !regions.contains(.container) {
+                _OIContext.note("unsupported-safe-area", "only the container region is supported (ignored)")
+            }
+            return env
+        }, wrap: { nodes in
+            guard regions.contains(.container) else { return nodes }
+            return [Node(.ignoresSafeArea(UInt8(truncatingIfNeeded: edges.rawValue)), nodes)]
+        })
     }
-    public func edgesIgnoringSafeArea(_ edges: Edge.Set) -> some View { ignoresSafeArea() }
+    public func edgesIgnoringSafeArea(_ edges: Edge.Set) -> some View { ignoresSafeArea(.all, edges: edges) }
 
     public func fixedSize() -> some View { fixedSize(horizontal: true, vertical: true) }
     public func fixedSize(horizontal: Bool, vertical: Bool) -> some View {
-        self
+        _Modified(content: self, apply: { $0 }, wrap: { nodes in
+            [Node(.fixedSize(horizontal: horizontal, vertical: vertical), nodes)]
+        })
     }
 
     public func safeAreaInset<V: View>(
