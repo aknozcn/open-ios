@@ -168,3 +168,7 @@ public struct WindowGroup<Content: View>: Scene, _SceneContent {
     public var body: Never { fatalError() }
     func _rootView() -> any View { content }
 }
+
+/// Hook for sibling runtime modules (SwiftData): ask for a new frame after
+/// data changed outside `@State`. Not part of the SwiftUI API.
+public func _OIInvalidate() { _OIRuntime.invalidate() }

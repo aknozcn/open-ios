@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory = $true)][string]$App,
     [Parameter(Mandatory = $true)][string]$Out,
     [string]$HostDir = "",
+    [string]$Plugin = "",
     [switch]$SkipRuntime
 )
 $ErrorActionPreference = 'Stop'
@@ -17,6 +18,11 @@ $ver = (Split-Path $root -Leaf) -replace '\+.*$', ''
 $sdk = Join-Path $base "Platforms\$ver\Windows.platform\Developer\SDKs\Windows.sdk"
 $target = 'x86_64-unknown-windows-msvc'
 $HostDir = (Resolve-Path $HostDir).Path
+# The SwiftData macro plugin (cargo build -p openios-macros). Loaded only when it
+# exists; it is only asked to expand when a module or the app uses @Model & co.
+if (-not $Plugin) { $Plugin = Join-Path $HostDir 'openios-macros.exe' }
+$pluginFlags = @()
+if (Test-Path $Plugin) { $pluginFlags = @('-load-plugin-executable', "$((Resolve-Path $Plugin).Path)#SwiftDataMacros") }
 New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
 $inc = Join-Path $PSScriptRoot 'Sources\COpenIOSHost\include'
@@ -34,14 +40,20 @@ foreach ($m in $modules) {
     # An object plus llvm-lib: swiftc's own static-library step needs MSVC link.exe on PATH.
     & $swiftc -target $target -sdk $sdk -parse-as-library -wmo -static -module-name $m -emit-module `
         -emit-module-path "$Out\$m.swiftmodule" -c -o "$Out\$m.obj" `
-        -I $Out -I $inc -Xcc "-I$inc" $srcs
+        -I $Out -I $inc -Xcc "-I$inc" @pluginFlags $srcs
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     & (Join-Path (Split-Path $swiftc) 'llvm-lib.exe') "/OUT:$Out\$m.lib" "$Out\$m.obj"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 $runtimeMs = $sw.ElapsedMilliseconds
 $sw.Restart()
-& $swiftc -target $target -sdk $sdk -parse-as-library -module-name App -I $Out -I $inc -Xcc "-I$inc" `
+# Apple's SwiftUI re-exports Foundation, CoreGraphics and UIKit, so an app that only
+# imports SwiftUI may use their types. Mirror that for the app (not for the runtime).
+$implicit = @()
+foreach ($m in 'Foundation', 'CoreGraphics', 'UIKit') {
+    if ($m -eq 'Foundation' -or $modules -contains $m) { $implicit += @('-Xfrontend', '-import-module', '-Xfrontend', $m) }
+}
+& $swiftc -target $target -sdk $sdk -parse-as-library -module-name App -I $Out -I $inc -Xcc "-I$inc" @implicit @pluginFlags `
     -static -L $Out @($libs | ForEach-Object { "-Xlinker"; $_ }) -Xlinker $hostLib $App -o "$Out\app.exe"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $appMs = $sw.ElapsedMilliseconds

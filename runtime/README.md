@@ -10,6 +10,24 @@ This is a **preview approximation**, not Apple's iOS Simulator and not
 real SwiftUI. Only a tiny API subset exists today (App, WindowGroup,
 VStack, HStack, Text, Button, Spacer, `@State`, a few modifiers).
 
+## Framework stubs
+
+`modules.txt` also lists stub modules for the Apple frameworks an app imports
+(UIKit, AVFoundation, AVKit, Speech, StoreKit, Photos, NaturalLanguage,
+CoreGraphics, CoreMedia, CoreVideo, QuartzCore, UniformTypeIdentifiers) plus
+`FoundationCompat` (Foundation API missing on Windows, such as
+`String(localized:)`). They exist so an app type-checks and links, not to
+emulate iOS. Pure computation is real (`CGAffineTransform`, `CMTime`, `UTType`
+hierarchy, pixel buffers). Hardware and services are inert: no camera,
+microphone, speech model, App Store or photo library exists, authorization is
+reported as denied, and operations fail with `OpenIOSStubError`. Each stub
+logs once to stderr, and key types expose `isOpenIOSSimulatorStub`.
+`@objc` and `#selector` cannot compile on Windows, so code using them (key
+commands, display links) still fails to build.
+
+`build.ps1` and `compat.ps1` import Foundation, CoreGraphics and UIKit
+implicitly into the app, as Apple's SwiftUI re-exports them.
+
 Build and run the spike: `powershell -ExecutionPolicy Bypass -File runtime/build.ps1`.
 The end-to-end test lives in `crates/openios-sim-host/tests/e2e.rs`.
 
