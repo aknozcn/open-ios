@@ -248,6 +248,9 @@ pub struct Builder {
     out: PathBuf,
     mode: BuildMode,
     jobs: usize,
+    /// `-load-plugin-executable ...`: the SwiftData macros (empty if the
+    /// plugin cannot be set up; an app without `@Model` does not need it).
+    plugin: Vec<OsString>,
 }
 
 impl Builder {
@@ -265,6 +268,11 @@ impl Builder {
             out: plain(&out),
             mode,
             jobs: std::thread::available_parallelism().map_or(4, std::num::NonZero::get),
+            plugin: crate::build::plugin::locate(std::env::var_os(
+                crate::build::plugin::PLUGIN_VAR,
+            ))
+            .map(|path| crate::build::plugin::swiftc_flags(&path))
+            .unwrap_or_default(),
         }
     }
 
@@ -304,6 +312,24 @@ impl Builder {
             "-Xcc".into(),
             format!("-I{}", inc.display()).into(),
         ]
+        .into_iter()
+        .chain(self.plugin.iter().cloned())
+        .collect()
+    }
+
+    /// Apple's SwiftUI re-exports Foundation, CoreGraphics and UIKit, so an app
+    /// that only imports SwiftUI may use their types: the same for the app.
+    fn implicit_imports(&self) -> Result<Vec<OsString>, SimBuildError> {
+        let modules = self.modules()?;
+        let mut flags = vec![OsString::from("-D"), OsString::from("DEBUG")];
+        for module in ["Foundation", "CoreGraphics", "UIKit"] {
+            if module == "Foundation" || modules.iter().any(|m| m == module) {
+                flags.extend(
+                    ["-Xfrontend", "-import-module", "-Xfrontend", module].map(OsString::from),
+                );
+            }
+        }
+        Ok(flags)
     }
 
     /// Key of module `name`: compiler, header, sources and the key before it.
@@ -401,6 +427,7 @@ impl Builder {
         }
         let exe = self.out.join(format!("{name}.exe"));
         let mut args = self.common("App");
+        args.extend(self.implicit_imports()?);
         args.extend(["-static", "-L"].map(OsString::from));
         args.push(self.out.clone().into());
         for module in self.modules()? {
@@ -420,8 +447,16 @@ impl Builder {
             }
             _ => args.push("-wmo".into()),
         }
+        // The driver drops its incremental state when the command line differs,
+        // `-o` included (measured: "different arguments were passed"). Link to
+        // one fixed name and copy the result to `exe`, which is a new file for
+        // every build because the old app may still be running its own.
+        let linked = match mode {
+            BuildMode::Incremental => self.out.join("incremental").join("app-linked.exe"),
+            _ => exe.clone(),
+        };
         args.push("-o".into());
-        args.push(exe.clone().into());
+        args.push(linked.clone().into());
         let sources: Vec<OsString> = files.iter().map(|f| plain(f).into()).collect();
         let sources = self.maybe_response_file(&args, sources)?;
         args.extend(sources);
@@ -430,6 +465,11 @@ impl Builder {
         let diagnostics = parse_diagnostics(&log);
         if !output.status.success() {
             return Err(SimBuildError::Failed { diagnostics, log });
+        }
+        if linked != exe {
+            std::fs::copy(&linked, &exe).map_err(|e| {
+                SimBuildError::Setup(format!("cannot copy the app to {}: {e}", exe.display()))
+            })?;
         }
         copy_if_newer(&host_dll, &self.out.join("openios_sim_host.dll"));
         Ok(BuildReport {
@@ -538,7 +578,9 @@ fn write_output_file_map(dir: &Path, files: &[PathBuf]) -> Result<PathBuf, SimBu
         let base = dir.join(format!("{index}-{stem}"));
         let with = |ext: &str| slash(&PathBuf::from(format!("{}{ext}", base.display())));
         map.insert(
-            slash(file),
+            // Must read like the source arguments (no `\?\` prefix), or the
+            // driver finds no entry for its input and does not build incrementally.
+            slash(&plain(file)),
             serde_json::json!({
                 "object": with(".o"),
                 "swift-dependencies": with(".swiftdeps"),
@@ -571,6 +613,20 @@ fn copy_if_newer(from: &Path, to: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_file_map_keys_read_like_the_source_arguments() {
+        let dir = std::env::temp_dir().join(format!("openios-ofm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // A canonical path starts with `\\?\`; the compiler is given it without.
+        let files = [PathBuf::from(r"\\?\C:\proj\A.swift")];
+        let map = write_output_file_map(&dir, &files).unwrap();
+        let text = std::fs::read_to_string(map).unwrap();
+        let map: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert!(map.get("C:/proj/A.swift").is_some(), "{text}");
+        assert!(map.get("").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn parses_compiler_messages() {

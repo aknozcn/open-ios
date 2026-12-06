@@ -68,12 +68,97 @@ and commit the schema, `src/wire/generated.rs` and `SceneWire.swift` together.
 
 `openios live <project> --run` watches a project folder and, on every save,
 compiles the app against these runtime modules (`crates/openios-cli/src/sim_build.rs`,
-the Rust port of `build.ps1`) and relaunches it in a new window at the same
-position. Runtime modules are cached by a hash of their sources and rebuilt
-only when those change; the app is built whole-module below 16 files and
-incrementally above. `state.json` in `.openios-live/` reports `mode`
-(`preview` or `run`), `build_ms` and the compiler diagnostics. State inside the
-app is lost on every relaunch. This is a simulator build, not an iOS app.
+the Rust port of `build.ps1`; sources go through the Rust port of `adapt.ps1`
+first, see `adapt.rs`). Runtime modules are cached by a hash of their sources
+and rebuilt only when those change; the app is built whole-module below 16
+files and incrementally above. `state.json` in `.openios-live/` reports `mode`
+(`preview` or `run`), `build_ms`, the compiler diagnostics, the app's notes and
+how much state was kept. This is a simulator build, not an iOS app.
+
+### Two processes
+
+`openios live` owns the window, the banners and the rasterizer. The compiled
+app is a separate process that is restarted on every successful build. It
+sends the engine's `DisplayList` frames, its notes and its state reports to
+`openios live` and receives pointer events, typed text and requests back. The
+protocol and its codec are in `crates/openios-engine/src/pipe.rs` (the engine
+crate, so a headless host can loop the same messages back in-process). Every
+message is an 8-byte header (`u32` length, `u16` type, `u16` reserved) and a
+body; every field is bounds-checked, and bytes that do not decode are an error,
+never a panic. The transport is a TCP connection on `127.0.0.1` (port chosen
+by the OS) with a one-time token the app must present in its hello
+(`OPENIOS_SIM_PIPE`, `OPENIOS_SIM_PIPE_TOKEN`), not a named pipe: the app's
+own stdout and stderr stay free for `print`, and they go to `app.log` in the
+state folder. Without these variables an app opens its own window or, with
+`OPENIOS_SIM_HEADLESS=1`, runs without one (tests and screenshots), as before.
+
+What the protocol fixes now, so that scrolling and animation (a later phase)
+are not a breaking change:
+
+- Both sides start with a `Hello{proto, engine_build}`. A different protocol
+  number or engine build ends the connection with a banner ("rebuild the app
+  with this openios"); there is no partial compatibility.
+- A `Frame{seq, time_us, flags, sections[]}` carries tagged sections. Only
+  `DLST` (the display list) is filled today; `SCRL`, `ANIM` and `HITS` are
+  reserved tags, and a window skips a section it does not know. Message
+  numbers for a scroll request, a wheel event, a key, a time tick and a
+  settled scroll offset are reserved and refused until they exist.
+- The window process keeps the last decoded display list and draws it through
+  one path, compose, rasterize, banner (`Session::redraw_app` and
+  `Session::compose` in `live.rs`). Today compose is the list as it is; a redraw
+  timer can run the same path without the app (`Session::wants_redraw`, always
+  false today).
+- The pointer is forwarded raw: down, move, up and cancel, each with a
+  sequence number and a timestamp. The control channel's `tap` is a down and an
+  up through the same path as a real click.
+- Every timestamp is the window process's clock (microseconds). The app echoes
+  the time of the input a frame answers to in `Frame.time_us`; it never reads a
+  clock of its own for what is on screen.
+- The app's pipe reader runs on its own thread and may lock the host scene
+  (a layout dump is answered there). Only events that can run user closures
+  (pointer, text, save, close) hop to the Swift main thread.
+
+While a build runs the window shows the instant preview of the saved file
+(approximate, not iOS) and the old app keeps running. When the build works the
+old app writes its state snapshot, the new app starts and restores it, and the
+old app ends only after the new one has sent its first frame; the window never
+closes in between. When the build fails the old app stays on screen with the
+compiler errors in a banner and still takes input.
+
+### State across a restart
+
+Before it is replaced, the app writes `app-state/snapshot.json` (in the state
+folder): the `Codable` values of `@State` properties, keyed by identity path,
+property name and type name. Navigation paths and tab selections are kept when
+the app holds them in `@State` (`NavigationPath` is `Codable`). The new app
+gives each value back to the property that matches and reports how many
+matched and how many could not be kept (the view was renamed, moved or removed;
+the banner says so for a few seconds). Values that are not `Codable` (an
+`@Observable` model, a class) are not stored and are counted as skipped. The
+SwiftData stand-in keeps its store in `app-state/swiftdata/`. Entries carry a
+kind (`state` today; `scroll` is reserved for settled scroll offsets, keyed by
+identity path alone) and never a node id. Scroll offsets are not saved: nothing
+scrolls yet. A live session starts without the state of an earlier one.
+
+### Control channel
+
+`openios live <project> --run --control` reads one JSON object per line from
+stdin and answers with one JSON object per line on stdout (`--no-window` makes
+it work without a display):
+
+| command | effect |
+| --- | --- |
+| `{"cmd":"tap","x":100,"y":200}` | press and release at that point (device points), answers when the app has drawn the result |
+| `{"cmd":"type","text":"hi"}` | keyboard text for the app (no text field takes keyboard input yet; the app notes that it ignored it) |
+| `{"cmd":"dump"}` | the layout JSON of the frame on screen |
+| `{"cmd":"screenshot","path":"shot.png"}` | the pixels of the window as a PNG |
+| `{"cmd":"state"}` | the content of `state.json` |
+| `{"cmd":"wait","phase":"running","after_seq":3}` | answers when the run reaches that phase after render number 3 |
+| `{"cmd":"quit"}` | ends the session |
+
+`id` is echoed in the answer. The session also ends when stdin closes. The
+MCP tool `live_state` returns the same `state.json` (and optionally the
+picture) of a running session to an agent.
 
 ## SwiftUI surface
 

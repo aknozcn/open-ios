@@ -1,3 +1,4 @@
+import COpenIOSHost
 import Foundation
 
 // Environment, state identity, lifecycle and the dynamic property wrappers.
@@ -16,6 +17,8 @@ enum _OIContext {
     nonisolated(unsafe) static var counters: [Int] = [0]
     /// Persistent @State boxes by view identity.
     nonisolated(unsafe) static var store: [String: [AnyObject]] = [:]
+    /// The property label of each box in `store` (for the restart snapshot).
+    nonisolated(unsafe) static var storeLabels: [String: [String]] = [:]
     /// One-shot markers (onAppear, task) and remembered values (onChange).
     nonisolated(unsafe) static var once: Set<String> = []
     nonisolated(unsafe) static var memory: [String: Any] = [:]
@@ -56,6 +59,7 @@ enum _OIContext {
     /// Forgets the state and one-shot markers of every view under `prefix`.
     static func drop(prefix: String) {
         store = store.filter { !$0.key.hasPrefix(prefix) }
+        storeLabels = storeLabels.filter { !$0.key.hasPrefix(prefix) }
         once = once.filter { !$0.hasPrefix(prefix) }
         memory = memory.filter { !$0.key.hasPrefix(prefix) }
     }
@@ -87,7 +91,7 @@ enum _OIContext {
         let index = counters[counters.count - 1]
         counters[counters.count - 1] = index + 1
         counters.append(0)
-        path += "/\(index).\(UInt(bitPattern: ObjectIdentifier(type(of: view)).hashValue))"
+        path += "/\(index).\(_OIState.typeTag(type(of: view)))"
         self.env = env
         return saved
     }
@@ -118,6 +122,11 @@ enum _OIContext {
         guard !notes.contains(line) else { return }
         notes.append(line)
         FileHandle.standardError.write(Data("note: \(kind): \(detail)\n".utf8))
+        // Under `openios live` the window process lists it too.
+        if let host = _OIRuntime.host {
+            let bytes = Array(line.utf8)
+            _ = bytes.withUnsafeBufferPointer { oi_host_note(host, $0.baseAddress, $0.count) }
+        }
     }
 
     /// Re-links @State boxes and binds @Environment values of a freshly built view.
@@ -127,6 +136,7 @@ enum _OIContext {
         let type = ObjectIdentifier(Swift.type(of: view))
         if plainTypes.contains(type) { return }
         var boxes = store[path] ?? []
+        var labels = storeLabels[path] ?? []
         var index = 0
         var touched = false
         var found = false
@@ -138,12 +148,24 @@ enum _OIContext {
             guard let stateful = child.value as? _OIStateful else { continue }
             let existing = index < boxes.count ? boxes[index] : nil
             let adopted = stateful._oiAdopt(existing)
-            if index < boxes.count { boxes[index] = adopted } else { boxes.append(adopted) }
+            if index < boxes.count {
+                boxes[index] = adopted
+            } else {
+                boxes.append(adopted)
+                labels.append(child.label ?? "")
+                // A value saved before the restart goes back into the new box.
+                _OIState.claim(path: path, label: child.label ?? "", box: adopted)
+            }
             index += 1
             touched = true
             found = true
         }
-        if touched { store[path] = boxes } else if !found { plainTypes.insert(type) }
+        if touched {
+            store[path] = boxes
+            storeLabels[path] = labels
+        } else if !found {
+            plainTypes.insert(type)
+        }
     }
 }
 

@@ -34,6 +34,8 @@ public final class ModelContainer: @unchecked Sendable {
     init(schema: Schema, configurations: [ModelConfiguration]) {
         self.schema = schema
         self.configurations = configurations
+        // Under `openios live` the saved models of the last run come back.
+        _OIStore.load(into: self)
     }
 
     public convenience init(for schema: Schema, configurations: [ModelConfiguration]) throws {
@@ -58,6 +60,7 @@ public final class ModelContainer: @unchecked Sendable {
     public func erase() {
         stored = []
         snapshots = [:]
+        _OIStore.save(self)
     }
 }
 
@@ -132,6 +135,7 @@ public final class ModelContext: @unchecked Sendable {
         pendingInserts = []
         pendingDeletes = []
         changed = []
+        _OIStore.save(container)
         _OIInvalidate()
     }
 

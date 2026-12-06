@@ -282,7 +282,12 @@ fn initialize_and_tool_list() {
     names.sort_unstable();
     assert_eq!(
         names,
-        ["preview_diagnostics", "preview_layout", "preview_render"]
+        [
+            "live_state",
+            "preview_diagnostics",
+            "preview_layout",
+            "preview_render"
+        ]
     );
     for tool in tools {
         let schema = &tool["inputSchema"];
@@ -298,6 +303,9 @@ fn initialize_and_tool_list() {
         let mut expected = vec!["device", "path", "source", "view"];
         if tool["name"] == "preview_render" {
             expected.insert(2, "scale");
+        }
+        if tool["name"] == "live_state" {
+            expected = vec!["image", "state_dir"];
         }
         let mut properties: Vec<_> = schema["properties"]
             .as_object()
@@ -325,6 +333,47 @@ fn initialize_and_tool_list() {
     let expected = std::fs::read_to_string(&snapshot).expect("read snapshot");
     let expected: Value = serde_json::from_str(&expected).expect("snapshot JSON");
     assert_eq!(result, expected);
+    session.finish();
+}
+
+#[test]
+fn live_state_reads_the_files_of_a_live_session() {
+    let root = hello_root("live-state");
+    let mut session = Session::start(&root);
+
+    // No session has written anything yet.
+    let reply = session.call("live_state", json!({}));
+    assert!(reply.is_error, "{}", reply.text);
+    assert_eq!(reply.envelope["ok"], false);
+
+    let dir = root.join(".openios-live");
+    std::fs::create_dir(&dir).expect("create state dir");
+    std::fs::write(
+        dir.join("state.json"),
+        r#"{"status":"ok","mode":"run","seq":3,"updated_unix_ms":1,"run":{"phase":"running"}}"#,
+    )
+    .expect("write state");
+    std::fs::write(dir.join("screen.png"), b"PNG fake").expect("write screen");
+    let before = listing(&dir);
+
+    let reply = session.call("live_state", json!({}));
+    assert!(!reply.is_error, "{}", reply.text);
+    assert_eq!(reply.blocks.len(), 1);
+    assert_eq!(reply.envelope["ok"], true);
+    assert_eq!(reply.envelope["state"]["mode"], "run");
+    assert_eq!(reply.envelope["state"]["run"]["phase"], "running");
+    assert!(reply.envelope["age_ms"].as_u64().is_some());
+
+    let reply = session.call("live_state", json!({"image": true}));
+    assert_eq!(reply.blocks.len(), 2);
+    assert_eq!(reply.blocks[1]["type"], "image");
+
+    // Only inside the server root, and never UNC or device paths.
+    for dir in ["..", r"\\server\share", "NUL"] {
+        let reply = session.call("live_state", json!({"state_dir": dir}));
+        assert!(reply.is_error, "{dir}: {}", reply.text);
+    }
+    assert_eq!(listing(&dir), before, "the tool never writes");
     session.finish();
 }
 

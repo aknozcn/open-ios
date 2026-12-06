@@ -10,7 +10,10 @@ typedef struct OiDevice {
   float width_pt, height_pt, scale, safe_top, safe_bottom;
 } OiDevice;
 
-/* kind: 1 = pointer down, 2 = pointer up, 9 = close requested. Runs on the window thread. */
+/* kind: 1 = pointer down, 2 = pointer up, 3 = pointer move, 9 = close requested.
+ * Only when this app was started by `openios live` (oi_host_piped): 20 = write the
+ * state snapshot and exit, 21 = typed text is waiting (oi_host_take_text).
+ * Runs on the window thread (or the pipe reader thread). */
 typedef void (*OiEventFn)(uint32_t kind, float x, float y, void *ctx);
 
 int32_t oi_device_default(OiDevice *out);
@@ -56,5 +59,17 @@ size_t oi_scene_dump(OiHost *host, uint8_t *buf, size_t cap);
 uint64_t oi_scene_input(OiHost *host, uint32_t kind, float x, float y, float dx, float dy);
 int32_t oi_scene_scroll_to(OiHost *host, uint64_t id, float x, float y);
 int32_t oi_scene_scroll_offset(OiHost *host, uint64_t id, float *out);
+
+/* Under `openios live` (OPENIOS_SIM_PIPE set): frames go to that process as display
+ * lists and input comes back through the event callback. The window belongs to it. */
+int32_t oi_host_piped(OiHost *host);
+/* One more input event was fully handled (and its frame sent). -5 when not piped. */
+int32_t oi_host_ack_input(OiHost *host);
+/* phase 0: values restored at launch; phase 1: values saved before exit. */
+int32_t oi_host_report_state(OiHost *host, uint32_t phase, uint32_t kept, uint32_t lost, uint32_t skipped);
+/* One runtime note line to the window process. */
+int32_t oi_host_note(OiHost *host, const uint8_t *text, size_t len);
+/* Oldest typed text: returns its full length, copies it (and removes it) only if it fits. */
+size_t oi_host_take_text(OiHost *host, uint8_t *buf, size_t cap);
 
 #endif

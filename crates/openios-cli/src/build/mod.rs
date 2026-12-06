@@ -9,7 +9,7 @@ mod catalog;
 mod infokeys;
 mod package;
 mod pbxproj;
-mod plugin;
+pub(crate) mod plugin;
 mod rewrite;
 mod scrub;
 mod stage;
