@@ -9,6 +9,7 @@ mod mcp;
 mod output;
 mod preview;
 mod report;
+mod run;
 mod sign;
 mod sign_test;
 mod watch;
@@ -55,6 +56,8 @@ enum Command {
     Sign(sign::SignArgs),
     /// Install a signed .ipa on a USB-connected iPhone
     Install(install::InstallArgs),
+    /// Build, sign, install and start an app on a USB-connected iPhone
+    Run(run::RunArgs),
     /// Set up the App Store Connect account used for signing
     #[command(subcommand)]
     Signing(SigningCommand),
@@ -82,6 +85,7 @@ fn main() -> anyhow::Result<ExitCode> {
         Command::Build(args) => build::run(&args),
         Command::Sign(args) => sign::run(&args),
         Command::Install(args) => install::run(&args),
+        Command::Run(args) => run::run(&args),
         Command::Signing(SigningCommand::Setup(args)) => sign::setup(&args),
         Command::Devices { json } => devices::run(json),
         Command::Mcp { root } => mcp::run(root),

@@ -8,6 +8,7 @@ mod check;
 pub mod devices;
 mod install;
 mod jwt;
+mod launch;
 mod profile;
 mod provision;
 mod sign;
@@ -21,10 +22,14 @@ pub use account::{
 pub use asc::{AscClient, AscError, DEFAULT_BASE};
 pub use check::{check_app, Problem, Report};
 pub use install::{
-    install_ipa, map_install_error, select_device, Candidate, InstallError, Progress,
-    DEVELOPER_MODE_PATH,
+    connected_udid, install_ipa, map_install_error, select_device, Candidate, InstallError,
+    Progress, DEVELOPER_MODE_PATH,
 };
 pub use jwt::{Jwt, JwtError};
+pub use launch::{
+    ios_major, launch_app, launch_app_following, map_launch_error, Ended, LaunchError, Launched,
+    TRUST_PROFILE_PATH,
+};
 pub use profile::{Profile, ProfileError};
 pub use provision::{
     generate_rsa_key, make_csr, provision, Actions, KeyGen, Outcome, ProvisionError, Provisioned,

@@ -9,6 +9,7 @@ use std::path::Path;
 use idevice::installation_proxy::InstallationProxyClient;
 use idevice::lockdown::LockdownClient;
 use idevice::provider::IdeviceProvider;
+use idevice::provider::UsbmuxdProvider;
 use idevice::usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdDevice};
 use idevice::{afc::opcode::AfcFopenMode, afc::AfcClient, amfi::AmfiClient};
 use idevice::{IdeviceError, IdeviceService};
@@ -24,11 +25,24 @@ const CHUNK: usize = 1024 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Progress {
     Connecting,
-    Device { udid: String },
+    Device {
+        udid: String,
+    },
     DeveloperModeOff,
-    Uploading { percent: u8 },
-    Installing { percent: u8 },
+    Uploading {
+        percent: u8,
+    },
+    Installing {
+        percent: u8,
+    },
     Done,
+    /// The app is being started (see `launch_app`).
+    Launching {
+        bundle_id: String,
+    },
+    Launched {
+        pid: u32,
+    },
 }
 
 impl fmt::Display for Progress {
@@ -38,11 +52,13 @@ impl fmt::Display for Progress {
             Self::Device { udid } => write!(f, "Found iPhone {udid}."),
             Self::DeveloperModeOff => write!(
                 f,
-                "Developer Mode is off on the phone. The app will not open until you turn it on: {DEVELOPER_MODE_PATH} Trying the install anyway."
+                "Developer Mode is off on the phone. The app will not open until you turn it on: {DEVELOPER_MODE_PATH} Trying anyway."
             ),
             Self::Uploading { percent } => write!(f, "Uploading to the phone: {percent}%"),
             Self::Installing { percent } => write!(f, "Installing on the phone: {percent}%"),
             Self::Done => write!(f, "Installed. Tap the icon on the phone."),
+            Self::Launching { bundle_id } => write!(f, "Starting {bundle_id} on the phone..."),
+            Self::Launched { pid } => write!(f, "Started (process {pid})."),
         }
     }
 }
@@ -117,7 +133,7 @@ pub fn select_device(devices: &[Candidate], udid: Option<&str>) -> Result<Candid
 }
 
 /// Turns a failure after the first connection into a plain error.
-fn classify(e: &IdeviceError) -> InstallError {
+pub(crate) fn classify(e: &IdeviceError) -> InstallError {
     let text = e.to_string();
     let detail = format!("{e:?}");
     if matches!(e, IdeviceError::DeviceLocked) || detail.contains("PasswordProtected") {
@@ -230,16 +246,8 @@ pub fn install_ipa(
     runtime.block_on(run(&bytes, &name, udid, progress))
 }
 
-async fn run(
-    bytes: &[u8],
-    name: &str,
-    udid: Option<&str>,
-    progress: impl FnMut(Progress),
-) -> Result<(), InstallError> {
-    let progress = RefCell::new(progress);
-    let say = |p: Progress| (progress.borrow_mut())(p);
-
-    say(Progress::Connecting);
+/// Finds the USB device `udid` names, or the only one connected.
+async fn pick_device(udid: Option<&str>) -> Result<(UsbmuxdAddr, UsbmuxdDevice), InstallError> {
     let addr = UsbmuxdAddr::from_env_var()
         .map_err(|e| InstallError::Device(format!("USBMUXD_SOCKET_ADDRESS is invalid: {e}")))?;
     let mut mux = addr
@@ -257,9 +265,42 @@ async fn run(
         .collect();
     let chosen = select_device(&usb, udid)?;
     let device = devices
-        .iter()
+        .into_iter()
         .find(|d| d.device_id == chosen.device_id)
         .ok_or(InstallError::NoDevice)?;
+    Ok((addr, device))
+}
+
+/// The UDID of the USB device `udid` names, or of the only one connected.
+/// It only asks usbmuxd; the phone itself is not contacted.
+pub fn connected_udid(udid: Option<&str>) -> Result<String, InstallError> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| InstallError::Device(e.to_string()))?;
+    runtime.block_on(pick_device(udid)).map(|(_, d)| d.udid)
+}
+
+/// A USB connection that passed the lockdown checks.
+pub(crate) struct Connected {
+    pub provider: UsbmuxdProvider,
+    pub udid: String,
+    /// `ProductVersion`, for example "17.4.1".
+    pub ios_version: String,
+}
+
+/// Connects to the chosen USB device and opens a lockdown session with the
+/// existing pair record (never creates one). A locked phone fails here.
+pub(crate) async fn connect(
+    udid: Option<&str>,
+    say: &dyn Fn(Progress),
+) -> Result<Connected, InstallError> {
+    say(Progress::Connecting);
+    let (addr, device) = pick_device(udid).await?;
+    let chosen = Candidate {
+        udid: device.udid.clone(),
+        device_id: device.device_id,
+    };
     say(Progress::Device {
         udid: chosen.udid.clone(),
     });
@@ -278,10 +319,11 @@ async fn run(
         .await
         .map_err(|e| classify(&e))?;
     // A locked phone answers here, before any upload.
-    lockdown
+    let version = lockdown
         .get_value(Some("ProductVersion"), None)
         .await
         .map_err(|e| classify(&e))?;
+    let ios_version = version.as_string().unwrap_or_default().to_owned();
 
     // Developer Mode: read-only; unreadable means unknown, so say nothing.
     if let Ok(mut amfi) = AmfiClient::connect(&provider).await {
@@ -289,6 +331,22 @@ async fn run(
             say(Progress::DeveloperModeOff);
         }
     }
+    Ok(Connected {
+        provider,
+        udid: chosen.udid,
+        ios_version,
+    })
+}
+
+async fn run(
+    bytes: &[u8],
+    name: &str,
+    udid: Option<&str>,
+    progress: impl FnMut(Progress),
+) -> Result<(), InstallError> {
+    let progress = RefCell::new(progress);
+    let say = |p: Progress| (progress.borrow_mut())(p);
+    let Connected { provider, .. } = connect(udid, &say).await?;
 
     // Upload.
     let mut afc = AfcClient::connect(&provider)
