@@ -1,2 +1,18 @@
 # Build order of the runtime modules (one folder per module under Sources/).
+# A module may only import modules listed above it.
 SwiftUI
+SwiftData
+# Framework stubs: compile against an app, behave inertly (see runtime/README.md).
+FoundationCompat
+CoreGraphics
+CoreMedia
+CoreVideo
+QuartzCore
+UniformTypeIdentifiers
+NaturalLanguage
+AVFoundation
+AVKit
+Photos
+Speech
+StoreKit
+UIKit
