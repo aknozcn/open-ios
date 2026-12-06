@@ -29,7 +29,7 @@ pub enum Kind {
 
 impl Kind {
     /// What the extension of `-o` asks for.
-    fn of(output: &Path) -> Option<Self> {
+    pub fn of(output: &Path) -> Option<Self> {
         let extension = output.extension()?;
         if extension.eq_ignore_ascii_case("app") {
             Some(Self::App)
@@ -76,9 +76,25 @@ fn unsupported(file: &str, message: String) -> Diagnostic {
     Diagnostic::file_error(BUNDLE_UNSUPPORTED, file, message)
 }
 
+/// Values an Xcode project supplies where the arguments give none.
+#[derive(Default)]
+pub struct Defaults {
+    pub id: Option<String>,
+    pub version: Option<String>,
+    pub build: Option<String>,
+}
+
 /// The packaging the arguments ask for, checked before anything is built.
 pub fn options(args: &BuildArgs) -> Result<Option<Options>, Diagnostic> {
-    let output = args.output.as_deref();
+    options_for(args, args.output.as_deref(), Defaults::default())
+}
+
+/// [`options`] for an output that is not necessarily `-o`, with defaults.
+pub fn options_for(
+    args: &BuildArgs,
+    output: Option<&Path>,
+    defaults: Defaults,
+) -> Result<Option<Options>, Diagnostic> {
     let Some((output, kind)) = output.and_then(|o| Some((o, Kind::of(o)?))) else {
         let flags = [
             ("--bundle-id", args.bundle_id.is_some()),
@@ -93,7 +109,7 @@ pub fn options(args: &BuildArgs) -> Result<Option<Options>, Diagnostic> {
             )),
         };
     };
-    let Some(id) = args.bundle_id.clone() else {
+    let Some(id) = args.bundle_id.clone().or(defaults.id) else {
         let message = "a .app or .ipa needs --bundle-id, such as com.example.app".to_string();
         return Err(unsupported(&output.display().to_string(), message));
     };
@@ -103,8 +119,8 @@ pub fn options(args: &BuildArgs) -> Result<Option<Options>, Diagnostic> {
     Ok(Some(Options {
         kind,
         id,
-        version: args.app_version.clone().unwrap_or(DEFAULT_VERSION.into()),
-        build: args.build_number.clone().unwrap_or(DEFAULT_BUILD.into()),
+        version: (args.app_version.clone().or(defaults.version)).unwrap_or(DEFAULT_VERSION.into()),
+        build: (args.build_number.clone().or(defaults.build)).unwrap_or(DEFAULT_BUILD.into()),
     }))
 }
 
@@ -263,6 +279,57 @@ pub struct Contents<'a> {
     pub sdk_version: &'a str,
     /// Resource folders, placed at the root of the app.
     pub resources: &'a [PathBuf],
+    /// Set for an Xcode project build.
+    pub project: Option<ProjectParts>,
+}
+
+/// What an Xcode project build adds to the app.
+pub struct ProjectParts {
+    /// The project's Info.plist with its variables expanded, if it has one.
+    pub info: Option<plist::Dictionary>,
+    /// `UIDeviceFamily` for the Info.plist if it has none.
+    pub device_family: Vec<u32>,
+    /// Resource files by their path in the app.
+    pub files: Vec<(String, Vec<u8>)>,
+}
+
+/// The project's Info.plist plus the keys Xcode always adds; the executable
+/// name is always ours.
+fn project_info_plist(
+    mut info: plist::Dictionary,
+    options: &Options,
+    name: &str,
+    sdk_version: &str,
+    minimum: &str,
+    family: &[u32],
+) -> Result<Vec<u8>, Diagnostic> {
+    use plist::Value::{Array, Integer, String as Text};
+    let text = |s: &str| Text(s.to_string());
+    let mut missing = |key: &str, value: plist::Value| {
+        if !info.contains_key(key) {
+            info.insert(key.to_string(), value);
+        }
+    };
+    missing("CFBundleDevelopmentRegion", text("en"));
+    missing("CFBundleIdentifier", text(&options.id));
+    missing("CFBundleInfoDictionaryVersion", text("6.0"));
+    missing("CFBundleName", text(name));
+    missing("CFBundlePackageType", text("APPL"));
+    missing("CFBundleShortVersionString", text(&options.version));
+    missing("CFBundleVersion", text(&options.build));
+    missing("CFBundleSupportedPlatforms", Array(vec![text("iPhoneOS")]));
+    missing("DTPlatformName", text("iphoneos"));
+    missing("DTPlatformVersion", text(sdk_version));
+    missing("DTSDKName", text(&format!("iphoneos{sdk_version}")));
+    missing("MinimumOSVersion", text(minimum));
+    let family = family.iter().map(|n| Integer((*n).into())).collect();
+    missing("UIDeviceFamily", Array(family));
+    info.insert("CFBundleExecutable".to_string(), text(name));
+    let mut bytes = Vec::new();
+    plist::Value::Dictionary(info)
+        .to_writer_xml(&mut bytes)
+        .map_err(|e| internal(format!("cannot write Info.plist: {e}")))?;
+    Ok(bytes)
 }
 
 fn collect(
@@ -279,12 +346,27 @@ fn collect(
     let minimum = minimum_ios(&contents.executable).ok_or_else(|| {
         internal("the built executable declares no minimum iOS version".to_string())
     })?;
-    let plist = info_plist(options, name, contents.sdk_version, &minimum);
     let mut files = Files::new();
     for dir in contents.resources {
         add_folder(&mut files, dir, log)?;
     }
-    files.insert(INFO.to_string(), plist.into_bytes());
+    let mut plist = info_plist(options, name, contents.sdk_version, &minimum).into_bytes();
+    if let Some(project) = contents.project {
+        for (path, data) in project.files {
+            if reserved.iter().any(|r| r.eq_ignore_ascii_case(&path)) {
+                let message =
+                    format!("resource {path} is skipped: the app's own file has that name");
+                stage::report(log, &stage::warning("OI2102", Path::new(&path), &message));
+            } else {
+                files.insert(path, data);
+            }
+        }
+        if let Some(info) = project.info {
+            let (sdk, family) = (contents.sdk_version, &project.device_family);
+            plist = project_info_plist(info, options, name, sdk, &minimum, family)?;
+        }
+    }
+    files.insert(INFO.to_string(), plist);
     files.insert(PKG_INFO.to_string(), b"APPL????".to_vec());
     // Compared without case, as the device's file system may.
     let lower = name.to_lowercase();
@@ -503,6 +585,7 @@ mod tests {
             executable: macho(2),
             sdk_version: "27.1",
             resources,
+            project: None,
         }
     }
 
@@ -514,6 +597,47 @@ mod tests {
         }
         let line = ["build", "a.swift"].iter().chain(line);
         <Line as clap::Parser>::try_parse_from(line).unwrap().build
+    }
+
+    #[test]
+    fn project_info_keeps_its_keys_and_gains_the_missing_ones() {
+        let mut info = plist::Dictionary::new();
+        info.insert("CFBundleExecutable".into(), "wrong".into());
+        info.insert("CFBundleIdentifier".into(), "com.theirs".into());
+        info.insert("MinimumOSVersion".into(), "15.0".into());
+        let parts = ProjectParts {
+            info: Some(info),
+            device_family: vec![1, 2],
+            files: vec![
+                ("data.json".into(), b"{}".to_vec()),
+                ("Info.plist".into(), vec![]),
+            ],
+        };
+        let mut c = contents("Demo", &[]);
+        c.project = Some(parts);
+        let mut log = Vec::new();
+        let files = collect(&options(Kind::App), c, &mut log).unwrap();
+        assert!(String::from_utf8(log).unwrap().contains("warning[OI2102]"));
+        assert_eq!(files["data.json"], b"{}");
+        let info = plist::Value::from_reader(io::Cursor::new(&files["Info.plist"])).unwrap();
+        let info = info.into_dictionary().unwrap();
+        let get = |key: &str| {
+            info.get(key)
+                .and_then(|v| v.as_string())
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(get("CFBundleExecutable"), "Demo");
+        assert_eq!(get("CFBundleIdentifier"), "com.theirs");
+        assert_eq!(get("MinimumOSVersion"), "15.0");
+        assert_eq!(get("DTPlatformName"), "iphoneos");
+        assert_eq!(get("CFBundleShortVersionString"), "2.1");
+        let family = info
+            .get("UIDeviceFamily")
+            .and_then(|v| v.as_array())
+            .unwrap();
+        assert_eq!(family.len(), 2);
+        assert!(info.get("CFBundleSupportedPlatforms").is_some());
     }
 
     #[test]

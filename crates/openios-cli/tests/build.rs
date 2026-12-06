@@ -331,3 +331,69 @@ fn builds_the_package_into_an_unsigned_ipa() {
         }
     }
 }
+
+const XCODEPROJ: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/xcodeproj");
+
+#[test]
+fn an_xcode_project_needs_a_bundle_id_only_if_it_has_none_and_refuses_package_flags() {
+    let (out, text) = run(openios()
+        .arg(XCODEPROJ)
+        .arg("--release")
+        .env_remove("OPENIOS_SDK"));
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text.contains("error[OI9008]") && text.contains("--release"),
+        "{text}"
+    );
+    let (out, text) = run(openios()
+        .arg(XCODEPROJ)
+        .args(["--target", "Nope"])
+        .env_remove("OPENIOS_SDK"));
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text.contains("error[OI2101]") && text.contains("no target 'Nope'"),
+        "{text}"
+    );
+    let (out, text) = run(openios().arg(XCODEPROJ).env_remove("OPENIOS_SDK"));
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text.contains("error[OI9006]"), "{text}");
+}
+
+#[test]
+fn builds_an_xcode_project_into_an_app() {
+    if !have_sdk() {
+        return;
+    }
+    let dir = scratch("build-xcodeproj");
+    let app = dir.join("Demo.app");
+    let (out, text) = run(openios().arg(XCODEPROJ).arg("-o").arg(&app));
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(text.contains("warning[OI2102]"), "{text}");
+    let bytes = std::fs::read(app.join("Demo App")).expect("read executable");
+    assert_eq!(word(&bytes, 4), 0x0100_000c, "arm64");
+    let info = std::fs::read_to_string(app.join("Info.plist")).expect("read plist");
+    assert!(info.contains("com.example.Demo-App") && info.contains("<string>2.1</string>"));
+    assert!(info.contains("iPhoneOS") && !info.contains("$("), "{info}");
+    assert!(app.join("data.json").is_file() && app.join("PrivacyInfo.xcprivacy").is_file());
+    assert!(!app.join("Assets.xcassets").exists());
+}
+
+#[test]
+fn builds_a_swiftdata_app_with_models_queries_and_predicates() {
+    if !have_sdk() {
+        return;
+    }
+    let sample = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/build/Notes.swift"
+    );
+    let output = scratch("build-swiftdata").join("Notes");
+    let (out, text) = run(openios().arg(sample).arg("-o").arg(&output));
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    let bytes = std::fs::read(&output).expect("read executable");
+    assert_eq!(word(&bytes, 4), 0x0100_000c, "arm64");
+    assert!(
+        contains(&bytes, "_SwiftDataNoType"),
+        "the @Model expansion is compiled in"
+    );
+}

@@ -2825,11 +2825,14 @@ dependencies = [
  "clap",
  "notify",
  "openios-deploy",
+ "openios-macros",
  "openios-preview",
+ "plist",
  "rmcp",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "tiny-skia",
  "tokio",
  "tree-sitter",
  "tree-sitter-swift",
@@ -2840,13 +2843,27 @@ name = "openios-deploy"
 version = "0.1.0"
 dependencies = [
  "apple-codesign",
+ "base64 0.22.1",
  "chrono",
  "idevice",
  "plist",
+ "reqwest",
+ "ring",
+ "rsa",
+ "serde",
+ "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
  "x509-certificate",
+]
+
+[[package]]
+name = "openios-macros"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

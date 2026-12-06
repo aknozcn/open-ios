@@ -1,0 +1,46 @@
+{
+ "expandAttachedMacro": {
+  "attributeSyntax": {
+   "kind": "attribute",
+   "location": {
+    "column": 1,
+    "fileID": "App/Item.swift",
+    "fileName": "Sources/Item.swift",
+    "line": 1,
+    "offset": 0
+   },
+   "source": "@_PersistedProperty"
+  },
+  "declSyntax": {
+   "kind": "declaration",
+   "location": {
+    "column": 20,
+    "fileID": "App/Item.swift",
+    "fileName": "Sources/Item.swift",
+    "line": 18,
+    "offset": 373
+   },
+   "source": "\n    var item: Item?"
+  },
+  "discriminator": "$s2T05ChildC4item18_PersistedPropertyfMa_",
+  "lexicalContext": [
+   {
+    "kind": "declaration",
+    "location": {
+     "column": 0,
+     "fileID": "",
+     "fileName": "Sources/Item.swift",
+     "line": 0,
+     "offset": 0
+    },
+    "source": "\n\n@Model\nfinal class Child {}"
+   }
+  ],
+  "macro": {
+   "moduleName": "SwiftDataMacros",
+   "name": "_PersistedProperty",
+   "typeName": "PersistedPropertyMacro"
+  },
+  "macroRole": "accessor"
+ }
+}

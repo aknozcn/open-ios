@@ -320,6 +320,12 @@ pub struct Job<'a> {
     pub sdk: &'a Sdk,
     pub min_ios: &'a str,
     pub module: &'a str,
+    /// More arguments for swiftc, after the module name.
+    pub swiftc_extra: &'a [OsString],
+    /// The SwiftData macro plugin, if it could be provided.
+    pub plugin: Option<&'a Path>,
+    /// The folder of the `FoundationEssentials` shim module, if it was built.
+    pub shim: Option<&'a Path>,
     pub module_cache: &'a Path,
     pub sources: &'a [PathBuf],
     pub object: &'a Path,
@@ -351,10 +357,17 @@ pub fn swiftc_args(job: &Job) -> Vec<OsString> {
             &"-parse-as-library",
             &"-module-name",
             &job.module,
-            &"-wmo",
-            &"-c",
         ],
     );
+    args.extend(job.swiftc_extra.iter().cloned());
+    args.extend(super::plugin::CROSS_IMPORT.iter().map(OsString::from));
+    if let Some(plugin) = job.plugin {
+        args.extend(super::plugin::swiftc_flags(plugin));
+    }
+    if let Some(shim) = job.shim {
+        args.extend(super::plugin::shim_flags(shim));
+    }
+    push(&mut args, &[&"-wmo", &"-c"]);
     args.extend(job.sources.iter().map(|s| s.as_os_str().to_os_string()));
     push(&mut args, &[&"-o", &job.object]);
     args
@@ -562,6 +575,9 @@ pub mod tests {
             sdk: &sdk,
             min_ios: "17.0",
             module: "App1",
+            swiftc_extra: &[],
+            plugin: None,
+            shim: None,
             module_cache: Path::new("/cache"),
             sources: &sources,
             object: Path::new("/main.o"),
@@ -577,8 +593,24 @@ pub mod tests {
         assert_eq!(
             line(swiftc_args(&job)),
             "-target|arm64-apple-ios17.0|-sdk|/s d k|-resource-dir|/res|-module-cache-path|/cache|\
-             -diagnostic-style|llvm|-parse-as-library|-module-name|App1|-wmo|-c|a b.swift|c.swift|\
-             -o|/main.o"
+             -diagnostic-style|llvm|-parse-as-library|-module-name|App1|-Xfrontend|-enable-cross-import-overlays|-wmo|-c|a b.swift|\
+             c.swift|-o|/main.o"
+        );
+        let with = Job {
+            plugin: Some(Path::new("/p/openios-macros")),
+            shim: Some(Path::new("/shim")),
+            ..job
+        };
+        let text = line(swiftc_args(&with));
+        assert!(
+            text.contains("-load-plugin-executable|/p/openios-macros#SwiftDataMacros|"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "-I|/shim|-Xfrontend|-import-module|-Xfrontend|FoundationEssentials|-wmo"
+            ),
+            "{text}"
         );
         assert_eq!(
             line(linker_args(&job)),

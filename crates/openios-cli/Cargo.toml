@@ -12,13 +12,16 @@ path = "src/main.rs"
 [dependencies]
 openios-preview.workspace = true
 openios-deploy.workspace = true
+openios-macros.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 notify.workspace = true
 rmcp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+plist.workspace = true
 thiserror.workspace = true
+tiny-skia.workspace = true
 tokio.workspace = true
 tree-sitter.workspace = true
 tree-sitter-swift.workspace = true

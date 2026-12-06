@@ -1,0 +1,57 @@
+{
+ "expandAttachedMacro": {
+  "attributeSyntax": {
+   "kind": "attribute",
+   "location": {
+    "column": 18,
+    "fileID": "App/Item.swift",
+    "fileName": "Sources/Item.swift",
+    "line": 2,
+    "offset": 34
+   },
+   "source": "\n\n@Model"
+  },
+  "declSyntax": {
+   "kind": "declaration",
+   "location": {
+    "column": 27,
+    "fileID": "App/Item.swift",
+    "fileName": "Sources/Item.swift",
+    "line": 6,
+    "offset": 88
+   },
+   "source": "\n    @Attribute(.unique) var n: Int = 0"
+  },
+  "discriminator": "$s2T04ItemC1n5ModelfMr0_",
+  "lexicalContext": [
+   {
+    "kind": "declaration",
+    "location": {
+     "column": 0,
+     "fileID": "",
+     "fileName": "Sources/Item.swift",
+     "line": 0,
+     "offset": 0
+    },
+    "source": "\n\n@Model\nfinal class Item {}"
+   }
+  ],
+  "macro": {
+   "moduleName": "SwiftDataMacros",
+   "name": "Model",
+   "typeName": "PersistentModelMacro"
+  },
+  "macroRole": "memberAttribute",
+  "parentDeclSyntax": {
+   "kind": "declaration",
+   "location": {
+    "column": 18,
+    "fileID": "App/Item.swift",
+    "fileName": "Sources/Item.swift",
+    "line": 2,
+    "offset": 34
+   },
+   "source": "\n\n@Model\nfinal class Item {\n    var title: String = \"\"\n    @Attribute(.unique) var n: Int = 0\n    var d: Date?\n    init() {}\n}"
+  }
+ }
+}

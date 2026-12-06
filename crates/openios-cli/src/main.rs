@@ -4,10 +4,12 @@ mod debug;
 mod devices;
 mod doctor;
 mod dump;
+mod install;
 mod mcp;
 mod output;
 mod preview;
 mod report;
+mod sign;
 mod sign_test;
 mod watch;
 
@@ -48,17 +50,39 @@ enum Command {
         #[arg(long, value_name = "DIR")]
         root: Option<PathBuf>,
     },
+    /// Sign an app with your Apple development certificate (via the App
+    /// Store Connect API) and write a signed .app and .ipa
+    Sign(sign::SignArgs),
+    /// Install a signed .ipa on a USB-connected iPhone
+    Install(install::InstallArgs),
+    /// Set up the App Store Connect account used for signing
+    #[command(subcommand)]
+    Signing(SigningCommand),
     /// Developer tools
     #[command(subcommand, hide = true)]
     Debug(debug::DebugCommand),
 }
 
+#[derive(Subcommand)]
+enum SigningCommand {
+    /// Save the account's Key ID, Issuer ID and the path of its .p8 key
+    Setup(sign::SetupArgs),
+}
+
 fn main() -> anyhow::Result<ExitCode> {
+    // A copy of this executable named `openios-macros` is the SwiftData plugin.
+    if std::env::current_exe().is_ok_and(|exe| build::invoked_as_plugin(&exe)) {
+        openios_macros::run();
+        return Ok(ExitCode::SUCCESS);
+    }
     // clap exits with code 2 on usage errors.
     match Cli::parse().command {
         Command::Doctor { json } => doctor::run(json),
         Command::Preview(args) => preview::run(&args),
         Command::Build(args) => build::run(&args),
+        Command::Sign(args) => sign::run(&args),
+        Command::Install(args) => install::run(&args),
+        Command::Signing(SigningCommand::Setup(args)) => sign::setup(&args),
         Command::Devices { json } => devices::run(json),
         Command::Mcp { root } => mcp::run(root),
         Command::Debug(command) => debug::run(&command),
