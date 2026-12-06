@@ -30,6 +30,12 @@ public final class _OIBacking<M: PersistentModel>: BackingData {
         _oiID = PersistentIdentifier(raw: nextIdentifier, entityName: String(describing: M.self))
     }
 
+    /// A model read back from the store file keeps the identifier it had.
+    init(restoring id: PersistentIdentifier) {
+        nextIdentifier = max(nextIdentifier, id.raw)
+        _oiID = id
+    }
+
     public func getValue<Value>(forKey key: KeyPath<M, Value>) -> Value {
         if let v = _oiValues[key] as? Value { return v }
         if let d = M.schemaMetadata.first(where: { $0.keypath == key })?.defaultValue as? Value { return d }
@@ -80,6 +86,8 @@ protocol _OIModelArray {
     var _oiElements: [any PersistentModel] { get }
     func _oiAppending(_ model: any PersistentModel) -> Any
     func _oiRemoving(_ model: any PersistentModel) -> Any
+    /// An array of this type holding the models that fit it.
+    static func _oiMake(_ models: [any PersistentModel]) -> Any
 }
 
 extension Array: _OIModelArray where Element: PersistentModel {
@@ -90,6 +98,9 @@ extension Array: _OIModelArray where Element: PersistentModel {
     }
     func _oiRemoving(_ model: any PersistentModel) -> Any {
         filter { $0 !== model }
+    }
+    static func _oiMake(_ models: [any PersistentModel]) -> Any {
+        models.compactMap { $0 as? Element }
     }
 }
 

@@ -74,8 +74,16 @@ extension View {
     }
 }
 
+/// `modelContainer(for:)` runs again on every update; the store must not be
+/// replaced each time, so one container is kept per schema.
+nonisolated(unsafe) private var _oiContainers: [String: ModelContainer] = [:]
+
 private func _oiContainer(_ types: [any PersistentModel.Type], _ inMemory: Bool) -> ModelContainer {
-    ModelContainer(schema: Schema(types), configurations: [ModelConfiguration(isStoredInMemoryOnly: inMemory)])
+    let key = types.map { String(reflecting: $0) }.sorted().joined(separator: ",") + (inMemory ? "|mem" : "")
+    if let kept = _oiContainers[key] { return kept }
+    let container = ModelContainer(schema: Schema(types), configurations: [ModelConfiguration(isStoredInMemoryOnly: inMemory)])
+    _oiContainers[key] = container
+    return container
 }
 
 // MARK: environment

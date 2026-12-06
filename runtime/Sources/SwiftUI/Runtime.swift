@@ -16,6 +16,10 @@ enum _OIRuntime {
     /// Windowed or headless: state changes schedule an update.
     nonisolated(unsafe) static var live = false
     nonisolated(unsafe) static var trace = false
+    /// True when the window belongs to an `openios live` process (frames go to it).
+    nonisolated(unsafe) static var piped = false
+    /// Where typed text goes: set by a focused text field (none exists yet).
+    nonisolated(unsafe) static var textSink: ((String) -> Void)?
 
     @MainActor static func run<A: App>(_ type: A.Type) {
         let environment = ProcessInfo.processInfo.environment
@@ -25,6 +29,7 @@ enum _OIRuntime {
         let headless = environment["OPENIOS_SIM_HEADLESS"] != nil
         let scale = Float(environment["OPENIOS_SIM_SCALE"] ?? "") ?? (headless ? device.scale : 1)
         host = oi_host_create(scale)
+        _OIState.load()
         if headless {
             live = true
             runScript(environment["OPENIOS_SIM_SCRIPT"] ?? "")
@@ -43,8 +48,10 @@ enum _OIRuntime {
             exit(1)
         }
         windowed = true
+        piped = oi_host_piped(host) == 1
         live = true
         update()
+        _OIState.reportRestore()
         RunLoop.main.run()
     }
 
@@ -64,7 +71,31 @@ enum _OIRuntime {
             if let target, target == pressed { _OIScene.buttons[target]?.action?() }
             pressed = nil
         case 9: exit(0)
+        case 20:
+            // The live loop is about to replace this process: keep the state. This
+            // process keeps running until the new one shows its first frame, so a
+            // new app that fails to start leaves the old one on screen.
+            let result = _OIState.save()
+            _ = oi_host_report_state(host, 1, UInt32(result.saved), 0, UInt32(result.skipped))
+        case 21: deliverText()
         default: break
+        }
+        // Tells the window process this event is done. It is queued behind the
+        // update an action scheduled, so the frame it caused is already sent.
+        if piped && kind != 9 {
+            DispatchQueue.main.async { _ = oi_host_ack_input(host) }
+        }
+    }
+
+    /// Typed text from the control channel goes to the focused text field; no
+    /// field takes keyboard input yet, which is said instead of dropping it.
+    @MainActor static func deliverText() {
+        let text = Self.text { oi_host_take_text(host, $0, $1) }
+        guard !text.isEmpty else { return }
+        if let sink = textSink {
+            sink(text)
+        } else {
+            _OIContext.note("input", "typed text was ignored: no text field takes keyboard input yet")
         }
     }
 
@@ -179,6 +210,7 @@ enum _OIRuntime {
 
     @MainActor static func runScript(_ script: String) {
         update()
+        _OIState.reportRestore()
         for step in script.split(separator: ";") {
             let parts = step.split(separator: ":", maxSplits: 1).map(String.init)
             guard parts.count == 2 else { continue }
@@ -186,6 +218,10 @@ enum _OIRuntime {
             case "shot":
                 _ = Array(parts[1].utf8).withUnsafeBufferPointer { oi_host_screenshot(host, $0.baseAddress, $0.count) }
                 dumpFrames(parts[1])
+            case "save":
+                // The state snapshot an `openios live` restart keeps (needs OPENIOS_SIM_STATE_DIR).
+                let result = _OIState.save()
+                print("STATE saved=\(result.saved) skipped=\(result.skipped)")
             case "tap":
                 let xy = parts[1].split(separator: ",").compactMap { Float($0) }
                 if xy.count == 2 { tap(xy[0], xy[1]) }
