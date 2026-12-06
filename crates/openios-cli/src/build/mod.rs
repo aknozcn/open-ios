@@ -4,10 +4,12 @@
 
 mod app;
 mod package;
+mod pbxproj;
 mod rewrite;
 mod scrub;
 mod stage;
 mod toolchain;
+mod xcodeproj;
 mod zip;
 
 use std::ffi::OsString;
@@ -34,8 +36,9 @@ const NO_FILE: &str = "<build>";
 #[derive(Args)]
 pub struct BuildArgs {
     /// SwiftUI source files, one of which declares the `@main` app; or one
-    /// SwiftPM package folder (or its Package.swift)
-    #[arg(required = true, value_name = "FILE.SWIFT|PACKAGE")]
+    /// SwiftPM package folder (or its Package.swift); or one Xcode project
+    /// (.xcodeproj, or a folder holding one)
+    #[arg(required = true, value_name = "FILE.SWIFT|PACKAGE|PROJECT")]
     files: Vec<PathBuf>,
     /// Output executable, or an unsigned app if it ends in .app or .ipa
     /// [default: the module or product name]
@@ -65,6 +68,15 @@ pub struct BuildArgs {
     /// Build number of the .app or .ipa [default: 1]
     #[arg(long, value_name = "NUMBER", value_parser = app::version)]
     build_number: Option<String>,
+    /// The application target of an Xcode project [default: its only one]
+    #[arg(long, value_name = "NAME")]
+    target: Option<String>,
+    /// The build configuration of an Xcode project [default: Debug]
+    #[arg(long, value_name = "NAME")]
+    configuration: Option<String>,
+    /// Print the swiftc and linker command lines of an Xcode project build
+    #[arg(long, hide = true)]
+    show_commands: bool,
 }
 
 const DEFAULT_MIN_IOS: &str = "17.0";
@@ -99,10 +111,14 @@ fn module_name(text: &str) -> Result<String, String> {
 }
 
 pub fn run(args: &BuildArgs) -> anyhow::Result<ExitCode> {
-    let built = app::options(args).and_then(|app| match package::package_dir(&args.files)? {
-        Some(dir) => package::build(args, app.as_ref(), &dir),
-        None => build_files(args, app.as_ref()),
-    });
+    let built = match xcodeproj::project_dir(&args.files) {
+        Ok(Some(project)) => xcodeproj::build(args, &project),
+        Ok(None) => app::options(args).and_then(|app| match package::package_dir(&args.files)? {
+            Some(dir) => package::build(args, app.as_ref(), &dir),
+            None => build_files(args, app.as_ref()),
+        }),
+        Err(error) => Err(error),
+    };
     let built = match built {
         Ok(built) => built,
         Err(error) => {
@@ -147,9 +163,11 @@ fn build_files(args: &BuildArgs, app: Option<&app::Options>) -> Result<Built, Di
     let package_only = [
         ("--product", args.product.is_some()),
         ("--release", args.release),
+        ("--target", args.target.is_some()),
+        ("--configuration", args.configuration.is_some()),
     ];
     if let Some((flag, _)) = package_only.iter().find(|(_, given)| *given) {
-        let message = format!("{flag} applies only to a package build");
+        let message = format!("{flag} applies only to a package or Xcode project build");
         return Err(Diagnostic::file_error(
             PACKAGE_UNSUPPORTED,
             NO_FILE,
@@ -179,6 +197,7 @@ fn build_files(args: &BuildArgs, app: Option<&app::Options>) -> Result<Built, Di
         sdk: &sdk,
         min_ios: args.min_ios.as_deref().unwrap_or(DEFAULT_MIN_IOS),
         module,
+        swiftc_extra: &[],
         module_cache: &temp.path().join("cache"),
         sources: &sources,
         object: &temp.path().join("main.o"),
@@ -214,6 +233,7 @@ fn build_files(args: &BuildArgs, app: Option<&app::Options>) -> Result<Built, Di
                 executable: bytes,
                 sdk_version: &sdk.version,
                 resources: &[],
+                project: None,
             };
             app::write(options, contents, &output, &mut std::io::stderr())?;
         }

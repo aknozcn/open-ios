@@ -320,6 +320,8 @@ pub struct Job<'a> {
     pub sdk: &'a Sdk,
     pub min_ios: &'a str,
     pub module: &'a str,
+    /// More arguments for swiftc, after the module name.
+    pub swiftc_extra: &'a [OsString],
     pub module_cache: &'a Path,
     pub sources: &'a [PathBuf],
     pub object: &'a Path,
@@ -351,10 +353,10 @@ pub fn swiftc_args(job: &Job) -> Vec<OsString> {
             &"-parse-as-library",
             &"-module-name",
             &job.module,
-            &"-wmo",
-            &"-c",
         ],
     );
+    args.extend(job.swiftc_extra.iter().cloned());
+    push(&mut args, &[&"-wmo", &"-c"]);
     args.extend(job.sources.iter().map(|s| s.as_os_str().to_os_string()));
     push(&mut args, &[&"-o", &job.object]);
     args
@@ -562,6 +564,7 @@ pub mod tests {
             sdk: &sdk,
             min_ios: "17.0",
             module: "App1",
+            swiftc_extra: &[],
             module_cache: Path::new("/cache"),
             sources: &sources,
             object: Path::new("/main.o"),

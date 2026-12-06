@@ -693,6 +693,7 @@ fn deliver_app(
         executable,
         sdk_version,
         resources: &resources,
+        project: None,
     };
     app::write(app, contents, &output, &mut std::io::stderr())?;
     Ok(Built {
