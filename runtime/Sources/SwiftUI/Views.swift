@@ -80,6 +80,10 @@ final class Node {
         case grid(vertical: Bool, tracks: [GridTrackSpec], spacing: Float?, cross: Float)
         /// `.alignmentGuide`: guide `key` on an axis is offset + width * w + height * h.
         case alignmentGuide(vertical: Bool, key: Float, offset: Float, width: Float, height: Float)
+        /// `GeometryReader`: the children were built for the proxy the engine last reported.
+        case geometryReader
+        /// A custom `Layout`; `epoch` changes when the layout value does (see `_OILayouts`).
+        case customLayout(name: String, epoch: UInt64)
     }
     let kind: Kind
     var children: [Node]
@@ -105,6 +109,10 @@ final class Node {
     var decoAlign: (x: Float, y: Float)?
     /// The scene node that holds this node's frame after layout.
     var frameId: UInt64 = 0
+    /// `.layoutValue(key:value:)` values, read by a custom `Layout` through the subview.
+    var layoutValues: [ObjectIdentifier: Any] = [:]
+    /// For a custom layout: what the engine's callbacks run.
+    var layoutBox: _OILayoutBox?
     init(_ kind: Kind, _ children: [Node] = [], action: (() -> Void)? = nil) {
         key = _OIContext.nodeKey()
         self.kind = kind

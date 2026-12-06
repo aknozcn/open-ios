@@ -25,6 +25,9 @@ enum _OIScene {
     nonisolated(unsafe) static var order: [UInt64] = []
     /// Buttons of the last pass by scene id, to run their action on a tap.
     nonisolated(unsafe) static var buttons: [UInt64: Node] = [:]
+    /// `GeometryReader` scene ids of the last pass, and the nodes of custom layouts.
+    nonisolated(unsafe) static var readers: [UInt64: String] = [:]
+    nonisolated(unsafe) static var layouts: [UInt64: Node] = [:]
     nonisolated(unsafe) static var commits = 0
 
     static let span = WireSpan(line: 1, col: 1)
@@ -240,6 +243,16 @@ enum _OIScene {
             let id = emit(key, kind, n.children.map(lower))
             n.frameId = id
             return id
+        case .geometryReader:
+            let id = emit(key, .geometryReader, n.children.map(lower))
+            readers[id] = key
+            n.frameId = id
+            return id
+        case .customLayout(let name, let epoch):
+            let id = emit(key, .customLayout(name: name, epoch: epoch), n.children.map(lower))
+            layouts[id] = n
+            n.frameId = id
+            return id
         case .offset(let x, let y):
             let id = emit(key, .modified(.offset(x: x, y: y)), [group(n.children, key + "/g")])
             n.frameId = id
@@ -272,6 +285,9 @@ enum _OIScene {
         current = [:]
         order = []
         buttons = [:]
+        readers = [:]
+        layouts = [:]
+        _OILayouts.pass += 1
         let newRoot = lower(top)
         pendingRoot = newRoot
         var ops: [WireOp] = []
