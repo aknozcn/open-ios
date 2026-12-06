@@ -1,0 +1,4 @@
+module COpenIOSHost {
+    header "openios_sim_host.h"
+    export *
+}

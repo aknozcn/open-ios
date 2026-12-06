@@ -1,0 +1,44 @@
+# Builds the simulator runtime module `SwiftUI` and an app against it.
+# Usage: build.ps1 -App <App.swift> -Out <dir> [-HostDir <dir with openios_sim_host.dll(.lib)>]
+# Prints "TIMING runtime_ms=.. app_ms=.. exe_bytes=..".
+param(
+    [Parameter(Mandatory = $true)][string]$App,
+    [Parameter(Mandatory = $true)][string]$Out,
+    [string]$HostDir = "",
+    [switch]$SkipRuntime
+)
+$ErrorActionPreference = 'Stop'
+if (-not $HostDir) { $HostDir = Join-Path (Split-Path $PSScriptRoot) 'target\debug' }
+$swiftc = (Get-Command swiftc -ErrorAction SilentlyContinue).Source
+if (-not $swiftc) { Write-Error 'swiftc not found'; exit 2 }
+$root = Split-Path (Split-Path (Split-Path $swiftc))
+$base = Split-Path (Split-Path $root)               # ...\Swift
+$ver = (Split-Path $root -Leaf) -replace '\+.*$', ''
+$sdk = Join-Path $base "Platforms\$ver\Windows.platform\Developer\SDKs\Windows.sdk"
+$target = 'x86_64-unknown-windows-msvc'
+$HostDir = (Resolve-Path $HostDir).Path
+New-Item -ItemType Directory -Force $Out | Out-Null
+$Out = (Resolve-Path $Out).Path
+$inc = Join-Path $PSScriptRoot 'Sources\COpenIOSHost\include'
+$hostLib = Join-Path $HostDir 'openios_sim_host.dll.lib'
+
+$sw = [Diagnostics.Stopwatch]::StartNew()
+if (-not $SkipRuntime) {
+    $srcs = Get-ChildItem (Join-Path $PSScriptRoot 'Sources\SwiftUI') -Filter *.swift | ForEach-Object FullName
+    # An object plus llvm-lib: swiftc's own static-library step needs MSVC link.exe on PATH.
+    & $swiftc -target $target -sdk $sdk -parse-as-library -wmo -static -module-name SwiftUI -emit-module `
+        -emit-module-path "$Out\SwiftUI.swiftmodule" -c -o "$Out\SwiftUI.obj" `
+        -I $inc -Xcc "-I$inc" $srcs
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    & (Join-Path (Split-Path $swiftc) 'llvm-lib.exe') "/OUT:$Out\SwiftUI.lib" "$Out\SwiftUI.obj"
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+$runtimeMs = $sw.ElapsedMilliseconds
+$sw.Restart()
+& $swiftc -target $target -sdk $sdk -parse-as-library -module-name App -I $Out -I $inc -Xcc "-I$inc" `
+    -static -L $Out -Xlinker (Join-Path $Out "SwiftUI.lib") -Xlinker $hostLib $App -o "$Out\app.exe"
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+$appMs = $sw.ElapsedMilliseconds
+Copy-Item (Join-Path $HostDir 'openios_sim_host.dll') $Out -Force
+$size = (Get-Item "$Out\app.exe").Length
+Write-Output "TIMING runtime_ms=$runtimeMs app_ms=$appMs exe_bytes=$size"
