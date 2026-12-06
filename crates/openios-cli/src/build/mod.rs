@@ -3,6 +3,8 @@
 //! rust-lld and a user-supplied Apple SDK.
 
 mod app;
+mod assets;
+mod car;
 mod catalog;
 mod infokeys;
 mod package;
