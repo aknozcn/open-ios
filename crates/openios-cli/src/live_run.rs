@@ -166,9 +166,8 @@ fn diagnostic_line(d: &CompilerDiagnostic) -> String {
     if d.file.is_empty() {
         return d.message.clone();
     }
-    let name = Path::new(&d.file)
-        .file_name()
-        .map_or(d.file.clone(), |n| n.to_string_lossy().into_owned());
+    // swiftc prints Windows paths even when this runs elsewhere (tests, logs).
+    let name = d.file.rsplit(['/', '\\']).next().unwrap_or(&d.file);
     format!("{name}:{}:{} {}", d.line, d.col, d.message)
 }
 
