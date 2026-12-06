@@ -6,6 +6,7 @@ mod account;
 mod asc;
 mod check;
 pub mod devices;
+mod install;
 mod jwt;
 mod profile;
 mod provision;
@@ -19,6 +20,10 @@ pub use account::{
 };
 pub use asc::{AscClient, AscError, DEFAULT_BASE};
 pub use check::{check_app, Problem, Report};
+pub use install::{
+    install_ipa, map_install_error, select_device, Candidate, InstallError, Progress,
+    DEVELOPER_MODE_PATH,
+};
 pub use jwt::{Jwt, JwtError};
 pub use profile::{Profile, ProfileError};
 pub use provision::{
