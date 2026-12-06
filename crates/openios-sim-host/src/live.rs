@@ -89,31 +89,46 @@ pub fn with_banner(frame: &Pixmap, scale: f32, banner: &Banner, text: &mut TextE
     out
 }
 
+/// Receives pointer events (kind as in `EVENT_DOWN`/`EVENT_UP`/`EVENT_MOVE`,
+/// then x and y in device points). Runs on the window thread.
+pub type InputFn = Box<dyn Fn(u32, f32, f32) + Send + Sync>;
+
+/// What the window thread reaches through its context pointer.
+struct Inner {
+    closed: AtomicBool,
+    input: Mutex<Option<InputFn>>,
+}
+
 /// A fixed-size window that shows frames. Closing it by hand is reported by
 /// [`LiveWindow::is_closed`].
 pub struct LiveWindow {
     shared: Arc<Shared>,
     #[cfg(windows)]
     handle: Option<WindowHandle>,
-    closed: Arc<AtomicBool>,
+    inner: Arc<Inner>,
     width: u32,
     height: u32,
     text: Mutex<TextEngine>,
     /// Owned count behind the pointer given to the window thread.
-    ctx: *const AtomicBool,
+    ctx: *const Inner,
 }
 
-// SAFETY: `ctx` is only read as a shared `AtomicBool` and freed in `Drop`
-// after the window thread has been joined.
+// SAFETY: `ctx` is only read as a shared `Inner` and freed in `Drop` after the
+// window thread has been joined.
 unsafe impl Send for LiveWindow {}
 unsafe impl Sync for LiveWindow {}
 
 #[cfg(windows)]
-extern "C" fn on_event(kind: u32, _x: f32, _y: f32, ctx: *mut c_void) {
+extern "C" fn on_event(kind: u32, x: f32, y: f32, ctx: *mut c_void) {
+    // SAFETY: `ctx` is the pointer from `Arc::into_raw` in `open`, alive until
+    // the window thread is joined.
+    let inner = unsafe { &*(ctx as *const Inner) };
     if kind == EVENT_CLOSE {
-        // SAFETY: `ctx` is the pointer from `Arc::into_raw` in `open`, alive
-        // until the window thread is joined.
-        unsafe { &*(ctx as *const AtomicBool) }.store(true, Ordering::SeqCst);
+        inner.closed.store(true, Ordering::SeqCst);
+    } else if let Ok(slot) = inner.input.lock() {
+        if let Some(handler) = slot.as_ref() {
+            handler(kind, x, y);
+        }
     }
 }
 
@@ -121,13 +136,26 @@ impl LiveWindow {
     /// Opens a window of `width` x `height` pixels. Only Windows has a window
     /// host so far; elsewhere this fails.
     #[cfg(not(windows))]
-    pub fn open(
+    pub fn open_scaled(
         _title: &str,
         _width: u32,
         _height: u32,
+        _scale: f32,
         _opts: WindowOptions,
     ) -> Result<Self, String> {
         Err("the live window is only available on Windows for now".to_string())
+    }
+
+    /// Opens a window of `width` x `height` pixels.
+    pub fn open(title: &str, width: u32, height: u32, opts: WindowOptions) -> Result<Self, String> {
+        Self::open_scaled(title, width, height, 1.0, opts)
+    }
+
+    /// Sends the pointer events of the window (in device points) to `handler`.
+    pub fn set_input(&self, handler: InputFn) {
+        if let Ok(mut slot) = self.inner.input.lock() {
+            *slot = Some(handler);
+        }
     }
 
     /// Shows or hides the window. Showing puts it in front, at the position
@@ -139,12 +167,22 @@ impl LiveWindow {
         }
     }
 
-    /// Opens a window of `width` x `height` pixels. Fails when there is no
-    /// display.
+    /// Opens a window of `width` x `height` pixels that shows frames of
+    /// `scale` pixels per point (pointer events come out in points). Fails
+    /// when there is no display.
     #[cfg(windows)]
-    pub fn open(title: &str, width: u32, height: u32, opts: WindowOptions) -> Result<Self, String> {
-        let closed = Arc::new(AtomicBool::new(false));
-        let ctx = Arc::into_raw(closed.clone());
+    pub fn open_scaled(
+        title: &str,
+        width: u32,
+        height: u32,
+        scale: f32,
+        opts: WindowOptions,
+    ) -> Result<Self, String> {
+        let inner = Arc::new(Inner {
+            closed: AtomicBool::new(false),
+            input: Mutex::new(None),
+        });
+        let ctx = Arc::into_raw(inner.clone());
         let shared = Arc::new(Shared {
             frame: Mutex::new(None),
             stats: Stats::default(),
@@ -153,7 +191,11 @@ impl LiveWindow {
             shared.clone(),
             title.to_string(),
             PhysicalSize::new(width, height),
-            1.0,
+            if scale.is_finite() && scale > 0.0 {
+                scale
+            } else {
+                1.0
+            },
             on_event,
             ctx as *mut c_void,
             opts,
@@ -162,7 +204,7 @@ impl LiveWindow {
             Ok(handle) => Ok(Self {
                 shared,
                 handle: Some(handle),
-                closed,
+                inner,
                 width,
                 height,
                 text: Mutex::new(TextEngine::new()),
@@ -207,7 +249,7 @@ impl LiveWindow {
 
     /// True once the user closed the window.
     pub fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::SeqCst)
+        self.inner.closed.load(Ordering::SeqCst)
     }
 }
 

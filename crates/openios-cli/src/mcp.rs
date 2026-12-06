@@ -20,6 +20,7 @@ use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabiliti
 use rmcp::service::ServerInitializeError;
 use rmcp::{tool, tool_handler, tool_router, ErrorData, ServerHandler, ServiceExt};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use tokio::sync::Semaphore;
 
 use crate::base64;
@@ -90,6 +91,78 @@ struct SourceArgs {
     view: Option<String>,
     /// Device to emulate (default: iphone-16).
     device: Option<DeviceArg>,
+}
+
+#[derive(Debug, Deserialize, rmcp::schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(crate = "rmcp::schemars")]
+struct LiveArgs {
+    /// Folder `openios live` writes its state files to, relative to the server root or absolute inside it (default: `.openios-live`).
+    state_dir: Option<String>,
+    /// Also return `screen.png`, the picture the live window shows (default: false).
+    image: Option<bool>,
+}
+
+/// Folder of the state files of `openios live`, under the server root.
+const LIVE_STATE_DIR: &str = ".openios-live";
+/// Largest `state.json` or `screen.png` that is read.
+const MAX_LIVE_BYTES: u64 = 8 << 20;
+
+/// What `live_state` returns: the state of a running `openios live` session.
+fn live_state_result(root: &Path, args: &LiveArgs) -> CallToolResult {
+    let fail = |message: String| {
+        let text = json!({ "ok": false, "error": message }).to_string();
+        CallToolResult::error(vec![ContentBlock::text(text)])
+    };
+    let dir = args.state_dir.as_deref().unwrap_or(LIVE_STATE_DIR);
+    if dir.is_empty() || is_unc_or_device(dir) {
+        return fail("state_dir is empty, or a UNC or device path".into());
+    }
+    let Ok(canonical) = fs::canonicalize(root.join(dir)) else {
+        return fail(format!(
+            "no live session wrote {dir} (start one with 'openios live <folder> --run')"
+        ));
+    };
+    if !canonical.starts_with(root) {
+        return fail("state_dir is outside the server root".into());
+    }
+    let read = |name: &str| -> Result<Vec<u8>, String> {
+        let file = canonical.join(name);
+        let len = fs::metadata(&file)
+            .map_err(|_| format!("{name} is not there yet"))?
+            .len();
+        if len > MAX_LIVE_BYTES {
+            return Err(format!("{name} is larger than 8 MiB"));
+        }
+        fs::read(&file).map_err(|e| format!("cannot read {name}: {e}"))
+    };
+    let state: serde_json::Value = match read("state.json")
+        .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|e| format!("state.json: {e}")))
+    {
+        Ok(state) => state,
+        Err(message) => return fail(message),
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let age_ms = state["updated_unix_ms"]
+        .as_u64()
+        .map(|updated| now.saturating_sub(updated));
+    let text = json!({
+        "ok": true,
+        "state_dir": canonical.display().to_string(),
+        "age_ms": age_ms,
+        "state": state,
+    })
+    .to_string();
+    let mut blocks = vec![ContentBlock::text(text)];
+    if args.image == Some(true) {
+        match read("screen.png") {
+            Ok(png) => blocks.push(ContentBlock::image(base64::encode(&png), PNG)),
+            Err(message) => return fail(message),
+        }
+    }
+    CallToolResult::success(blocks)
 }
 
 /// Which tool was called.
@@ -408,6 +481,25 @@ impl Server {
     ) -> Result<CallToolResult, ErrorData> {
         self.call(Request::from_source_args(Kind::Diagnostics, args))
             .await
+    }
+
+    #[tool(
+        name = "live_state",
+        description = "Read what a running `openios live` session shows right now: its state.json (status, mode `run` or `preview`, run phase, build and edit-to-pixels times, compiler and preview diagnostics, notes of the running app, how much app state was kept across the last restart) and optionally the picture of its window. A `run` session is a real app on the OpenIOS simulator runtime, not real iOS; a `preview` one is an approximate SwiftUI preview, not real iOS. `age_ms` says how old the state is. Never writes files and never starts a session.",
+        annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn live_state(
+        &self,
+        Parameters(args): Parameters<LiveArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let root = self.root.clone();
+        let job = move || live_state_result(&root, &args);
+        match guarded(self.gate.clone(), TIMEOUT, job).await {
+            Ok(result) => Ok(result),
+            Err(message) => Ok(CallToolResult::error(vec![ContentBlock::text(
+                json!({ "ok": false, "error": message }).to_string(),
+            )])),
+        }
     }
 }
 

@@ -1,3 +1,4 @@
+mod adapt;
 mod base64;
 mod build;
 mod debug;
