@@ -269,3 +269,43 @@ fn large_view_update_cost_is_reported() {
     assert!(all[0] > 1000, "a large first scene: {all:?}");
     assert!(all[1] < 20, "a tap changes only a few nodes: {all:?}");
 }
+
+/// The `OFFSET|n|x|y` lines of the `offset:n` script step, in order.
+fn offsets(stdout: &str) -> Vec<(f32, f32)> {
+    stdout
+        .lines()
+        .filter_map(|l| l.strip_prefix("OFFSET|0|"))
+        .map(|l| {
+            let mut parts = l.split('|').map(|v| v.parse::<f32>().expect("number"));
+            (parts.next().expect("x"), parts.next().expect("y"))
+        })
+        .collect()
+}
+
+#[test]
+fn scroll_offset_is_engine_state_that_survives_updates() {
+    // Wheel down 200 pt, tap the button (a state update), wheel far past the
+    // end, then tap where the button was: it is scrolled out of the view.
+    let Some(out) = run(
+        "scroll",
+        "wheel:100,300,0,200;offset:0;tapbutton:0;offset:0;wheel:100,300,0,100000;offset:0;tapbutton:0;wait:50",
+    ) else {
+        return;
+    };
+    let seen = offsets(&out);
+    assert_eq!(seen.len(), 3, "{out}");
+    assert_eq!(seen[0], (0.0, 200.0), "{out}");
+    assert_eq!(
+        seen[1],
+        (0.0, 200.0),
+        "the offset survives a state update: {out}"
+    );
+    assert!(
+        seen[2].1 > 1500.0 && seen[2].1 < 2400.0,
+        "clamped to the content: {out}"
+    );
+    assert!(
+        has(&last(&out), "Count: 1"),
+        "the second tap hit nothing: {out}"
+    );
+}

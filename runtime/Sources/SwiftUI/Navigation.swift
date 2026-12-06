@@ -474,7 +474,6 @@ extension View {
     public func persistentSystemOverlays(_ visibility: Visibility) -> some View { self }
     public func scrollDismissesKeyboard(_ mode: ScrollDismissesKeyboardMode) -> some View { self }
     public func scrollBounceBehavior(_ behavior: ScrollBounceBehavior, axes: Axis.Set = .vertical) -> some View { self }
-    public func scrollIndicators(_ visibility: Visibility) -> some View { self }
     public func scrollContentBackground(_ visibility: Visibility) -> some View { self }
     public func textInputAutocapitalization(_ autocapitalization: TextInputAutocapitalization?) -> some View { self }
     public func autocorrectionDisabled(_ disable: Bool = true) -> some View { self }

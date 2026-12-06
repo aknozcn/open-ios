@@ -202,6 +202,14 @@ pub fn encode_env_value(w: &mut Writer, v: &crate::style::EnvValue) -> Result<()
                 None => w.u8(0),
             }
         }
+        crate::style::EnvValue::ScrollIndicators(f0) => {
+            w.u8(6);
+            w.bool(*f0);
+        }
+        crate::style::EnvValue::ScrollDisabled(f0) => {
+            w.u8(7);
+            w.bool(*f0);
+        }
     }
     Ok(())
 }
@@ -214,6 +222,8 @@ pub fn decode_env_value(r: &mut Reader) -> Result<crate::style::EnvValue, WireEr
         3 => crate::style::EnvValue::FontWeight(if r.bool()? { Some(r.u16()?) } else { None }),
         4 => crate::style::EnvValue::TextAlignment(r.f32()?),
         5 => crate::style::EnvValue::LineLimit(if r.bool()? { Some(r.usize()?) } else { None }),
+        6 => crate::style::EnvValue::ScrollIndicators(r.bool()?),
+        7 => crate::style::EnvValue::ScrollDisabled(r.bool()?),
         tag => return Err(WireError::UnknownTag { ty: "EnvValue", tag }),
     })
 }
@@ -291,6 +301,58 @@ pub fn decode_modifier(r: &mut Reader) -> Result<crate::scene::Modifier, WireErr
     })
 }
 
+pub fn encode_grid_size(w: &mut Writer, v: &crate::scene::GridSize) -> Result<(), WireError> {
+    match v {
+        crate::scene::GridSize::Fixed(f0) => {
+            w.u8(0);
+            w.f32(*f0);
+        }
+        crate::scene::GridSize::Flexible { min: f_min, max: f_max } => {
+            w.u8(1);
+            w.f32(*f_min);
+            w.f32(*f_max);
+        }
+        crate::scene::GridSize::Adaptive { min: f_min, max: f_max } => {
+            w.u8(2);
+            w.f32(*f_min);
+            w.f32(*f_max);
+        }
+    }
+    Ok(())
+}
+
+pub fn decode_grid_size(r: &mut Reader) -> Result<crate::scene::GridSize, WireError> {
+    Ok(match r.u8()? {
+        0 => crate::scene::GridSize::Fixed(r.f32()?),
+        1 => crate::scene::GridSize::Flexible { min: r.f32()?, max: r.f32()? },
+        2 => crate::scene::GridSize::Adaptive { min: r.f32()?, max: r.f32()? },
+        tag => return Err(WireError::UnknownTag { ty: "GridSize", tag }),
+    })
+}
+
+pub fn encode_grid_track(w: &mut Writer, v: &crate::scene::GridTrack) -> Result<(), WireError> {
+    encode_grid_size(w, &v.size)?;
+    match &v.spacing {
+        Some(o0) => {
+            w.u8(1);
+            w.f32(*o0);
+        }
+        None => w.u8(0),
+    }
+    match &v.alignment {
+        Some(o0) => {
+            w.u8(1);
+            encode_alignment(w, o0)?;
+        }
+        None => w.u8(0),
+    }
+    Ok(())
+}
+
+pub fn decode_grid_track(r: &mut Reader) -> Result<crate::scene::GridTrack, WireError> {
+    Ok(crate::scene::GridTrack { size: decode_grid_size(r)?, spacing: if r.bool()? { Some(r.f32()?) } else { None }, alignment: if r.bool()? { Some(decode_alignment(r)?) } else { None } })
+}
+
 pub fn encode_kind(w: &mut Writer, v: &crate::scene::Kind) -> Result<(), WireError> {
     match v {
         crate::scene::Kind::Text { content: f_content } => {
@@ -353,6 +415,41 @@ pub fn encode_kind(w: &mut Writer, v: &crate::scene::Kind) -> Result<(), WireErr
             w.bool(*f_horizontal);
             w.bool(*f_vertical);
         }
+        crate::scene::Kind::Scroll { horizontal: f_horizontal, vertical: f_vertical, indicators: f_indicators, key_hash: f_key_hash } => {
+            w.u8(20);
+            w.bool(*f_horizontal);
+            w.bool(*f_vertical);
+            w.bool(*f_indicators);
+            w.u64(*f_key_hash);
+        }
+        crate::scene::Kind::LazyStack { axis: f_axis, spacing: f_spacing, alignment: f_alignment } => {
+            w.u8(21);
+            encode_axis(w, f_axis)?;
+            match f_spacing {
+                Some(o0) => {
+                    w.u8(1);
+                    w.f32(*o0);
+                }
+                None => w.u8(0),
+            }
+            encode_alignment(w, f_alignment)?;
+        }
+        crate::scene::Kind::Grid { axis: f_axis, tracks: f_tracks, spacing: f_spacing, alignment: f_alignment } => {
+            w.u8(22);
+            encode_axis(w, f_axis)?;
+            w.count(f_tracks.len())?;
+            for i0 in f_tracks.iter() {
+                encode_grid_track(w, i0)?;
+            }
+            match f_spacing {
+                Some(o0) => {
+                    w.u8(1);
+                    w.f32(*o0);
+                }
+                None => w.u8(0),
+            }
+            encode_alignment(w, f_alignment)?;
+        }
     }
     Ok(())
 }
@@ -370,6 +467,9 @@ pub fn decode_kind(r: &mut Reader) -> Result<crate::scene::Kind, WireError> {
         8 => crate::scene::Kind::Modified(decode_modifier(r)?),
         9 => crate::scene::Kind::Placeholder { name: r.string()? },
         10 => crate::scene::Kind::ViewThatFits { horizontal: r.bool()?, vertical: r.bool()? },
+        20 => crate::scene::Kind::Scroll { horizontal: r.bool()?, vertical: r.bool()?, indicators: r.bool()?, key_hash: r.u64()? },
+        21 => crate::scene::Kind::LazyStack { axis: decode_axis(r)?, spacing: if r.bool()? { Some(r.f32()?) } else { None }, alignment: decode_alignment(r)? },
+        22 => crate::scene::Kind::Grid { axis: decode_axis(r)?, tracks: { let n = r.count(7)?; let mut items = Vec::with_capacity(n); for _ in 0..n { items.push(decode_grid_track(r)?); } items }, spacing: if r.bool()? { Some(r.f32()?) } else { None }, alignment: decode_alignment(r)? },
         tag => return Err(WireError::UnknownTag { ty: "Kind", tag }),
     })
 }

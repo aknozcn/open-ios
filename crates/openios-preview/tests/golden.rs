@@ -305,3 +305,28 @@ fn view_that_fits() {
 fn ignores_safe_area() {
     snapshot("24-ignores-safe-area");
 }
+
+#[test]
+fn scroll_view() {
+    snapshot("40-scroll-view");
+}
+
+#[test]
+fn scroll_horizontal() {
+    snapshot("41-scroll-horizontal");
+}
+
+#[test]
+fn lazy_stacks() {
+    snapshot("42-lazy-stacks");
+}
+
+#[test]
+fn lazy_grids() {
+    snapshot("43-lazy-grid");
+}
+
+#[test]
+fn scroll_options() {
+    snapshot("44-scroll-options");
+}

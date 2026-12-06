@@ -12,6 +12,8 @@ enum _OIRuntime {
     nonisolated(unsafe) static var pending = false
     /// The scene id of the button the pointer went down on.
     nonisolated(unsafe) static var pressed: UInt64?
+    /// Where the pointer was when the wheel turned (the window sends it first).
+    nonisolated(unsafe) static var pointer: (x: Float, y: Float) = (0, 0)
     nonisolated(unsafe) static var windowed = false
     /// Windowed or headless: state changes schedule an update.
     nonisolated(unsafe) static var live = false
@@ -63,9 +65,22 @@ enum _OIRuntime {
             let target = hitButton(x, y)
             if let target, target == pressed { _OIScene.buttons[target]?.action?() }
             pressed = nil
+        // The wheel: kind 3 reports where the pointer is, kind 4 how far the
+        // content should move (x, y are deltas, in points; see EVENT_SCROLL).
+        case 3: pointer = (x, y)
+        case 4: wheel(x, y)
         case 9: exit(0)
         default: break
         }
+    }
+
+    /// Hands the wheel to the engine's compositor, which scrolls the innermost
+    /// scroll region under the pointer, and shows the result. The offset lives in
+    /// the engine; nothing is re-resolved here.
+    @MainActor static func wheel(_ dx: Float, _ dy: Float) {
+        guard oi_scene_input(host, UInt32(OI_INPUT_WHEEL), pointer.x, pointer.y, dx, dy) != 0 else { return }
+        let status = oi_scene_render(host)
+        if status != 0 { report("render failed (\(status))") }
     }
 
     /// The scene id of the innermost button at the point, from the engine's
@@ -194,6 +209,32 @@ enum _OIRuntime {
                 if let i = Int(parts[1]), i < buttons.count {
                     if let f = frame(of: buttons[i]) { tap(f.x + f.w / 2, f.y + f.h / 2) }
                 }
+            case "wheel":
+                // "wheel:x,y,dx,dy": a wheel turn at the point, as the window sends it.
+                let v = parts[1].split(separator: ",").compactMap { Float($0) }
+                if v.count == 4 {
+                    handle(3, v[0], v[1])
+                    handle(4, v[2], v[3])
+                }
+            case "scrollto":
+                // "scrollto:n,x,y": scroll view number n (tree order) to offset (x, y).
+                let v = parts[1].split(separator: ",").compactMap { Float($0) }
+                let views = collectScrollViews(root)
+                if v.count == 3, Int(v[0]) < views.count {
+                    let status = oi_scene_scroll_to(host, views[Int(v[0])].frameId, v[1], v[2])
+                    if status == 0 { _ = oi_scene_render(host) } else { print("script: scrollto status \(status)") }
+                }
+            case "offset":
+                // Prints the scroll offset of scroll view number n.
+                let views = collectScrollViews(root)
+                var out: [Float] = [0, 0]
+                if let n = Int(parts[1]), n < views.count,
+                    oi_scene_scroll_offset(host, views[n].frameId, &out) == 0
+                {
+                    print("OFFSET|\(n)|\(out[0])|\(out[1])")
+                } else {
+                    print("OFFSET|\(parts[1])|none")
+                }
             case "dump":
                 // The engine's layout JSON of the current scene (same format as --dump-layout).
                 let json = text { oi_scene_dump(host, $0, $1) }
@@ -223,6 +264,14 @@ enum _OIRuntime {
         return out
     }
 
+    static func collectScrollViews(_ n: Node?) -> [Node] {
+        guard let n else { return [] }
+        var out: [Node] = []
+        if case .scrollView = n.kind { out.append(n) }
+        for c in n.children { out += collectScrollViews(c) }
+        return out
+    }
+
     /// One line per laid-out node: kind|x|y|w|h|text (points).
     static func dumpFrames(_ path: String) {
         func walk(_ n: Node, _ out: inout [String]) {
@@ -244,6 +293,9 @@ enum _OIRuntime {
             case .fixedSize: kind = "fixedsize"
             case .ignoresSafeArea: kind = "safearea"
             case .viewThatFits: kind = "viewthatfits"
+            case .scrollView: kind = "scrollview"
+            case .lazyStack(let v, _, _): kind = v ? "lazyvstack" : "lazyhstack"
+            case .grid(let v, _, _, _): kind = v ? "lazyvgrid" : "lazyhgrid"
             }
             let f = frame(of: n) ?? (0, 0, 0, 0)
             out.append("FRAME|\(kind)|\(f.x)|\(f.y)|\(f.w)|\(f.h)|\(text)")

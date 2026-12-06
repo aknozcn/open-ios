@@ -18,6 +18,10 @@ pub const MARKDOWN_NOT_INTERPRETED: &str = "OI2006";
 pub const MISSING_GLYPH: &str = "OI3001";
 pub const CONTENT_OVERFLOW: &str = "OI3002";
 pub const INVALID_DIMENSION: &str = "OI3003";
+/// A lazy container is laid out eagerly and capped (`scene::MAX_LAZY_CHILDREN`).
+pub const LAZY_APPROXIMATED: &str = "OI3050";
+/// `ScrollViewReader` / `scrollTo` and similar: accepted, no effect.
+pub const SCROLL_UNSUPPORTED: &str = "OI3051";
 /// The parser or renderer failed.
 pub const INTERNAL_ERROR: &str = "OI9001";
 /// An output file could not be written.

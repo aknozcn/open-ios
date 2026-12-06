@@ -3,6 +3,7 @@
 mod controls;
 mod literal;
 mod modifiers;
+mod scroll;
 mod state;
 #[cfg(test)]
 mod tests_m3;
@@ -461,19 +462,30 @@ impl<'a> Evaluator<'a> {
             "Button" => return self.button(span, suffix),
             "Divider" => self.divider(suffix),
             "ViewThatFits" => self.view_that_fits(suffix),
+            "ScrollView" => {
+                return match self.scroll_view(span, suffix) {
+                    Some(node) => node,
+                    None => self.bad_arguments(name, span),
+                }
+            }
+            "LazyVStack" | "LazyHStack" => self.lazy_stack(name, span, suffix),
+            "LazyVGrid" | "LazyHGrid" => self.grid(name, span, suffix),
             _ => return self.unsupported_view(call, name),
         };
         match kind {
             Some(kind) => Node { kind, span },
-            None => {
-                self.diags.warning(
-                    diag::UNSUPPORTED_ARGUMENT,
-                    span,
-                    format!("unsupported arguments to '{name}'"),
-                );
-                placeholder(name, span)
-            }
+            None => self.bad_arguments(name, span),
         }
+    }
+
+    /// A placeholder for a view whose arguments are not understood.
+    fn bad_arguments(&mut self, name: &str, span: Span) -> Node {
+        self.diags.warning(
+            diag::UNSUPPORTED_ARGUMENT,
+            span,
+            format!("unsupported arguments to '{name}'"),
+        );
+        placeholder(name, span)
     }
 
     fn stack(&mut self, name: &str, span: Span, suffix: Syntax) -> Option<NodeKind> {

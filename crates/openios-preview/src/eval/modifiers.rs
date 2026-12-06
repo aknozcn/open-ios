@@ -41,6 +41,8 @@ const SUPPORTED: &[&str] = &[
     "ignoresSafeArea",
     "edgesIgnoringSafeArea",
     "truncationMode",
+    "scrollDisabled",
+    "scrollIndicators",
 ];
 
 /// What a modifier does to the view it is applied to.
@@ -147,6 +149,7 @@ impl Evaluator<'_> {
                 })
             }
             "lineLimit" => EnvValue::LineLimit(self.line_limit(value, span)?),
+            "scrollDisabled" | "scrollIndicators" => self.scroll_environment(name, value)?,
             "cornerRadius" => {
                 let shape = self.rounded_rectangle(value, span)?;
                 return Some(Effect::Wrap(Modifier::Clip(shape)));

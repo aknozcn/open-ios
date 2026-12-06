@@ -71,6 +71,8 @@ union EnvValue rust=crate::style::EnvValue {
   3 FontWeight(u16?)
   4 TextAlignment(f32)
   5 LineLimit(usize?)
+  6 ScrollIndicators(bool)
+  7 ScrollDisabled(bool)
 }
 
 # A modifier wraps its first child. Background and Overlay have a second child,
@@ -89,6 +91,14 @@ union Modifier rust=crate::scene::Modifier {
   10 IgnoresSafeArea { edges: u8 }
 }
 
+union GridSize rust=crate::scene::GridSize {
+  0 Fixed(f32)
+  1 Flexible { min: f32, max: f32 }
+  2 Adaptive { min: f32, max: f32 }
+}
+
+struct GridTrack rust=crate::scene::GridTrack { size: GridSize, spacing: f32?, alignment: Alignment? }
+
 union Kind rust=crate::scene::Kind {
   0 Text { content: string }
   1 Stack { axis: Axis, spacing: f32?, alignment: Alignment }
@@ -101,6 +111,12 @@ union Kind rust=crate::scene::Kind {
   8 Modified(Modifier)
   9 Placeholder { name: string }
   10 ViewThatFits { horizontal: bool, vertical: bool }
+  # P6c: tags 11 to 19 belong to the alignment-guide work (feat/layout-guides).
+  # key_hash: hash of the view's identity path, supplied by the front-end, so a
+  # compositor can match the region again after the app restarted.
+  20 Scroll { horizontal: bool, vertical: bool, indicators: bool, key_hash: u64 }
+  21 LazyStack { axis: Axis, spacing: f32?, alignment: Alignment }
+  22 Grid { axis: Axis, tracks: [GridTrack], spacing: f32?, alignment: Alignment }
 }
 
 struct SceneNode rust=crate::scene::SceneNode {

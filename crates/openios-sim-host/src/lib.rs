@@ -24,7 +24,9 @@ use openios_engine::Device;
 
 pub use live::{Banner, BannerKind, LiveWindow};
 pub use openios_engine::display::{rasterize, DisplayList, DisplayListError, Op};
-pub use shared::{EventFn, WindowOptions, EVENT_CLOSE, EVENT_DOWN, EVENT_MOVE, EVENT_UP};
+pub use shared::{
+    EventFn, WindowOptions, EVENT_CLOSE, EVENT_DOWN, EVENT_MOVE, EVENT_SCROLL, EVENT_UP,
+};
 pub use text::{Shaped, TextEngine};
 
 use shared::Shared;

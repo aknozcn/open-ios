@@ -9,6 +9,14 @@ use tiny_skia::Pixmap;
 pub const EVENT_DOWN: u32 = 1;
 pub const EVENT_UP: u32 = 2;
 pub const EVENT_MOVE: u32 = 3;
+/// A mouse wheel or touchpad scroll. `x` and `y` of the callback are how far
+/// the content should move, in points: positive `y` shows later content
+/// (scroll down), positive `x` content further right. The window sends an
+/// `EVENT_MOVE` with the pointer position just before it, so the receiver
+/// knows where the wheel was turned.
+pub const EVENT_SCROLL: u32 = 4;
+/// Points scrolled by one notch of a line-based wheel.
+pub const SCROLL_LINE_POINTS: f32 = 60.0;
 pub const EVENT_CLOSE: u32 = 9;
 
 pub type EventFn = extern "C" fn(kind: u32, x: f32, y: f32, ctx: *mut std::ffi::c_void);

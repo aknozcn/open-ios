@@ -1,6 +1,7 @@
 //! Layout tree → display list.
 
 use super::{DisplayList, Op, Shape};
+use crate::compose::{self, Compositor, Frame};
 use crate::device::DeviceInfo;
 use crate::layout::{Content, LayoutNode, Rect};
 use crate::render::status_bar;
@@ -9,26 +10,45 @@ use crate::style::Color;
 use crate::text::{TextBlock, TextSystem};
 use crate::EngineError;
 
-/// The whole screen: the view and the status bar on top of it.
+/// The whole screen: the view and the status bar on top of it, with every
+/// scroll region at offset 0 (what a static render shows).
 pub fn paint(
     root: &LayoutNode,
     device: &DeviceInfo,
     text: &mut TextSystem,
 ) -> Result<DisplayList, EngineError> {
-    let mut list = paint_view(root, device);
-    list.ops.extend(status_bar::ops(device, text)?);
-    Ok(list)
+    Ok(Compositor::new().flatten(&paint_frame(root, device, text)?, 0))
 }
 
-/// The view without the status bar.
+/// The view without the status bar, scroll regions at offset 0.
 pub fn paint_view(root: &LayoutNode, device: &DeviceInfo) -> DisplayList {
+    Compositor::new().flatten(&paint_view_frame(root, device), 0)
+}
+
+/// The whole screen as a frame: scrolled content is between `PushScroll` and
+/// `PopScroll` and has to go through [`Compositor::flatten`].
+pub fn paint_frame(
+    root: &LayoutNode,
+    device: &DeviceInfo,
+    text: &mut TextSystem,
+) -> Result<Frame, EngineError> {
+    let mut frame = paint_view_frame(root, device);
+    frame.list.ops.extend(status_bar::ops(device, text)?);
+    Ok(frame)
+}
+
+/// The view without the status bar, as a frame.
+pub fn paint_view_frame(root: &LayoutNode, device: &DeviceInfo) -> Frame {
     let mut ops = Vec::new();
     walk(root, &mut ops);
-    DisplayList {
-        width: device.width_pt as f32,
-        height: device.height_pt as f32,
-        background: rgba(Color::WHITE),
-        ops,
+    Frame {
+        list: DisplayList {
+            width: device.width_pt as f32,
+            height: device.height_pt as f32,
+            background: rgba(Color::WHITE),
+            ops,
+        },
+        regions: compose::regions(root),
     }
 }
 
@@ -66,6 +86,12 @@ fn walk(node: &LayoutNode, ops: &mut Vec<Op>) {
             });
             node.children.iter().for_each(|child| walk(child, ops));
             ops.push(Op::PopClip);
+            return;
+        }
+        Content::Scroll(_) => {
+            ops.push(Op::PushScroll { region: node.node });
+            node.children.iter().for_each(|child| walk(child, ops));
+            ops.push(Op::PopScroll);
             return;
         }
         Content::Opacity(opacity) => {

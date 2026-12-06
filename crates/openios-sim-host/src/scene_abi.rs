@@ -3,8 +3,15 @@
 //!
 //! Return codes: 0 is success; -1 a null or invalid argument; -2 a lock was
 //! poisoned; -3 the bytes are not a valid transaction, or there is nothing to
-//! render; -4 the scene rejected the transaction, or layout or rasterizing
+//! render (for the scroll calls: the node is not a scroll view of the last
+//! render); -4 the scene rejected the transaction, or layout or rasterizing
 //! failed; -9 an internal panic was caught. `oi_scene_last_error` says why.
+//!
+//! Scrolling: the scroll offsets are state of a `Compositor` owned by the
+//! scene state, not of the scene or the layout. `oi_scene_input` and
+//! `oi_scene_scroll_to` change them; `oi_scene_render` then paints with them
+//! without laying out again. Hit tests, `oi_scene_frame` and the dump use
+//! screen-space frames with the offsets applied.
 //!
 //! Functions that copy text return its full length in bytes and copy at most
 //! `cap` bytes (cut at a character boundary); call with `cap` 0 to get the
@@ -13,20 +20,33 @@
 use std::panic::AssertUnwindSafe;
 use std::time::Instant;
 
+use openios_engine::compose::{Compositor, Frame, Input};
 use openios_engine::diag::Diagnostics;
-use openios_engine::display::{paint, rasterize};
+use openios_engine::display::{paint_frame, rasterize};
 use openios_engine::layout::layout_root;
 use openios_engine::scene::Scene;
 use openios_engine::{dump, wire, Device, DeviceInfo, LayoutNode};
 
 use crate::{present, OiHost};
 
+/// `oi_scene_input` kind: a wheel or touchpad scroll.
+pub const INPUT_WHEEL: u32 = 1;
+
 /// The scene and what the last render produced.
 pub struct SceneState {
     scene: Scene,
     device: DeviceInfo,
-    /// The layout of the last render; the scene was frozen while it ran.
+    /// The layout of the last render in screen space: the offsets of the
+    /// compositor are applied. Hit tests, frame queries and the dump read it.
     layout: Option<LayoutNode>,
+    /// The offset-free layout of the last layout pass.
+    base: Option<LayoutNode>,
+    /// What the last layout pass painted: content in content coordinates.
+    frame: Option<Frame>,
+    /// The scroll offsets (not part of the scene, not part of the layout).
+    compositor: Compositor,
+    /// The scene changed since the last layout pass.
+    dirty: bool,
     diagnostics: Vec<String>,
     last_error: String,
 }
@@ -39,6 +59,10 @@ impl SceneState {
             scene: Scene::new(),
             device,
             layout: None,
+            base: None,
+            frame: None,
+            compositor: Compositor::new(),
+            dirty: false,
             diagnostics: Vec::new(),
             last_error: String::new(),
         }
@@ -79,6 +103,7 @@ fn commit(host: &OiHost, data: &[u8]) -> i32 {
     };
     match state.scene.commit(tx) {
         Ok(()) => {
+            state.dirty = true;
             state.last_error.clear();
             0
         }
@@ -102,36 +127,64 @@ fn render(host: &OiHost) -> i32 {
         state.last_error = "the scene has no root".into();
         return -3;
     }
-    let mut diags = Diagnostics::new("scene");
-    let result =
-        layout_root(&state.scene, &state.device, text.system(), &mut diags).and_then(|layout| {
-            let list = paint(&layout, &state.device, text.system())?;
-            let pixmap = rasterize(&list, host.scale, text.system())?;
-            Ok((layout, pixmap))
-        });
-    drop(text);
-    match result {
-        Ok((layout, pixmap)) => {
-            state.diagnostics = diags
-                .into_vec()
-                .iter()
-                .map(|d| {
-                    format!(
-                        "{}[{}]: {} ({}:{})",
-                        d.severity, d.code, d.message, d.line, d.col
-                    )
-                })
-                .collect();
-            state.layout = Some(layout);
-            state.last_error.clear();
-            present(host, pixmap, started);
-            0
-        }
-        Err(error) => {
-            state.last_error = error.to_string();
-            -4
+    // A layout pass only when the scene changed; scrolling only repaints.
+    if state.dirty || state.frame.is_none() {
+        let mut diags = Diagnostics::new("scene");
+        let fresh = layout_root(&state.scene, &state.device, text.system(), &mut diags).and_then(
+            |layout| {
+                let frame = paint_frame(&layout, &state.device, text.system())?;
+                Ok((layout, frame))
+            },
+        );
+        match fresh {
+            Ok((layout, frame)) => {
+                state.diagnostics = diags
+                    .into_vec()
+                    .iter()
+                    .map(|d| {
+                        format!(
+                            "{}[{}]: {} ({}:{})",
+                            d.severity, d.code, d.message, d.line, d.col
+                        )
+                    })
+                    .collect();
+                // Regions that are gone lose their offset; the others are
+                // clamped to their new content.
+                state.compositor.sync(&frame.regions);
+                state.base = Some(layout);
+                state.frame = Some(frame);
+                state.dirty = false;
+            }
+            Err(error) => {
+                state.last_error = error.to_string();
+                return -4;
+            }
         }
     }
+    let Some(frame) = state.frame.as_ref() else {
+        return -3;
+    };
+    let list = state.compositor.flatten(frame, 0);
+    let pixmap = match rasterize(&list, host.scale, text.system()) {
+        Ok(pixmap) => pixmap,
+        Err(error) => {
+            state.last_error = error.to_string();
+            return -4;
+        }
+    };
+    drop(text);
+    refresh_screen_layout(state);
+    state.last_error.clear();
+    present(host, pixmap, started);
+    0
+}
+
+/// Recomputes the screen-space layout after the offsets changed.
+fn refresh_screen_layout(state: &mut SceneState) {
+    state.layout = state
+        .base
+        .as_ref()
+        .map(|base| state.compositor.screen_layout(base));
 }
 
 /// Applies one scene transaction (bytes in the `OISC` format). The scene
@@ -273,6 +326,115 @@ pub unsafe extern "C" fn oi_scene_frame(host: *mut OiHost, id: u64, out: *mut f3
             }
             None => -3,
         },
+        Err(_) => -2,
+    })
+}
+
+/// Delivers input to the compositor. `kind` 1 is a wheel or touchpad scroll
+/// at the point `(x, y)` (device points, screen space): `(dx, dy)` is how far
+/// the content moves, in points, positive `dy` shows later content. The
+/// innermost scroll region under the point that can move takes it; one at its
+/// limit passes it on to the one around it; disabled regions do not move.
+/// Returns the scene node id of the region that moved, or 0 if none did (then
+/// nothing needs to be rendered again). Unknown kinds return 0. The view shows
+/// the new offset after the next `oi_scene_render`, which does not lay out
+/// again.
+///
+/// # Safety
+/// `host` from `oi_host_create`.
+#[no_mangle]
+pub unsafe extern "C" fn oi_scene_input(
+    host: *mut OiHost,
+    kind: u32,
+    x: f32,
+    y: f32,
+    dx: f32,
+    dy: f32,
+) -> u64 {
+    // SAFETY: caller guarantees `host` is live.
+    let Some(host) = (unsafe { host.as_ref() }) else {
+        return 0;
+    };
+    guarded(0, || {
+        let Ok(mut state) = host.scene.lock() else {
+            return 0;
+        };
+        let state = &mut *state;
+        let Some(frame) = state.frame.as_ref() else {
+            return 0;
+        };
+        let input = match kind {
+            INPUT_WHEEL => Input::Wheel { x, y, dx, dy },
+            _ => return 0,
+        };
+        let moved = state.compositor.input(&frame.regions, input);
+        if moved.is_some() {
+            refresh_screen_layout(state);
+        }
+        moved.unwrap_or(0)
+    })
+}
+
+/// Sets the scroll offset of scroll view `id` to `(x, y)` points from the top
+/// left of its content, clamped to the content of the last render. Meant for
+/// code (`scrollTo`), so `.scrollDisabled` does not stop it. Returns 0, or -3
+/// if `id` is not a scroll region of the last render.
+///
+/// # Safety
+/// `host` from `oi_host_create`.
+#[no_mangle]
+pub unsafe extern "C" fn oi_scene_scroll_to(host: *mut OiHost, id: u64, x: f32, y: f32) -> i32 {
+    // SAFETY: caller guarantees `host` is live.
+    let Some(host) = (unsafe { host.as_ref() }) else {
+        return -1;
+    };
+    guarded(-9, || {
+        let Ok(mut state) = host.scene.lock() else {
+            return -2;
+        };
+        let state = &mut *state;
+        let Some(frame) = state.frame.as_ref() else {
+            return -3;
+        };
+        match state.compositor.scroll_to(&frame.regions, id, x, y) {
+            Ok(_) => {
+                refresh_screen_layout(state);
+                0
+            }
+            Err(_) => -3,
+        }
+    })
+}
+
+/// Writes the scroll offset (x, y in points) of scroll view `id` to `out`,
+/// which points to two floats. Returns 0, or -3 if `id` is not a scroll region
+/// of the last render.
+///
+/// # Safety
+/// `host` from `oi_host_create`; `out` is null or points to two writable floats.
+#[no_mangle]
+pub unsafe extern "C" fn oi_scene_scroll_offset(host: *mut OiHost, id: u64, out: *mut f32) -> i32 {
+    // SAFETY: caller guarantees `host` is live.
+    let Some(host) = (unsafe { host.as_ref() }) else {
+        return -1;
+    };
+    if out.is_null() {
+        return -1;
+    }
+    guarded(-9, || match host.scene.lock() {
+        Ok(state) => {
+            let known = state
+                .frame
+                .as_ref()
+                .is_some_and(|frame| frame.regions.iter().any(|r| r.id == id));
+            if !known {
+                return -3;
+            }
+            let (x, y) = state.compositor.offset(id);
+            // SAFETY: `out` is non-null and the caller guarantees two floats.
+            unsafe { std::ptr::copy_nonoverlapping([x, y].as_ptr(), out, 2) };
+            0
+        }
         Err(_) => -2,
     })
 }
@@ -445,6 +607,133 @@ mod tests {
         assert_eq!(before, after);
         // SAFETY: `host` came from `oi_host_create`.
         unsafe { oi_host_stop(host) };
+    }
+
+    /// A vertical scroll view whose content is a 2000 pt tall button.
+    fn scrolling_screen() -> Vec<u8> {
+        use openios_engine::scene::nested::Modifier;
+        use openios_engine::scene::FrameDim;
+        let button = node(NodeKind::Button {
+            label: Box::new(text("Row")),
+        });
+        let tall = node(NodeKind::Modified {
+            modifier: Modifier::Frame {
+                width: FrameDim::Flexible {
+                    min: None,
+                    ideal: None,
+                    max: Some(f32::INFINITY),
+                },
+                height: FrameDim::Fixed(2000.0),
+                alignment: Alignment::CENTER,
+            },
+            child: Box::new(button),
+        });
+        let scroll = node(NodeKind::ScrollView {
+            horizontal: false,
+            vertical: true,
+            indicators: true,
+            key_hash: 42,
+            content: Box::new(tall),
+        });
+        wire::encode(&scroll.to_transaction()).unwrap()
+    }
+
+    fn offset(host: *mut OiHost, id: u64) -> (i32, [f32; 2]) {
+        let mut out = [f32::NAN; 2];
+        // SAFETY: `host` is live and `out` is two writable floats.
+        let code = unsafe { oi_scene_scroll_offset(host, id, out.as_mut_ptr()) };
+        (code, out)
+    }
+
+    fn screen_layout(host: *mut OiHost) -> LayoutNode {
+        // SAFETY: `host` is live for the duration of the test.
+        let state = unsafe { &*host };
+        let layout = state.scene.lock().unwrap().layout.clone().unwrap();
+        layout
+    }
+
+    fn wheel(host: *mut OiHost, x: f32, y: f32, dy: f32) -> u64 {
+        // SAFETY: `host` is live.
+        unsafe { oi_scene_input(host, INPUT_WHEEL, x, y, 0.0, dy) }
+    }
+
+    #[test]
+    fn scroll_offsets_move_clamp_and_survive_renders() {
+        let host = oi_host_create(1.0);
+        assert_eq!(commit_bytes(host, &scrolling_screen()), 0);
+        // Nothing is rendered yet, so there is no scroll region to move.
+        // SAFETY: `host` is live.
+        assert_eq!(unsafe { oi_scene_scroll_to(host, 1, 0.0, 10.0) }, -3);
+        assert_eq!(wheel(host, 100.0, 100.0, 10.0), 0);
+        // SAFETY: `host` is live.
+        assert_eq!(unsafe { oi_scene_render(host) }, 0);
+        assert_eq!(offset(host, 1), (0, [0.0, 0.0]));
+        let viewport = screen_layout(host).frame.h;
+        // A node that is not a scroll region is refused, and so is a null host.
+        assert_eq!(offset(host, 2).0, -3);
+        // SAFETY: `host` is live; null arguments are rejected before use.
+        unsafe {
+            assert_eq!(oi_scene_scroll_to(host, 2, 0.0, 10.0), -3);
+            assert_eq!(oi_scene_scroll_to(std::ptr::null_mut(), 1, 0.0, 10.0), -1);
+            assert_eq!(oi_scene_scroll_offset(host, 1, std::ptr::null_mut()), -1);
+            assert_eq!(
+                oi_scene_input(std::ptr::null_mut(), 1, 0.0, 0.0, 0.0, 1.0),
+                0
+            );
+            // An unknown input kind does nothing.
+            assert_eq!(oi_scene_input(host, 99, 100.0, 100.0, 0.0, 10.0), 0);
+        }
+        // `scroll_to` is absolute and clamped to the content (2000 pt).
+        // SAFETY: `host` is live.
+        assert_eq!(unsafe { oi_scene_scroll_to(host, 1, 0.0, 300.0) }, 0);
+        assert_eq!(offset(host, 1), (0, [0.0, 300.0]));
+        // The content is where the offset puts it, at once ...
+        let content = screen_layout(host).children[0].frame;
+        assert_eq!(content.y, screen_layout(host).frame.y - 300.0);
+        // ... and the offset survives a render, which does not lay out again.
+        // SAFETY: `host` is live.
+        assert_eq!(unsafe { oi_scene_render(host) }, 0);
+        assert_eq!(offset(host, 1), (0, [0.0, 300.0]));
+        // SAFETY: `host` is live.
+        assert_eq!(unsafe { oi_scene_scroll_to(host, 1, 0.0, 100_000.0) }, 0);
+        assert_eq!(offset(host, 1), (0, [0.0, 2000.0 - viewport]));
+        assert_eq!(wheel(host, 100.0, 100.0, -100_000.0), 1);
+        assert_eq!(offset(host, 1), (0, [0.0, 0.0]));
+        // The wheel scrolls the view under the point and reports which moved.
+        assert_eq!(wheel(host, 100.0, 100.0, 60.0), 1);
+        assert_eq!(offset(host, 1), (0, [0.0, 60.0]));
+        // Nothing moves sideways; a point outside the view hits nothing.
+        // SAFETY: `host` is live.
+        unsafe {
+            assert_eq!(
+                oi_scene_input(host, INPUT_WHEEL, 100.0, 100.0, 60.0, 0.0),
+                0
+            );
+        }
+        assert_eq!(wheel(host, -5.0, -5.0, 60.0), 0);
+        // A commit keeps the offset of a region that stays.
+        assert_eq!(commit_bytes(host, &scrolling_screen_ops()), 0);
+        // SAFETY: `host` is live.
+        assert_eq!(unsafe { oi_scene_render(host) }, 0);
+        assert_eq!(offset(host, 1), (0, [0.0, 60.0]));
+        // SAFETY: `host` came from `oi_host_create`.
+        unsafe { oi_host_stop(host) };
+    }
+
+    /// A transaction that changes something inside the scroll view (the label
+    /// of the button), so the scene is laid out again.
+    fn scrolling_screen_ops() -> Vec<u8> {
+        let tx = Transaction {
+            ops: vec![Op::SetProps {
+                id: 4,
+                kind: Kind::Text {
+                    content: "Changed".into(),
+                },
+                span: Span { line: 1, col: 1 },
+                view_name: None,
+            }],
+        };
+        wire::encode(&tx).unwrap()
     }
 
     #[test]

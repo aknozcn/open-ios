@@ -4,6 +4,7 @@
 //! It is only a convenience: [`Node::to_transaction`] lowers it to one
 //! [`Transaction`] with ids assigned in pre-order, starting at 1.
 
+use super::grid::GridTrack;
 use super::props::{Alignment, Axis, FrameDim, Insets, ShapeKind, Span};
 use super::{
     Kind, Modifier as SceneModifier, NodeId, Op, Scene, SceneError, SceneNode, Transaction,
@@ -103,6 +104,32 @@ pub enum NodeKind {
         vertical: bool,
         children: Vec<Node>,
     },
+    /// `ScrollView(axes)`; `content` is one view (several are grouped by the
+    /// front-end).
+    ScrollView {
+        horizontal: bool,
+        vertical: bool,
+        /// The `showsIndicators` argument.
+        indicators: bool,
+        /// Hash of the view's identity path (see `Kind::Scroll`).
+        key_hash: u64,
+        content: Box<Node>,
+    },
+    /// `LazyVStack` or `LazyHStack`.
+    LazyStack {
+        axis: Axis,
+        spacing: Option<f32>,
+        alignment: Alignment,
+        children: Vec<Node>,
+    },
+    /// `LazyVGrid` or `LazyHGrid`.
+    Grid {
+        axis: Axis,
+        tracks: Vec<GridTrack>,
+        spacing: Option<f32>,
+        alignment: Alignment,
+        children: Vec<Node>,
+    },
 }
 
 impl Node {
@@ -196,6 +223,49 @@ impl Node {
                 Kind::ViewThatFits {
                     horizontal: *horizontal,
                     vertical: *vertical,
+                },
+                children.iter().collect(),
+            ),
+            NodeKind::ScrollView {
+                horizontal,
+                vertical,
+                indicators,
+                key_hash,
+                content,
+            } => (
+                Kind::Scroll {
+                    horizontal: *horizontal,
+                    vertical: *vertical,
+                    indicators: *indicators,
+                    key_hash: *key_hash,
+                },
+                vec![&**content],
+            ),
+            NodeKind::LazyStack {
+                axis,
+                spacing,
+                alignment,
+                children,
+            } => (
+                Kind::LazyStack {
+                    axis: *axis,
+                    spacing: *spacing,
+                    alignment: *alignment,
+                },
+                children.iter().collect(),
+            ),
+            NodeKind::Grid {
+                axis,
+                tracks,
+                spacing,
+                alignment,
+                children,
+            } => (
+                Kind::Grid {
+                    axis: *axis,
+                    tracks: tracks.clone(),
+                    spacing: *spacing,
+                    alignment: *alignment,
                 },
                 children.iter().collect(),
             ),

@@ -30,6 +30,16 @@ enum _OIScene {
     static let span = WireSpan(line: 1, col: 1)
     static let center = WireAlignment(x: 0.5, y: 0.5)
 
+    /// FNV-1a over the identity path: the same view hashes the same in every run.
+    static func keyHash(_ key: String) -> UInt64 {
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in key.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x0000_0100_0000_01b3
+        }
+        return hash
+    }
+
     static func id(for key: String) -> UInt64 {
         if let id = ids[key] { return id }
         let id = nextId
@@ -186,6 +196,35 @@ enum _OIScene {
             return id
         case .viewThatFits(let horizontal, let vertical):
             let id = emit(key, .viewThatFits(horizontal: horizontal, vertical: vertical), n.children.map(lower))
+            n.frameId = id
+            return id
+        case .scrollView(let horizontal, let vertical):
+            // The offset is not part of the scene: the engine's compositor keeps it,
+            // matched by node id (and by `keyHash`, a stable hash of the identity path).
+            let content = emit(
+                key,
+                .scroll(horizontal: horizontal, vertical: vertical, indicators: n.scrollIndicators, keyHash: keyHash(key)),
+                [group(n.children, key + "/g")])
+            n.frameId = content
+            // Whether the user may scroll is environment, as in SwiftUI.
+            var outer = content
+            if n.scrollDisabled {
+                outer = emit(key + "/sd", .modified(.environment(.scrollDisabled(true))), [outer])
+            }
+            return outer
+        case .lazyStack(let vertical, let spacing, let cross):
+            let kind = WireKind.lazyStack(
+                axis: vertical ? .vertical : .horizontal, spacing: spacing,
+                alignment: WireAlignment(x: cross, y: cross))
+            let id = emit(key, kind, n.children.map(lower))
+            n.frameId = id
+            return id
+        case .grid(let vertical, let tracks, let spacing, let cross):
+            let wire = tracks.map { WireGridTrack(size: $0.size, spacing: $0.spacing, alignment: $0.alignment) }
+            let kind = WireKind.grid(
+                axis: vertical ? .vertical : .horizontal, tracks: wire, spacing: spacing,
+                alignment: WireAlignment(x: cross, y: cross))
+            let id = emit(key, kind, n.children.map(lower))
             n.frameId = id
             return id
         case .offset(let x, let y):

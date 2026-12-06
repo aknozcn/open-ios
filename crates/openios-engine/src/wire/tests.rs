@@ -394,3 +394,84 @@ fn oversized_input_cannot_be_encoded() {
         Err(WireError::TooLarge)
     );
 }
+
+#[test]
+fn scroll_and_grid_kinds_round_trip_with_their_wire_tags() {
+    use crate::scene::{GridSize, GridTrack};
+    let tracks = vec![
+        GridTrack {
+            size: GridSize::Fixed(80.0),
+            spacing: Some(4.0),
+            alignment: Some(Alignment { x: 0.0, y: 1.0 }),
+        },
+        GridTrack {
+            size: GridSize::Flexible {
+                min: 10.0,
+                max: f32::INFINITY,
+            },
+            spacing: None,
+            alignment: None,
+        },
+        GridTrack {
+            size: GridSize::Adaptive {
+                min: 60.0,
+                max: 120.0,
+            },
+            spacing: None,
+            alignment: None,
+        },
+    ];
+    let kinds = [
+        Kind::Scroll {
+            horizontal: false,
+            vertical: true,
+            indicators: true,
+            key_hash: 0xDEAD_BEEF_0123_4567,
+        },
+        Kind::LazyStack {
+            axis: Axis::Horizontal,
+            spacing: Some(2.0),
+            alignment: CENTER,
+        },
+        Kind::Grid {
+            axis: Axis::Vertical,
+            tracks,
+            spacing: None,
+            alignment: CENTER,
+        },
+        Kind::Grid {
+            axis: Axis::Horizontal,
+            tracks: vec![],
+            spacing: Some(1.0),
+            alignment: CENTER,
+        },
+        Kind::Modified(Modifier::Environment(EnvValue::ScrollIndicators(false))),
+        Kind::Modified(Modifier::Environment(EnvValue::ScrollDisabled(true))),
+    ];
+    let ops: Vec<Op> = kinds
+        .iter()
+        .enumerate()
+        .map(|(i, kind)| Op::Create(node(i as u64 + 1, kind.clone(), &[])))
+        .collect();
+    let original = Transaction { ops };
+    assert_eq!(decode(&encode(&original).unwrap()).unwrap(), original);
+    // The tags are part of the contract with the Swift runtime: Scroll is
+    // kind 20, LazyStack 21 and Grid 22 (tags 11 to 19 are reserved for the
+    // alignment-guide work).
+    let one = |kind: Kind| {
+        encode(&Transaction {
+            ops: vec![Op::SetProps {
+                id: 1,
+                kind,
+                span: SPAN,
+                view_name: None,
+            }],
+        })
+        .unwrap()
+    };
+    // Header (12 bytes), op tag, id (8), then the kind tag.
+    let kind_tag = |kind: Kind| one(kind)[12 + 1 + 8];
+    assert_eq!(kind_tag(kinds[0].clone()), 20);
+    assert_eq!(kind_tag(kinds[1].clone()), 21);
+    assert_eq!(kind_tag(kinds[2].clone()), 22);
+}

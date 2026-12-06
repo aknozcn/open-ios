@@ -3,6 +3,10 @@
 //! Sizing runs on unrounded values; frames are snapped to device pixels only
 //! when a [`LayoutNode`] is emitted.
 
+mod grid;
+mod scroll;
+#[cfg(test)]
+pub(crate) mod scroll_tests;
 mod stack;
 #[cfg(test)]
 mod tests;
@@ -18,6 +22,7 @@ use crate::scene::{
 use crate::style::{Color, Env, Font};
 use crate::text::{TextBlock, TextOptions, TextSystem};
 use crate::EngineError;
+pub use scroll::ScrollInfo;
 use stack::Stack;
 
 /// Inner margin around a placeholder's label.
@@ -104,6 +109,13 @@ impl LayoutNode {
     /// The id of the innermost button whose frame contains the point (screen
     /// points); later siblings are on top and win. `None` if there is none.
     pub fn hit_button(&self, x: f32, y: f32) -> Option<NodeId> {
+        // What a scroll view scrolled out of its viewport cannot be hit.
+        if let Content::Scroll(info) = &self.content {
+            let v = info.viewport;
+            if !(x >= v.x && x < v.x + v.w && y >= v.y && y < v.y + v.h) {
+                return None;
+            }
+        }
         for child in self.children.iter().rev() {
             if let Some(id) = child.hit_button(x, y) {
                 return Some(id);
@@ -141,6 +153,8 @@ pub enum Content {
     Clip(ShapeKind),
     /// Children are composited as one group with this opacity.
     Opacity(f32),
+    /// A scroll view: children are in content coordinates (see `compose`).
+    Scroll(ScrollInfo),
 }
 
 /// Lays out the root view of `scene`, centered in the device's safe area. The
@@ -335,6 +349,31 @@ impl<'a> Layout<'a> {
                 Some(chosen) => self.size_that_fits(chosen, proposal, env)?,
                 None => Size { w: 0.0, h: 0.0 },
             },
+            Kind::LazyStack {
+                axis,
+                spacing,
+                alignment,
+            } => {
+                let children = self.lazy_children(node);
+                let stack = Stack {
+                    axis: *axis,
+                    spacing: *spacing,
+                    alignment: *alignment,
+                    children: &children,
+                };
+                self.allocate(stack, proposal, env)?.size
+            }
+            Kind::Grid {
+                axis,
+                tracks,
+                spacing,
+                ..
+            } => self.measure_grid(node, *axis, tracks, *spacing, proposal, env)?,
+            Kind::Scroll {
+                horizontal,
+                vertical,
+                ..
+            } => self.measure_scroll(node, (*horizontal, *vertical), proposal, env)?,
             Kind::ZStack { .. } => {
                 let env = env.within(None);
                 let mut size = Size { w: 0.0, h: 0.0 };
@@ -513,6 +552,58 @@ impl<'a> Layout<'a> {
                     children.push(self.place(chosen, origin, proposal, env)?);
                 }
                 ("ViewThatFits", Content::Nothing)
+            }
+            Kind::LazyStack {
+                axis,
+                spacing,
+                alignment,
+            } => {
+                self.report_lazy(node);
+                let kept = self.lazy_children(node);
+                let stack = Stack {
+                    axis: *axis,
+                    spacing: *spacing,
+                    alignment: *alignment,
+                    children: &kept,
+                };
+                children = self.place_stack(stack, bounds, proposal, env)?;
+                let kind = match axis {
+                    Axis::Horizontal => "LazyHStack",
+                    Axis::Vertical => "LazyVStack",
+                };
+                (kind, Content::Nothing)
+            }
+            Kind::Grid {
+                axis,
+                tracks,
+                spacing,
+                alignment,
+            } => {
+                self.report_lazy(node);
+                children = self.place_grid(
+                    node, *axis, tracks, *spacing, *alignment, bounds, proposal, env,
+                )?;
+                let kind = match axis {
+                    Axis::Horizontal => "LazyHGrid",
+                    Axis::Vertical => "LazyVGrid",
+                };
+                (kind, Content::Nothing)
+            }
+            Kind::Scroll {
+                horizontal,
+                vertical,
+                indicators,
+                key_hash,
+            } => {
+                let args = scroll::ScrollArgs {
+                    axes: (*horizontal, *vertical),
+                    indicators: *indicators,
+                    key_hash: *key_hash,
+                };
+                let (placed, content) =
+                    self.place_scroll(node, args, bounds, frame, proposal, env)?;
+                children = placed;
+                ("ScrollView", content)
             }
             Kind::ZStack { alignment } => {
                 let env = env.within(None);
