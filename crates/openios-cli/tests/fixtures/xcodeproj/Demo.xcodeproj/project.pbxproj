@@ -1,0 +1,296 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		B001 /* DemoApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F001 /* DemoApp.swift */; };
+		B002 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F002 /* ContentView.swift */; };
+		B003 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = F003 /* PrivacyInfo.xcprivacy */; };
+		B004 /* data.json in Resources */ = {isa = PBXBuildFile; fileRef = F004 /* data.json */; };
+		B005 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F005 /* Assets.xcassets */; };
+		B006 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = F006 /* Localizable.xcstrings */; };
+		B007 /* Share.swift in Sources */ = {isa = PBXBuildFile; fileRef = F007 /* Share.swift */; };
+		B008 /* DemoShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = F008 /* DemoShare.appex */; };
+		B010 /* Legacy.m in Sources */ = {isa = PBXBuildFile; fileRef = F010 /* Legacy.m */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		C001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = P001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = T002;
+			remoteInfo = DemoShare;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		H003 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				B008 /* DemoShare.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		F001 /* DemoApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoApp.swift; sourceTree = "<group>"; };
+		F002 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		F003 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		F004 /* data.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = data.json; sourceTree = "<group>"; };
+		F005 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		F006 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
+		F007 /* Share.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Share.swift; sourceTree = "<group>"; };
+		F008 /* DemoShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = DemoShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		F010 /* Legacy.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = Legacy.m; sourceTree = "<group>"; };
+		F011 /* Demo.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Demo.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		G000 = {
+			isa = PBXGroup;
+			children = (
+				G001 /* Demo */,
+				G004 /* DemoShare */,
+				G005 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		G001 /* Demo */ = {
+			isa = PBXGroup;
+			children = (
+				F001 /* DemoApp.swift */,
+				G002 /* Views */,
+				G003 /* Resources */,
+			);
+			path = Demo;
+			sourceTree = "<group>";
+		};
+		G002 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				F002 /* ContentView.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		G003 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				F003 /* PrivacyInfo.xcprivacy */,
+				F004 /* data.json */,
+				F005 /* Assets.xcassets */,
+				F006 /* Localizable.xcstrings */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		G004 /* DemoShare */ = {
+			isa = PBXGroup;
+			children = (
+				F007 /* Share.swift */,
+				F010 /* Legacy.m */,
+			);
+			path = DemoShare;
+			sourceTree = "<group>";
+		};
+		G005 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				F011 /* Demo.app */,
+				F008 /* DemoShare.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		T001 /* Demo */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = L002 /* Build configuration list for PBXNativeTarget "Demo" */;
+			buildPhases = (
+				H001 /* Sources */,
+				H002 /* Resources */,
+				H003 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				D001 /* PBXTargetDependency */,
+			);
+			name = Demo;
+			productName = Demo;
+			productReference = F011 /* Demo.app */;
+			productType = "com.apple.product-type.application";
+		};
+		T002 /* DemoShare */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = L003 /* Build configuration list for PBXNativeTarget "DemoShare" */;
+			buildPhases = (
+				H004 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = DemoShare;
+			productName = DemoShare;
+			productReference = F008 /* DemoShare.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		P001 /* Project object */ = {
+			isa = PBXProject;
+			buildConfigurationList = L001 /* Build configuration list for PBXProject "Demo" */;
+			compatibilityVersion = "Xcode 14.0";
+			mainGroup = G000;
+			productRefGroup = G005 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				T001 /* Demo */,
+				T002 /* DemoShare */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		H002 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B003 /* PrivacyInfo.xcprivacy in Resources */,
+				B004 /* data.json in Resources */,
+				B005 /* Assets.xcassets in Resources */,
+				B006 /* Localizable.xcstrings in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		H001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B001 /* DemoApp.swift in Sources */,
+				B002 /* ContentView.swift in Sources */,
+				B010 /* Legacy.m in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		H004 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B007 /* Share.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		D001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = T002 /* DemoShare */;
+			targetProxy = C001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		X001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "PROJECT_FLAG";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		X002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		X003 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CURRENT_PROJECT_VERSION = 7;
+				INFOPLIST_FILE = Demo/Resources/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 2.1;
+				OTHER_SWIFT_FLAGS = "$(inherited) -D EXTRA -enable-upcoming-feature ExistentialAny -Xfrontend -dump-ast";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.example.$(PRODUCT_NAME:rfc1034identifier)";
+				PRODUCT_NAME = "Demo App";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = (
+					DEBUG,
+					"$(inherited)",
+				);
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		X004 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				INFOPLIST_FILE = Demo/Resources/Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.demo.release;
+				PRODUCT_NAME = Demo;
+			};
+			name = Release;
+		};
+		X005 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_NAME = DemoShare;
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		L001 /* Build configuration list for PBXProject "Demo" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				X001 /* Debug */,
+				X002 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		L002 /* Build configuration list for PBXNativeTarget "Demo" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				X003 /* Debug */,
+				X004 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		L003 /* Build configuration list for PBXNativeTarget "DemoShare" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				X005 /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = P001 /* Project object */;
+}

@@ -2240,7 +2240,9 @@ dependencies = [
  "clap",
  "notify",
  "openios-deploy",
+ "openios-macros",
  "openios-preview",
+ "plist",
  "rmcp",
  "serde",
  "serde_json",
@@ -2268,6 +2270,14 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "x509-certificate",
+]
+
+[[package]]
+name = "openios-macros"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

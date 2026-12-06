@@ -1,0 +1,1274 @@
+//! `openios build` for an Xcode project: the main application target of a
+//! `.xcodeproj`, compiled like source files, with its Info.plist expanded and
+//! its plain resources copied. Asset catalogs, string catalogs, interface
+//! files, other targets and phases are not built; each one is reported.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsString;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use openios_preview::{Diagnostic, CANNOT_WRITE, PATH_CONFLICT};
+
+use super::app::{self, ProjectParts};
+use super::pbxproj::{self, Dict, Value};
+use super::scrub::HostPaths;
+use super::stage::{refused, report, warning};
+use super::{
+    foundation_shim, internal, macro_plugin, prepare, run_tool, setup, toolchain, var, BuildArgs,
+    Built, TempDir, DEFAULT_MIN_IOS,
+};
+use crate::output::{same_file, write_atomic};
+
+/// The project cannot be built as asked, or is not readable.
+const PROJECT_REFUSED: &str = "OI2101";
+/// A resource that is not copied into the app.
+const RESOURCE_SKIPPED: &str = "OI2102";
+/// A build setting, flag or Info.plist variable that is not understood.
+const SETTING_IGNORED: &str = "OI2103";
+/// Part of the project that is not built.
+const NOT_BUILT: &str = "OI2104";
+
+const APPLICATION: &str = "com.apple.product-type.application";
+/// Nested `$(...)` of build settings stop here, which catches cycles.
+const MAX_EXPANSION: usize = 16;
+
+fn error(file: &Path, message: impl Into<String>) -> Diagnostic {
+    Diagnostic::file_error(PROJECT_REFUSED, &file.display().to_string(), message)
+}
+
+fn is_project(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("xcodeproj"))
+}
+
+/// The `.xcodeproj` the arguments name, if they name one: the folder itself,
+/// or a folder (without Package.swift) that holds exactly one.
+pub fn project_dir(files: &[PathBuf]) -> Result<Option<PathBuf>, Diagnostic> {
+    let found = if let Some(named) = files.iter().find(|p| is_project(p)) {
+        if files.len() > 1 {
+            let message = "give either one Xcode project or Swift source files, not both";
+            return Err(refused(named, message.to_string()));
+        }
+        named.clone()
+    } else {
+        let [folder] = files else { return Ok(None) };
+        if !folder.is_dir() || folder.join("Package.swift").is_file() {
+            return Ok(None);
+        }
+        let mut found: Vec<PathBuf> = std::fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| Some(e.ok()?.path()))
+            .filter(|p| is_project(p) && p.is_dir())
+            .collect();
+        found.sort();
+        match found.len() {
+            0 => return Ok(None),
+            1 => found.remove(0),
+            _ => {
+                let names: Vec<_> = found
+                    .iter()
+                    .filter_map(|p| p.file_name()?.to_str())
+                    .collect();
+                let message = format!("several Xcode projects, name one: {}", names.join(", "));
+                return Err(refused(folder, message));
+            }
+        }
+    };
+    if !found.join("project.pbxproj").is_file() {
+        let message = format!("no project.pbxproj in {}", found.display());
+        return Err(error(&found, message));
+    }
+    Ok(Some(found))
+}
+
+/// A parsed `project.pbxproj`.
+struct Project {
+    /// The `project.pbxproj` file, for messages.
+    file: PathBuf,
+    /// The folder that holds the `.xcodeproj`: `SOURCE_ROOT`.
+    dir: PathBuf,
+    objects: Dict,
+    root: Dict,
+}
+
+impl Project {
+    fn load(xcodeproj: &Path) -> Result<Self, Diagnostic> {
+        let file = xcodeproj.join("project.pbxproj");
+        let text = std::fs::read_to_string(&file)
+            .map_err(|e| error(&file, format!("cannot read {}: {e}", file.display())))?;
+        let dir = std::path::absolute(xcodeproj)
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .unwrap_or_default();
+        Self::parse(&text, file, dir)
+    }
+
+    fn parse(text: &str, file: PathBuf, dir: PathBuf) -> Result<Self, Diagnostic> {
+        let mut top = pbxproj::parse(text)
+            .map_err(|e| error(&file, format!("cannot read {}: {e}", file.display())))?;
+        let broken = |what: &str| error(&file, format!("{} has no {what}", file.display()));
+        let objects = match top.remove("objects") {
+            Some(Value::Dict(objects)) => objects,
+            _ => return Err(broken("objects")),
+        };
+        let root_id = top.get("rootObject").and_then(Value::as_str);
+        let root = root_id
+            .and_then(|id| objects.get(id)?.as_dict())
+            .ok_or_else(|| broken("root object"))?
+            .clone();
+        Ok(Self {
+            file,
+            dir,
+            objects,
+            root,
+        })
+    }
+
+    fn object(&self, id: &str) -> Option<&Dict> {
+        self.objects.get(id)?.as_dict()
+    }
+
+    /// The objects that the array of ids `key` of `owner` names.
+    fn children<'a>(&'a self, owner: &'a Dict, key: &str) -> Vec<(&'a str, &'a Dict)> {
+        let ids = owner.get(key).and_then(Value::as_array).unwrap_or_default();
+        ids.iter()
+            .filter_map(Value::as_str)
+            .filter_map(|id| Some((id, self.object(id)?)))
+            .collect()
+    }
+
+    fn targets(&self) -> Vec<&Dict> {
+        let found = self.children(&self.root, "targets");
+        found.into_iter().map(|(_, target)| target).collect()
+    }
+}
+
+fn text<'a>(dict: &'a Dict, key: &str) -> Option<&'a str> {
+    dict.get(key)?.as_str()
+}
+
+/// The application target to build.
+fn select_target<'a>(project: &'a Project, wanted: Option<&str>) -> Result<&'a Dict, Diagnostic> {
+    let all = project.targets();
+    let name = |t: &Dict| text(t, "name").unwrap_or_default().to_string();
+    let is_app = |t: &Dict| text(t, "productType") == Some(APPLICATION);
+    let apps: Vec<&Dict> = all.iter().copied().filter(|t| is_app(t)).collect();
+    let list = apps.iter().map(|t| name(t)).collect::<Vec<_>>().join(", ");
+    let message = match (wanted, apps.as_slice()) {
+        (Some(wanted), _) => match all.iter().copied().find(|t| name(t) == wanted) {
+            Some(t) if is_app(t) => return Ok(t),
+            Some(_) => format!("target '{wanted}' is not an application; there is: {list}"),
+            None => format!("no target '{wanted}'; application targets: {list}"),
+        },
+        (None, []) => "the project has no application target".to_string(),
+        (None, [only]) => return Ok(only),
+        (None, _) => format!("several application targets, pick one with --target: {list}"),
+    };
+    Err(error(&project.file, message))
+}
+
+/// A build setting's value: arrays are joined by spaces.
+fn setting_text(value: &Value) -> Option<String> {
+    match value {
+        Value::Str(text) => Some(text.clone()),
+        Value::Array(items) => {
+            let parts: Vec<&str> = items.iter().filter_map(Value::as_str).collect();
+            Some(parts.join(" "))
+        }
+        Value::Dict(_) => None,
+    }
+}
+
+type Settings = BTreeMap<String, String>;
+
+/// The settings of the configuration called `name` of an `XCConfigurationList`,
+/// and whether it names an `.xcconfig` file, which is not read.
+fn configuration(project: &Project, list: Option<&str>, name: &str) -> Option<(Settings, bool)> {
+    let list = project.object(list?)?;
+    let (_, found) = project
+        .children(list, "buildConfigurations")
+        .into_iter()
+        .find(|(_, c)| text(c, "name") == Some(name))?;
+    let settings = found
+        .get("buildSettings")
+        .and_then(Value::as_dict)
+        .map(|s| {
+            s.iter()
+                .filter_map(|(k, v)| Some((k.clone(), setting_text(v)?)))
+                .collect()
+        })
+        .unwrap_or_default();
+    Some((settings, found.contains_key("baseConfigurationReference")))
+}
+
+fn configuration_names(project: &Project, list: Option<&str>) -> Vec<String> {
+    let Some(list) = list.and_then(|id| project.object(id)) else {
+        return Vec::new();
+    };
+    let found = project.children(list, "buildConfigurations");
+    found
+        .iter()
+        .filter_map(|(_, c)| Some(text(c, "name")?.to_string()))
+        .collect()
+}
+
+/// The project's settings with the target's on top; `$(inherited)` takes the
+/// project's value.
+fn merge(project: &Settings, target: &Settings) -> Settings {
+    let mut merged = project.clone();
+    for (key, value) in target {
+        let below = project.get(key).map_or("", String::as_str);
+        let value = value
+            .replace("$(inherited)", below)
+            .replace("${inherited}", below);
+        merged.insert(key.clone(), value.trim().to_string());
+    }
+    merged
+}
+
+/// Build settings and the values Xcode defines itself.
+struct Vars {
+    settings: Settings,
+    builtin: BTreeMap<&'static str, String>,
+}
+
+impl Vars {
+    fn new(settings: Settings, target: &str, project: &Project) -> Self {
+        let dir = project.dir.display().to_string();
+        let project_name = project
+            .file
+            .parent()
+            .and_then(|p| p.file_stem())
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let builtin = [
+            ("TARGET_NAME", target.to_string()),
+            ("PROJECT_NAME", project_name),
+            ("SRCROOT", dir.clone()),
+            ("SOURCE_ROOT", dir.clone()),
+            ("PROJECT_DIR", dir),
+            ("PRODUCT_NAME", "$(TARGET_NAME)".to_string()),
+            ("EXECUTABLE_NAME", "$(PRODUCT_NAME)".to_string()),
+            (
+                "PRODUCT_MODULE_NAME",
+                "$(PRODUCT_NAME:c99extidentifier)".to_string(),
+            ),
+            ("PRODUCT_BUNDLE_PACKAGE_TYPE", "APPL".to_string()),
+            ("DEVELOPMENT_LANGUAGE", "en".to_string()),
+        ];
+        Self {
+            settings,
+            builtin: builtin.into_iter().collect(),
+        }
+    }
+
+    fn raw(&self, name: &str) -> Option<&str> {
+        let own = self.settings.get(name).map(String::as_str);
+        own.or_else(|| self.builtin.get(name).map(String::as_str))
+    }
+
+    /// The setting with its variables expanded; `None` if it is not set.
+    fn get(&self, name: &str, unknown: &mut Vec<String>) -> Option<String> {
+        self.raw(name).map(|raw| self.expand(raw, 0, unknown))
+    }
+
+    /// Replaces every `$(NAME)` and `${NAME}`, with `:modifier`s. Names that
+    /// are not defined become empty and are added to `unknown`.
+    fn expand(&self, text: &str, depth: usize, unknown: &mut Vec<String>) -> String {
+        let mut out = String::new();
+        let mut rest = text;
+        while let Some(at) = rest.find('$') {
+            out.push_str(&rest[..at]);
+            let after = &rest[at + 1..];
+            let (open, close) = match after.as_bytes().first() {
+                Some(b'(') => (b'(', b')'),
+                Some(b'{') => (b'{', b'}'),
+                _ => {
+                    out.push('$');
+                    rest = after;
+                    continue;
+                }
+            };
+            let mut level = 0_usize;
+            let mut end = None;
+            for (i, byte) in after.bytes().enumerate() {
+                if byte == open {
+                    level += 1;
+                } else if byte == close {
+                    level -= 1;
+                    if level == 0 {
+                        end = Some(i);
+                        break;
+                    }
+                }
+            }
+            let Some(end) = end else {
+                out.push_str(&rest[at..]);
+                return out;
+            };
+            out.push_str(&self.variable(&after[1..end], depth, unknown));
+            rest = &after[end + 1..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    fn variable(&self, inner: &str, depth: usize, unknown: &mut Vec<String>) -> String {
+        let inner = if inner.contains('$') {
+            self.expand(inner, depth + 1, unknown)
+        } else {
+            inner.to_string()
+        };
+        let mut parts = inner.split(':');
+        let name = parts.next().unwrap_or_default().trim();
+        let modifiers: Vec<&str> = parts.collect();
+        let default = modifiers.iter().find_map(|m| m.strip_prefix("default="));
+        let mut value = match self.raw(name) {
+            _ if depth >= MAX_EXPANSION => {
+                note_once(unknown, format!("{name} (it refers to itself)"));
+                String::new()
+            }
+            Some(raw) => self.expand(raw, depth + 1, unknown),
+            None if name == "inherited" || default.is_some() => String::new(),
+            None => {
+                note_once(unknown, name.to_string());
+                String::new()
+            }
+        };
+        for modifier in modifiers {
+            value = match modifier {
+                "rfc1034identifier" => rfc1034(&value),
+                "c99extidentifier" | "identifier" => c99(&value),
+                "lower" => value.to_lowercase(),
+                "upper" => value.to_uppercase(),
+                m if m.starts_with("default=") => match default {
+                    Some(fallback) if value.is_empty() => fallback.to_string(),
+                    _ => value,
+                },
+                m => {
+                    note_once(unknown, format!("{name}:{m} (unknown modifier, ignored)"));
+                    value
+                }
+            };
+        }
+        value
+    }
+
+    /// Expands the strings of a property list.
+    fn expand_plist(&self, value: &mut plist::Value, unknown: &mut Vec<String>) {
+        match value {
+            plist::Value::String(s) => *s = self.expand(s, 0, unknown),
+            plist::Value::Array(items) => {
+                items.iter_mut().for_each(|v| self.expand_plist(v, unknown));
+            }
+            plist::Value::Dictionary(dict) => {
+                dict.iter_mut()
+                    .for_each(|(_, v)| self.expand_plist(v, unknown));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Letters, digits, `-` and `.` stay; anything else becomes `-`.
+fn note_once(unknown: &mut Vec<String>, what: String) {
+    if !unknown.contains(&what) {
+        unknown.push(what);
+    }
+}
+
+fn rfc1034(text: &str) -> String {
+    let keep = |c: &char| c.is_ascii_alphanumeric() || matches!(c, '-' | '.');
+    text.chars()
+        .map(|c| if keep(&c) { c } else { '-' })
+        .collect()
+}
+
+/// A C99 identifier: other characters become `_`, and a digit may not lead.
+fn c99(text: &str) -> String {
+    let id: String = text
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    if id.is_empty() || id.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("_{id}")
+    } else {
+        id
+    }
+}
+
+/// Splits at white space, except inside quotes.
+fn words(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut current = String::new();
+    let mut quote = None;
+    let mut started = false;
+    for c in text.chars() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), c) => current.push(c),
+            (None, '"' | '\'') => {
+                quote = Some(c);
+                started = true;
+            }
+            (None, c) if c.is_whitespace() => {
+                if started || !current.is_empty() {
+                    found.push(std::mem::take(&mut current));
+                }
+                started = false;
+            }
+            (None, c) => current.push(c),
+        }
+    }
+    if started || !current.is_empty() {
+        found.push(current);
+    }
+    found
+}
+
+/// Whether `name` can be a `-D` condition.
+fn condition(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// The swiftc arguments the project's settings ask for, and what was left out.
+struct Flags {
+    args: Vec<OsString>,
+    notes: Vec<String>,
+}
+
+impl Flags {
+    fn define(&mut self, name: &str, seen: &mut HashSet<String>) {
+        if !condition(name) {
+            let note = format!("compilation condition '{name}' is not a valid name; ignored");
+            self.notes.push(note);
+        } else if seen.insert(name.to_string()) {
+            self.args.extend(["-D", name].map(OsString::from));
+        }
+    }
+}
+
+fn swift_flags(version: Option<&str>, conditions: &str, other: &str) -> Flags {
+    let mut flags = Flags {
+        args: Vec::new(),
+        notes: Vec::new(),
+    };
+    match version.and_then(|v| v.split('.').next()) {
+        Some(major @ ("4" | "5" | "6")) => {
+            flags
+                .args
+                .extend(["-swift-version", major].map(OsString::from));
+        }
+        Some(other) => flags.notes.push(format!(
+            "SWIFT_VERSION '{other}' is not a language mode swiftc knows; the default is used"
+        )),
+        None => {}
+    }
+    let mut seen = HashSet::new();
+    for name in conditions.split_whitespace() {
+        flags.define(name, &mut seen);
+    }
+    let all = words(other);
+    let mut at = 0;
+    while let Some(word) = all.get(at) {
+        at += 1;
+        let next = all.get(at).map(String::as_str);
+        match (word.as_str(), next) {
+            ("-D", Some(name)) => {
+                at += 1;
+                flags.define(name, &mut seen);
+            }
+            (w, _) if w.len() > 2 && w.starts_with("-D") => flags.define(&w[2..], &mut seen),
+            (
+                w @ ("-enable-upcoming-feature"
+                | "-disable-upcoming-feature"
+                | "-enable-experimental-feature"),
+                Some(feature),
+            ) => {
+                at += 1;
+                flags.args.extend([w, feature].map(OsString::from));
+            }
+            (w, _) if w.starts_with("-strict-concurrency=") || w == "-warn-concurrency" => {
+                flags.args.push(w.into());
+            }
+            (w, _) => flags.notes.push(format!(
+                "OTHER_SWIFT_FLAGS: '{w}' is not understood and not passed on"
+            )),
+        }
+    }
+    flags
+}
+
+type Place = Result<PathBuf, String>;
+
+/// Where each file reference and group of the project is, by object id.
+fn locations(project: &Project) -> HashMap<String, Place> {
+    let mut found = HashMap::new();
+    let base = match text(&project.root, "projectDirPath") {
+        Some(p) if !p.is_empty() => project.dir.join(p),
+        _ => project.dir.clone(),
+    };
+    let main = text(&project.root, "mainGroup").map(str::to_string);
+    let mut pending: Vec<(String, Place)> =
+        main.into_iter().map(|id| (id, Ok(base.clone()))).collect();
+    while let Some((id, parent)) = pending.pop() {
+        if found.contains_key(&id) {
+            continue;
+        }
+        let Some(node) = project.object(&id) else {
+            continue;
+        };
+        let path = text(node, "path");
+        let join = |base: &Path| path.map_or_else(|| base.to_path_buf(), |p| base.join(p));
+        let here = match text(node, "sourceTree").unwrap_or("<group>") {
+            "<group>" => parent.map(|p| join(&p)),
+            "SOURCE_ROOT" => Ok(join(&project.dir)),
+            "<absolute>" => Ok(PathBuf::from(path.unwrap_or_default())),
+            other => Err(format!("it is relative to {other}, which is not supported")),
+        };
+        let kids = node
+            .get("children")
+            .and_then(Value::as_array)
+            .unwrap_or_default();
+        for kid in kids.iter().filter_map(Value::as_str) {
+            pending.push((kid.to_string(), here.clone()));
+        }
+        found.insert(id, here);
+    }
+    found
+}
+
+/// A file of a build phase.
+struct PhaseFile {
+    name: String,
+    path: Place,
+}
+
+/// The files of the build phases of type `isa` of a target, with the files of
+/// variant groups and the like expanded.
+fn phase_files(
+    project: &Project,
+    target: &Dict,
+    isa: &str,
+    places: &HashMap<String, Place>,
+) -> Vec<PhaseFile> {
+    let mut files = Vec::new();
+    for (_, phase) in project.children(target, "buildPhases") {
+        if text(phase, "isa") != Some(isa) {
+            continue;
+        }
+        for (_, build) in project.children(phase, "files") {
+            let mut pending: Vec<String> = text(build, "fileRef")
+                .map(str::to_string)
+                .into_iter()
+                .collect();
+            while let Some(id) = pending.pop() {
+                let Some(node) = project.object(&id) else {
+                    continue;
+                };
+                if let Some(kids) = node.get("children").and_then(Value::as_array) {
+                    pending.extend(kids.iter().filter_map(Value::as_str).map(str::to_string));
+                    continue;
+                }
+                let name = text(node, "path")
+                    .or_else(|| text(node, "name"))
+                    .unwrap_or(&id);
+                let path = places
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_else(|| Err("it is in no group".to_string()));
+                files.push(PhaseFile {
+                    name: name.to_string(),
+                    path,
+                });
+            }
+        }
+    }
+    files
+}
+
+/// What a resource needs.
+#[derive(Debug, PartialEq, Eq)]
+enum Resource {
+    Copy,
+    Unsupported(&'static str),
+}
+
+fn classify(path: &Path) -> Resource {
+    let extension = path.extension().map(|e| e.to_string_lossy().to_lowercase());
+    match extension.as_deref() {
+        Some("xcassets") => {
+            Resource::Unsupported("asset catalog: images, app icon and colors are not compiled")
+        }
+        Some("xcstrings" | "strings" | "stringsdict") => {
+            Resource::Unsupported("string catalog or strings file: localized text is not compiled")
+        }
+        Some("storyboard" | "xib") => Resource::Unsupported("interface file: not compiled"),
+        Some("xcdatamodeld" | "xcdatamodel" | "xcmappingmodel") => {
+            Resource::Unsupported("Core Data model: not compiled")
+        }
+        Some(
+            "mlmodel" | "mlpackage" | "metal" | "intentdefinition" | "rcproject" | "xcstickers"
+            | "scnassets",
+        ) => Resource::Unsupported("it needs Xcode's resource compiler, which is not available"),
+        _ => Resource::Copy,
+    }
+}
+
+/// What the project asks to build, ready for the compiler.
+#[derive(Debug)]
+struct Plan {
+    product: String,
+    module: String,
+    bundle_id: Option<String>,
+    marketing_version: Option<String>,
+    build_number: Option<String>,
+    min_ios: String,
+    swiftc_extra: Vec<OsString>,
+    sources: Vec<PathBuf>,
+    resources: Vec<PathBuf>,
+    info: Option<plist::Dictionary>,
+    device_family: Vec<u32>,
+}
+
+fn plan(
+    project: &Project,
+    wanted: Option<&str>,
+    configuration_name: &str,
+    log: &mut dyn Write,
+) -> Result<Plan, Diagnostic> {
+    let target = select_target(project, wanted)?;
+    let target_name = text(target, "name").unwrap_or_default();
+    let note = |log: &mut dyn Write, code: &'static str, message: String| {
+        report(log, &warning(code, &project.file, &message));
+    };
+
+    let target_list = text(target, "buildConfigurationList");
+    let project_list = text(&project.root, "buildConfigurationList");
+    let Some((own, own_xcconfig)) = configuration(project, target_list, configuration_name) else {
+        let names = configuration_names(project, target_list).join(", ");
+        let message = format!(
+            "target '{target_name}' has no configuration '{configuration_name}'; there is: {names}"
+        );
+        return Err(error(&project.file, message));
+    };
+    let (inherited, base_xcconfig) =
+        configuration(project, project_list, configuration_name).unwrap_or_default();
+    if own_xcconfig || base_xcconfig {
+        let message = "a configuration refers to an .xcconfig file, which is not read";
+        note(log, SETTING_IGNORED, message.to_string());
+    }
+    let vars = Vars::new(merge(&inherited, &own), target_name, project);
+    let mut unknown = Vec::new();
+    let mut get = |name: &str| vars.get(name, &mut unknown).filter(|v| !v.is_empty());
+
+    let product = get("PRODUCT_NAME").unwrap_or_else(|| target_name.to_string());
+    let min_ios = get("IPHONEOS_DEPLOYMENT_TARGET");
+    let swift_version = get("SWIFT_VERSION");
+    let conditions = get("SWIFT_ACTIVE_COMPILATION_CONDITIONS").unwrap_or_default();
+    let other_flags = get("OTHER_SWIFT_FLAGS").unwrap_or_default();
+    let bundle_id = get("PRODUCT_BUNDLE_IDENTIFIER");
+    let marketing_version = get("MARKETING_VERSION");
+    let build_number = get("CURRENT_PROJECT_VERSION");
+    let family = get("TARGETED_DEVICE_FAMILY").unwrap_or_else(|| "1".to_string());
+    let info_file = get("INFOPLIST_FILE");
+    for name in std::mem::take(&mut unknown) {
+        let message = format!("build setting {name} is not defined; it is empty");
+        note(log, SETTING_IGNORED, message);
+    }
+
+    let module = c99(&product);
+    let min_ios = match min_ios {
+        Some(v) => super::ios_version(&v).map_err(|e| {
+            error(
+                &project.file,
+                format!("IPHONEOS_DEPLOYMENT_TARGET '{v}': {e}"),
+            )
+        })?,
+        None => {
+            let message = format!("no IPHONEOS_DEPLOYMENT_TARGET; using {DEFAULT_MIN_IOS}");
+            note(log, SETTING_IGNORED, message);
+            DEFAULT_MIN_IOS.to_string()
+        }
+    };
+    let flags = swift_flags(swift_version.as_deref(), &conditions, &other_flags);
+    for message in flags.notes {
+        note(log, SETTING_IGNORED, message);
+    }
+    let device_family: Vec<u32> = family
+        .split(',')
+        .filter_map(|n| n.trim().parse().ok())
+        .filter(|n| matches!(n, 1 | 2))
+        .collect();
+
+    // Targets and phases that are not built.
+    if target.contains_key("fileSystemSynchronizedGroups") {
+        let message = format!(
+            "target '{target_name}' uses synchronized folders (PBXFileSystemSynchronizedRootGroup), \
+             which are not supported yet"
+        );
+        return Err(error(&project.file, message));
+    }
+    for (_, dependency) in project.children(target, "dependencies") {
+        let other = text(dependency, "target")
+            .and_then(|id| project.object(id))
+            .and_then(|t| text(t, "name"))
+            .or_else(|| text(dependency, "name"))
+            .unwrap_or("?");
+        let message =
+            format!("target '{other}', a dependency of '{target_name}', is not built yet");
+        note(log, NOT_BUILT, message);
+    }
+    let packages = target
+        .get("packageProductDependencies")
+        .and_then(Value::as_array);
+    if packages.is_some_and(|a| !a.is_empty()) {
+        let message = "Swift package dependencies of the target are not resolved or built";
+        note(log, NOT_BUILT, message.to_string());
+    }
+    for (_, phase) in project.children(target, "buildPhases") {
+        let name = text(phase, "name").unwrap_or_default();
+        match text(phase, "isa") {
+            Some("PBXCopyFilesBuildPhase") => {
+                let message = format!("build phase '{name}' (copy files, for example an embedded extension) is not run yet");
+                note(log, NOT_BUILT, message);
+            }
+            Some("PBXShellScriptBuildPhase") => {
+                note(
+                    log,
+                    NOT_BUILT,
+                    format!("shell script phase '{name}' is not run"),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    let places = locations(project);
+    let mut sources = Vec::new();
+    for file in phase_files(project, target, "PBXSourcesBuildPhase", &places) {
+        let shown = &file.name;
+        let path = file.path.map_err(|why| {
+            error(
+                &project.file,
+                format!("source {shown} cannot be located: {why}"),
+            )
+        })?;
+        if path
+            .extension()
+            .is_none_or(|e| !e.eq_ignore_ascii_case("swift"))
+        {
+            note(
+                log,
+                NOT_BUILT,
+                format!("source {shown} is not Swift and is not compiled"),
+            );
+        } else if !path.is_file() {
+            return Err(error(&path, format!("source {shown} does not exist")));
+        } else if !sources.contains(&path) {
+            sources.push(path);
+        }
+    }
+    if sources.is_empty() {
+        let message = format!("target '{target_name}' compiles no Swift file");
+        return Err(error(&project.file, message));
+    }
+
+    let mut resources = Vec::new();
+    for file in phase_files(project, target, "PBXResourcesBuildPhase", &places) {
+        let shown = &file.name;
+        let skipped = |why: String| format!("resource {shown} is not copied: {why}");
+        match file.path {
+            Err(why) => note(log, RESOURCE_SKIPPED, skipped(why)),
+            Ok(path) => match classify(&path) {
+                Resource::Unsupported(what) => {
+                    note(log, RESOURCE_SKIPPED, skipped(what.to_string()))
+                }
+                Resource::Copy if !path.exists() => {
+                    let why = format!("{} does not exist", path.display());
+                    note(log, RESOURCE_SKIPPED, skipped(why));
+                }
+                Resource::Copy => resources.push(path),
+            },
+        }
+    }
+
+    let info = match info_file {
+        Some(file) => Some(read_info(project, &vars, &file, log)?),
+        None => {
+            if vars
+                .settings
+                .keys()
+                .any(|k| k.starts_with("INFOPLIST_KEY_"))
+            {
+                let message = "INFOPLIST_KEY_ settings are not applied: there is no INFOPLIST_FILE";
+                note(log, SETTING_IGNORED, message.to_string());
+            }
+            None
+        }
+    };
+    Ok(Plan {
+        product,
+        module,
+        bundle_id,
+        marketing_version,
+        build_number,
+        min_ios,
+        swiftc_extra: flags.args,
+        sources,
+        resources,
+        info,
+        device_family,
+    })
+}
+
+/// Reads the Info.plist and expands its variables.
+fn read_info(
+    project: &Project,
+    vars: &Vars,
+    file: &str,
+    log: &mut dyn Write,
+) -> Result<plist::Dictionary, Diagnostic> {
+    let path = project.dir.join(file);
+    let shown = path.display().to_string();
+    let value = plist::Value::from_file(&path)
+        .map_err(|e| error(&path, format!("cannot read the Info.plist {shown}: {e}")))?;
+    let plist::Value::Dictionary(mut info) = value else {
+        return Err(error(&path, format!("{shown} is not a dictionary")));
+    };
+    let mut unknown = Vec::new();
+    for (_, value) in info.iter_mut() {
+        vars.expand_plist(value, &mut unknown);
+    }
+    for name in unknown {
+        let message = format!("Info.plist: build setting {name} is not defined; it is empty");
+        report(log, &warning(SETTING_IGNORED, &path, &message));
+    }
+    Ok(info)
+}
+
+/// Adds the file, or the files of the folder, with their path in the app.
+fn read_resource(path: &Path, files: &mut Vec<(String, Vec<u8>)>, log: &mut dyn Write) {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return;
+    };
+    let mut pending = vec![(path.to_path_buf(), name.to_string())];
+    while let Some((path, inside)) = pending.pop() {
+        let Ok(kind) = std::fs::symlink_metadata(&path).map(|m| m.file_type()) else {
+            continue;
+        };
+        let failure = if kind.is_symlink() {
+            Some("a link is not followed".to_string())
+        } else if kind.is_dir() {
+            match std::fs::read_dir(&path) {
+                Ok(entries) => {
+                    for entry in entries.flatten() {
+                        let child = entry.file_name().to_string_lossy().into_owned();
+                        pending.push((entry.path(), format!("{inside}/{child}")));
+                    }
+                    None
+                }
+                Err(e) => Some(format!("cannot read it: {e}")),
+            }
+        } else {
+            match std::fs::read(&path) {
+                Ok(bytes) => {
+                    files.push((inside.clone(), bytes));
+                    None
+                }
+                Err(e) => Some(format!("cannot read it: {e}")),
+            }
+        };
+        if let Some(why) = failure {
+            let message = format!("resource {inside} is not copied: {why}");
+            report(log, &warning(RESOURCE_SKIPPED, &path, &message));
+        }
+    }
+}
+
+/// Builds the application target of the project at `xcodeproj`.
+pub fn build(args: &BuildArgs, xcodeproj: &Path) -> Result<Built, Diagnostic> {
+    let refused_flags = [
+        ("--product", args.product.is_some(), "a package"),
+        ("--release", args.release, "--configuration Release"),
+        ("--module-name", args.module_name.is_some(), "PRODUCT_NAME"),
+        (
+            "--min-ios",
+            args.min_ios.is_some(),
+            "IPHONEOS_DEPLOYMENT_TARGET",
+        ),
+    ];
+    if let Some((flag, _, instead)) = refused_flags.iter().find(|(_, given, _)| *given) {
+        let message = format!("{flag} does not apply to an Xcode project build; see {instead}");
+        return Err(refused(xcodeproj, message));
+    }
+    let mut log = std::io::stderr();
+    let project = Project::load(xcodeproj)?;
+    let configuration = args.configuration.as_deref().unwrap_or("Debug");
+    let plan = plan(&project, args.target.as_deref(), configuration, &mut log)?;
+
+    let output = args
+        .output
+        .clone()
+        .unwrap_or_else(|| PathBuf::from(format!("{}.app", plan.product)));
+    let file = output.display().to_string();
+    if plan.sources.iter().any(|input| same_file(&output, input)) {
+        let message = format!("-o {file} is an input file; refusing to overwrite it");
+        return Err(Diagnostic::file_error(PATH_CONFLICT, &file, message));
+    }
+    let valid = |v: &Option<String>| v.clone().filter(|v| app::version(v).is_ok());
+    let defaults = app::Defaults {
+        id: plan
+            .bundle_id
+            .clone()
+            .filter(|id| app::bundle_id(id).is_ok()),
+        version: valid(&plan.marketing_version),
+        build: valid(&plan.build_number),
+    };
+    let app = app::options_for(args, Some(&output), defaults)?;
+
+    let sdk = toolchain::developer_dir(args.sdk.as_deref(), var(toolchain::SDK_VAR))
+        .and_then(|dir| toolchain::find_sdk(&dir))
+        .map_err(setup)?;
+    let path = var("PATH");
+    let swiftc =
+        toolchain::find_swiftc(var(toolchain::SWIFTC_VAR), path.as_deref()).map_err(setup)?;
+    let linker = toolchain::find_linker(var(toolchain::LLD_VAR), path.as_deref()).map_err(setup)?;
+
+    let temp =
+        TempDir::new().map_err(|e| internal(format!("cannot create a temporary folder: {e}")))?;
+    let plugin = macro_plugin(&mut log);
+    let sources = prepare(&plan.sources, temp.path(), &mut log)?;
+    let shim = foundation_shim(&swiftc, &sdk, &plan.min_ios, temp.path(), &mut log);
+    let job = toolchain::Job {
+        sdk: &sdk,
+        min_ios: &plan.min_ios,
+        module: &plan.module,
+        swiftc_extra: &plan.swiftc_extra,
+        plugin: plugin.as_deref(),
+        shim: shim.as_deref(),
+        module_cache: &temp.path().join("cache"),
+        sources: &sources,
+        object: &temp.path().join("main.o"),
+        executable: &temp.path().join("executable"),
+    };
+    let commands = [
+        ("swiftc", &swiftc, toolchain::swiftc_args(&job)),
+        ("linker", &linker, toolchain::linker_args(&job)),
+    ];
+    for (what, program, tool_args) in commands {
+        if args.show_commands {
+            let shown: Vec<_> = tool_args.iter().map(|a| a.to_string_lossy()).collect();
+            let _ = writeln!(log, "{what}: {} {}", program.display(), shown.join(" "));
+        }
+        run_tool(what, program, &tool_args, temp.path())?;
+    }
+
+    let mut bytes = std::fs::read(job.executable)
+        .map_err(|e| internal(format!("cannot read the linked executable: {e}")))?;
+    let dirs = [
+        temp.path(),
+        sdk.root.as_path(),
+        sdk.resources.as_path(),
+        project.dir.as_path(),
+    ];
+    HostPaths::new(&dirs, var).scrub(&mut bytes, &mut log);
+    match &app {
+        Some(options) => {
+            let mut files = Vec::new();
+            for resource in &plan.resources {
+                read_resource(resource, &mut files, &mut log);
+            }
+            let mut info = plan.info;
+            let overrides = [
+                ("CFBundleIdentifier", &args.bundle_id),
+                ("CFBundleShortVersionString", &args.app_version),
+                ("CFBundleVersion", &args.build_number),
+            ];
+            for (key, value) in overrides {
+                if let (Some(info), Some(value)) = (info.as_mut(), value) {
+                    info.insert(key.to_string(), plist::Value::String(value.clone()));
+                }
+            }
+            let contents = app::Contents {
+                name: &plan.product,
+                executable: bytes,
+                sdk_version: &sdk.version,
+                resources: &[],
+                project: Some(ProjectParts {
+                    info,
+                    device_family: plan.device_family,
+                    files,
+                }),
+            };
+            app::write(options, contents, &output, &mut log)?;
+        }
+        None => write_atomic(&output, &bytes).map_err(|e| {
+            let message = format!("cannot write {file}: {e}");
+            Diagnostic::file_error(CANNOT_WRITE, &file, message)
+        })?,
+    }
+    Ok(Built {
+        output,
+        bundles: Vec::new(),
+        app: app.map(|options| options.kind),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FIXTURE: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/xcodeproj/Demo.xcodeproj"
+    );
+
+    fn demo() -> Project {
+        Project::load(Path::new(FIXTURE)).unwrap()
+    }
+
+    fn planned(target: Option<&str>, configuration: &str) -> (Result<Plan, Diagnostic>, String) {
+        let mut log = Vec::new();
+        let plan = plan(&demo(), target, configuration, &mut log);
+        (plan, String::from_utf8(log).unwrap())
+    }
+
+    #[test]
+    fn finds_the_project_by_file_or_folder() {
+        let fixtures = Path::new(FIXTURE).parent().unwrap().to_path_buf();
+        for given in [fixtures.clone(), PathBuf::from(FIXTURE)] {
+            let found = project_dir(&[given]).unwrap().unwrap();
+            assert!(found.ends_with("Demo.xcodeproj"));
+        }
+        assert!(project_dir(&[PathBuf::from("a.swift")]).unwrap().is_none());
+        assert!(project_dir(&[fixtures.join("Demo")]).unwrap().is_none());
+        let both = [PathBuf::from(FIXTURE), PathBuf::from("a.swift")];
+        assert!(project_dir(&both).is_err());
+        let missing = project_dir(&[fixtures.join("None.xcodeproj")]).unwrap_err();
+        assert_eq!(missing.code, PROJECT_REFUSED);
+    }
+
+    #[test]
+    fn selects_the_application_target() {
+        let project = demo();
+        let target = select_target(&project, None).unwrap();
+        assert_eq!(text(target, "name"), Some("Demo"));
+        assert!(select_target(&project, Some("Demo")).is_ok());
+        for wanted in ["DemoShare", "Nope"] {
+            let message = select_target(&project, Some(wanted)).unwrap_err().message;
+            assert!(message.contains("Demo"), "{message}");
+        }
+    }
+
+    #[test]
+    fn merges_settings_with_inherited_values() {
+        let (plan, log) = planned(None, "Debug");
+        let plan = plan.unwrap();
+        assert_eq!(plan.product, "Demo App");
+        assert_eq!(plan.module, "Demo_App");
+        assert_eq!(plan.bundle_id.as_deref(), Some("com.example.Demo-App"));
+        assert_eq!(plan.min_ios, "17.0", "the target wins over the project");
+        assert_eq!(plan.marketing_version.as_deref(), Some("2.1"));
+        assert_eq!(plan.build_number.as_deref(), Some("7"));
+        assert_eq!(plan.device_family, [1, 2]);
+        let args: Vec<_> = plan
+            .swiftc_extra
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args.join(" "),
+            "-swift-version 5 -D DEBUG -D PROJECT_FLAG -D EXTRA \
+             -enable-upcoming-feature ExistentialAny"
+        );
+        assert!(
+            log.contains("warning[OI2103]") && log.contains("'-Xfrontend'"),
+            "{log}"
+        );
+        let (release, _) = planned(None, "Release");
+        let release = release.unwrap();
+        assert_eq!(release.product, "Demo");
+        assert_eq!(release.min_ios, "16.4");
+        assert!(release.marketing_version.is_none());
+        let missing = planned(None, "Staging").0.unwrap_err();
+        assert!(
+            missing.message.contains("Debug, Release"),
+            "{}",
+            missing.message
+        );
+    }
+
+    #[test]
+    fn resolves_sources_through_groups() {
+        let plan = planned(None, "Debug").0.unwrap();
+        let root = Path::new(FIXTURE).parent().unwrap();
+        let expected = [
+            root.join("Demo/DemoApp.swift"),
+            root.join("Demo/Views/ContentView.swift"),
+        ];
+        assert_eq!(plan.sources, expected);
+    }
+
+    #[test]
+    fn resolves_each_source_tree() {
+        let text = |tree: &str, path: &str| {
+            format!(
+                "{{ rootObject = P; objects = {{ P = {{ isa = PBXProject; mainGroup = G; }};\n\
+                 G = {{ isa = PBXGroup; path = Top; sourceTree = SOURCE_ROOT; children = (F); }};\n\
+                 F = {{ isa = PBXFileReference; path = \"{path}\"; sourceTree = \"{tree}\"; }}; }}; }}"
+            )
+        };
+        let place = |tree: &str, path: &str| {
+            let project = Project::parse(&text(tree, path), "p".into(), "/root".into()).unwrap();
+            locations(&project).remove("F").unwrap()
+        };
+        let normal = |p: PathBuf| p.to_string_lossy().replace('\\', "/");
+        assert_eq!(
+            normal(place("<group>", "a.swift").unwrap()),
+            "/root/Top/a.swift"
+        );
+        assert_eq!(
+            normal(place("SOURCE_ROOT", "x/a.swift").unwrap()),
+            "/root/x/a.swift"
+        );
+        assert_eq!(
+            normal(place("<absolute>", "/abs/a.swift").unwrap()),
+            "/abs/a.swift"
+        );
+        let built = place("BUILT_PRODUCTS_DIR", "a.swift").unwrap_err();
+        assert!(built.contains("BUILT_PRODUCTS_DIR"), "{built}");
+    }
+
+    #[test]
+    fn classifies_resources_and_reports_the_unsupported_ones() {
+        for (name, copied) in [
+            ("PrivacyInfo.xcprivacy", true),
+            ("data.json", true),
+            ("logo.PNG", true),
+            ("Assets.xcassets", false),
+            ("Localizable.xcstrings", false),
+            ("de.lproj/Localizable.strings", false),
+            ("Main.storyboard", false),
+            ("View.xib", false),
+            ("Model.xcdatamodeld", false),
+        ] {
+            assert_eq!(
+                classify(Path::new(name)) == Resource::Copy,
+                copied,
+                "{name}"
+            );
+        }
+        let (plan, log) = planned(None, "Debug");
+        let names: Vec<_> = plan
+            .unwrap()
+            .resources
+            .iter()
+            .filter_map(|r| Some(r.file_name()?.to_str()?.to_string()))
+            .collect();
+        assert_eq!(names, ["PrivacyInfo.xcprivacy", "data.json"]);
+        for skipped in ["Assets.xcassets", "Localizable.xcstrings"] {
+            let line = log.lines().find(|l| l.contains(skipped)).unwrap();
+            assert!(line.contains("warning[OI2102]"), "{line}");
+        }
+    }
+
+    #[test]
+    fn reports_what_is_not_built() {
+        let log = planned(None, "Debug").1;
+        assert!(
+            log.contains("target 'DemoShare'") && log.contains("OI2104"),
+            "{log}"
+        );
+        assert!(log.contains("Embed Foundation Extensions"), "{log}");
+        assert!(log.contains("Legacy.m is not Swift"), "{log}");
+    }
+
+    #[test]
+    fn expands_the_info_plist() {
+        let plan = planned(None, "Debug").0.unwrap();
+        let info = plan.info.unwrap();
+        let get = |key: &str| {
+            info.get(key)
+                .and_then(|v| v.as_string())
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(get("CFBundleExecutable"), "Demo App");
+        assert_eq!(get("CFBundleIdentifier"), "com.example.Demo-App");
+        assert_eq!(get("CFBundleName"), "Demo-App");
+        assert_eq!(get("CFBundlePackageType"), "APPL");
+        assert_eq!(get("CFBundleShortVersionString"), "2.1");
+        assert_eq!(get("CFBundleVersion"), "7");
+        assert_eq!(get("DemoModule"), "Demo_App-");
+        assert_eq!(get("NSCameraUsageDescription"), "Used for Demo");
+        assert!(info.get("LSRequiresIPhoneOS").is_some());
+        let log = planned(None, "Debug").1;
+        assert!(log.contains("NOT_DEFINED_ANYWHERE"), "{log}");
+    }
+
+    fn vars(pairs: &[(&str, &str)]) -> Vars {
+        let settings = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        Vars::new(settings, "T", &demo())
+    }
+
+    #[test]
+    fn expands_variables_and_modifiers() {
+        let vars = vars(&[
+            ("A", "my app 2"),
+            ("B", "$(A)!"),
+            ("LOOP", "$(LOOP)"),
+            ("NAME", "A"),
+        ]);
+        let mut unknown = Vec::new();
+        let mut run = |text: &str| vars.expand(text, 0, &mut unknown);
+        assert_eq!(run("$(A:rfc1034identifier)"), "my-app-2");
+        assert_eq!(run("${A:c99extidentifier}"), "my_app_2");
+        assert_eq!(run("$(B)"), "my app 2!");
+        assert_eq!(run("$(A:upper):$(A:lower)"), "MY APP 2:my app 2");
+        assert_eq!(run("$(MISSING:default=x)"), "x");
+        assert_eq!(run("$($(NAME))"), "my app 2");
+        assert_eq!(run("cost $5 and $"), "cost $5 and $");
+        assert_eq!(run("$(unterminated"), "$(unterminated");
+        assert_eq!(run("$(PRODUCT_BUNDLE_PACKAGE_TYPE)"), "APPL");
+        assert_eq!(run("$(EXECUTABLE_NAME)"), "T");
+        assert_eq!(run("[$(NOPE)] [$(A:bogus)] [$(LOOP)]"), "[] [my app 2] []");
+        assert_eq!(c99("9 lives"), "_9_lives");
+        assert!(unknown.iter().any(|u| u == "NOPE"));
+        assert!(unknown.iter().any(|u| u.starts_with("A:bogus")));
+        assert!(unknown.iter().any(|u| u.starts_with("LOOP")));
+    }
+
+    #[test]
+    fn passes_on_only_flags_it_understands() {
+        let flags = swift_flags(
+            Some("6.0"),
+            "DEBUG BAD-NAME DEBUG",
+            "-DX -D Y \"-Dz\" -warn-concurrency -strict-concurrency=complete -Ounchecked \
+             -enable-upcoming-feature InferSendableFromCaptures",
+        );
+        let args: Vec<_> = flags.args.iter().map(|a| a.to_string_lossy()).collect();
+        assert_eq!(
+            args.join(" "),
+            "-swift-version 6 -D DEBUG -D X -D Y -D z -warn-concurrency \
+             -strict-concurrency=complete -enable-upcoming-feature InferSendableFromCaptures"
+        );
+        assert_eq!(flags.notes.len(), 2, "{:?}", flags.notes);
+        assert!(flags.notes[0].contains("BAD-NAME"));
+        assert!(flags.notes[1].contains("-Ounchecked"));
+        assert!(swift_flags(Some("3"), "", "").notes[0].contains("SWIFT_VERSION"));
+        assert!(swift_flags(None, "", "").args.is_empty());
+    }
+
+    #[test]
+    fn splits_words_with_quotes() {
+        assert_eq!(words("a  'b c' \"d\"e '' f"), ["a", "b c", "de", "", "f"]);
+    }
+}

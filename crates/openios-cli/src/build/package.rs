@@ -11,6 +11,7 @@ use openios_preview::{Diagnostic, PATH_CONFLICT};
 use serde::Deserialize;
 
 use super::app;
+use super::plugin;
 use super::scrub::HostPaths;
 use super::stage::{self, key, refused, RewrittenFiles, SUPPORT_NAME};
 use super::zip;
@@ -173,6 +174,29 @@ fn local_dependencies(
     Ok(found)
 }
 
+/// Git settings for the checkouts SwiftPM makes, appended after any the user
+/// already passes through `GIT_CONFIG_COUNT`: some dependencies (RxSwift via
+/// Moya) contain symlinks that Windows refuses to create, others nest
+/// submodules past the 260-character path limit. Neither file is compiled.
+fn git_overrides(existing: Option<&str>) -> Vec<(String, String)> {
+    let first = existing
+        .and_then(|n| n.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    let settings = [("core.symlinks", "false"), ("core.longpaths", "true")];
+    let mut env = vec![(
+        "GIT_CONFIG_COUNT".to_owned(),
+        (first + settings.len()).to_string(),
+    )];
+    for (i, (key, value)) in settings.iter().enumerate() {
+        env.push((format!("GIT_CONFIG_KEY_{}", first + i), (*key).to_owned()));
+        env.push((
+            format!("GIT_CONFIG_VALUE_{}", first + i),
+            (*value).to_owned(),
+        ));
+    }
+    env
+}
+
 /// How to run `swift`.
 struct Swift {
     program: PathBuf,
@@ -184,8 +208,10 @@ struct Swift {
 impl Swift {
     fn output(&self, args: &[OsString], dir: &Path) -> Result<Output, Diagnostic> {
         // SDKROOT stays: the manifest is compiled for this host.
+        let count = std::env::var("GIT_CONFIG_COUNT").ok();
         Command::new(&self.program)
             .args(args)
+            .envs(git_overrides(count.as_deref()))
             .current_dir(dir)
             .stdin(Stdio::null())
             .output()
@@ -638,6 +664,13 @@ pub fn build(
     if options.release {
         command.extend(args(&[&"-c", &"release"]));
     }
+    command.extend(plugin::swiftpm_cross_import());
+    if let Some(plugin) = super::macro_plugin(&mut log) {
+        command.extend(plugin::swiftpm_flags(&plugin));
+    }
+    if let Some(dir) = super::foundation_shim(&swiftc, &sdk, "17.0", &work.linker, &mut log) {
+        command.extend(plugin::swiftpm_shim_flags(&dir));
+    }
     let mut query = command.clone();
     query.push("--show-bin-path".into());
     let bin = swift.run("swift build --show-bin-path", &query, &work.stage, false)?;
@@ -693,6 +726,7 @@ fn deliver_app(
         executable,
         sdk_version,
         resources: &resources,
+        project: None,
     };
     app::write(app, contents, &output, &mut std::io::stderr())?;
     Ok(Built {
@@ -742,6 +776,28 @@ fn deliver(
 mod tests {
     use super::*;
     use crate::build::toolchain::tests::{scratch, touch};
+
+    #[test]
+    fn git_overrides_append_after_the_users_own() {
+        let pair = |k: &str, v: &str| (k.to_owned(), v.to_owned());
+        assert_eq!(
+            git_overrides(None),
+            vec![
+                pair("GIT_CONFIG_COUNT", "2"),
+                pair("GIT_CONFIG_KEY_0", "core.symlinks"),
+                pair("GIT_CONFIG_VALUE_0", "false"),
+                pair("GIT_CONFIG_KEY_1", "core.longpaths"),
+                pair("GIT_CONFIG_VALUE_1", "true"),
+            ]
+        );
+        let after = git_overrides(Some("3"));
+        assert_eq!(after[0], pair("GIT_CONFIG_COUNT", "5"));
+        assert_eq!(after[1], pair("GIT_CONFIG_KEY_3", "core.symlinks"));
+        assert_eq!(
+            git_overrides(Some("junk"))[0],
+            pair("GIT_CONFIG_COUNT", "2")
+        );
+    }
 
     fn description(json: &str) -> Description {
         serde_json::from_str(json).unwrap()
