@@ -194,6 +194,10 @@ enum _OIRuntime {
                 if let i = Int(parts[1]), i < buttons.count {
                     if let f = frame(of: buttons[i]) { tap(f.x + f.w / 2, f.y + f.h / 2) }
                 }
+            case "dump":
+                // The engine's layout JSON of the current scene (same format as --dump-layout).
+                let json = text { oi_scene_dump(host, $0, $1) }
+                try? json.write(toFile: parts[1], atomically: true, encoding: .utf8)
             case "wait":
                 // Lets queued updates, tasks and timers run.
                 RunLoop.main.run(until: Date().addingTimeInterval((Double(parts[1]) ?? 0) / 1000))
@@ -234,6 +238,8 @@ enum _OIRuntime {
             case .zstack: kind = "zstack"
             case .layer: kind = "layer"
             case .clip: kind = "clip"
+            case .opacity: kind = "opacity"
+            case .offset: kind = "offset"
             }
             let f = frame(of: n) ?? (0, 0, 0, 0)
             out.append("FRAME|\(kind)|\(f.x)|\(f.y)|\(f.w)|\(f.h)|\(text)")

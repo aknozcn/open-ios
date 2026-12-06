@@ -15,12 +15,6 @@ private func _oiMuted(_ env: _Env, _ alpha: Float = 0.25) -> RGBA {
 }
 
 /// A rounded square with `letter` inside, `side` points wide.
-private func _oiGlyph(_ letter: String, side: Float, _ env: _Env) -> Node {
-    let text = Node(.text(letter, size: side * 0.55, weight: 600, color: env.tinted(env.color)))
-    let box = Node(.frame(w: side, h: side, maxW: nil, maxH: nil, ax: 0.5, ay: 0.5), [text])
-    return Node(.layer(back: true), [box, Node(.fill(_oiMuted(env), radius: side * 0.25))])
-}
-
 public struct Image: View, _Primitive {
     enum Source { case symbol(String), asset(String) }
     let source: Source
@@ -40,20 +34,14 @@ public struct Image: View, _Primitive {
     }
     public func resizable(capInsets: EdgeInsets, resizingMode: Any? = nil) -> Image { resizable() }
     func _nodes(_ env: _Env) -> [Node] {
+        // Symbols and bitmaps are not available: a visible placeholder, as in `openios preview`.
         switch source {
-        case .symbol(let name):
-            _OIContext.note("unsupported-symbol", name)
-            let letter = name.first.map { String($0).uppercased() } ?? "?"
-            return [_oiGlyph(letter, side: env.size * 1.2, env)]
-        case .asset(let name):
-            _OIContext.note("unsupported-image", name)
-            let letter = name.first.map { String($0).uppercased() } ?? "?"
-            if isResizable {
-                let fill = Node(.fill(_oiMuted(env, 0.15), radius: 0))
-                return [Node(.frame(w: nil, h: nil, maxW: .infinity, maxH: .infinity, ax: 0.5, ay: 0.5), [fill])]
-            }
-            return [_oiGlyph(letter, side: 48, env)]
+        case .symbol(let name): _OIContext.note("unsupported-symbol", name)
+        case .asset(let name): _OIContext.note("unsupported-image", name)
         }
+        let node = Node(.fill(RGBA(r: 0, g: 0, b: 0, a: 0), radius: 0))
+        node.placeholder = "Image"
+        return [node]
     }
 }
 

@@ -82,6 +82,11 @@ enum _OIScene {
     @discardableResult
     static func lower(_ n: Node) -> UInt64 {
         let key = n.key
+        if let name = n.placeholder {
+            let id = placeholder(key, name, "no engine equivalent")
+            n.frameId = id
+            return id
+        }
         switch n.kind {
         case .text(let content, let size, let weight, let color):
             // Style is environment, as in SwiftUI: foreground and font wrappers.
@@ -107,7 +112,7 @@ enum _OIScene {
             n.frameId = id
             return id
         case .spacer:
-            let id = emit(key, .spacer(minLength: nil))
+            let id = emit(key, .spacer(minLength: n.spacerMin))
             n.frameId = id
             return id
         case .padding(let top, let left, let bottom, let right):
@@ -117,7 +122,9 @@ enum _OIScene {
             return id
         case .fill(let color, let radius):
             let id: UInt64
-            if n.colorView && radius == 0 {
+            if n.isDivider {
+                id = emit(key, .divider)
+            } else if n.colorView && radius == 0 {
                 id = emit(key, .color(.fixed(wire(color))))
             } else if radius == -3 {
                 id = placeholder(key, "Ellipse", "the engine has no ellipse shape")
@@ -148,15 +155,31 @@ enum _OIScene {
             // first of several is the outermost; overlays draw inner to outer.
             let ordered = back ? Array(others.reversed()) : others
             for (i, decoration) in ordered.enumerated() {
-                let bleeds = isPlainColor(decoration)
-                let view = lower(decoration)
+                // The engine aligns the decoration itself: drop the Swift fill-frame.
+                var content = decoration
+                var alignment = center
+                if let align = decoration.decoAlign, let inner = decoration.children.first {
+                    content = inner
+                    alignment = WireAlignment(x: align.x, y: align.y)
+                }
+                let bleeds = isPlainColor(content)
+                let view = lower(content)
+                decoration.frameId = view
                 let modifier: WireModifier = back
-                    ? .background(alignment: center, bleeds: bleeds)
-                    : .overlay(alignment: center, bleeds: bleeds)
+                    ? .background(alignment: alignment, bleeds: bleeds)
+                    : .overlay(alignment: alignment, bleeds: bleeds)
                 current = emit(key + "/d\(i)", .modified(modifier), [current, view])
             }
             n.frameId = current
             return current
+        case .offset(let x, let y):
+            let id = emit(key, .modified(.offset(x: x, y: y)), [group(n.children, key + "/g")])
+            n.frameId = id
+            return id
+        case .opacity(let value):
+            let id = emit(key, .modified(.opacity(value)), [group(n.children, key + "/g")])
+            n.frameId = id
+            return id
         case .clip(let radius):
             var shape = shape(radius)
             if radius == -3 {
