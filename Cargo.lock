@@ -2811,6 +2811,7 @@ dependencies = [
  "openios-deploy",
  "openios-macros",
  "openios-preview",
+ "openios-sim-host",
  "plist",
  "rmcp",
  "serde",
