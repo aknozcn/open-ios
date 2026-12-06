@@ -4,8 +4,8 @@ import Foundation
 // GeometryReader, ViewThatFits, TabView. Approximations (no layout engine
 // changes): a ScrollView shows its content from the top without scrolling or
 // clipping; List and Form draw rows in white cards on a grouped gray page;
-// GeometryReader proposes the full device size; ViewThatFits shows its first
-// child; TabView shows the selected tab above a simple bar.
+// GeometryReader proposes the full device size; ViewThatFits is a scene node (the
+// engine shows the first child that fits); TabView shows the selected tab above a simple bar.
 
 public struct Group<Content: View>: View, _Primitive {
     let content: Content
@@ -181,14 +181,17 @@ public struct GeometryReader<Content: View>: View, _Primitive {
 
 public struct ViewThatFits<Content: View>: View, _Primitive {
     let content: Content
+    let axes: Axis.Set
     public init(in axes: Axis.Set = [.horizontal, .vertical], @ViewBuilder content: () -> Content) {
+        self.axes = axes
         self.content = content()
     }
     public typealias Body = Never
     public var body: Never { fatalError() }
     func _nodes(_ env: _Env) -> [Node] {
         let all = _oiResolve(content, env)
-        return all.isEmpty ? [] : [all[0]]
+        if all.isEmpty { return [] }
+        return [Node(.viewThatFits(horizontal: axes.contains(.horizontal), vertical: axes.contains(.vertical)), all)]
     }
 }
 

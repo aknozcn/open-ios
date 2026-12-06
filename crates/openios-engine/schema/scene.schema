@@ -84,6 +84,10 @@ union Modifier rust=crate::scene::Modifier {
   5 Opacity(f32)
   6 Offset { x: f32, y: f32 }
   7 Environment(EnvValue)
+  8 LayoutPriority(f32)
+  9 FixedSize { horizontal: bool, vertical: bool }
+  10 IgnoresSafeArea { edges: u8 }
+  11 AlignmentGuide { axis: Axis, key: f32, offset: f32, width: f32, height: f32 }
 }
 
 union Kind rust=crate::scene::Kind {
@@ -97,6 +101,7 @@ union Kind rust=crate::scene::Kind {
   7 Divider
   8 Modified(Modifier)
   9 Placeholder { name: string }
+  10 ViewThatFits { horizontal: bool, vertical: bool }
 }
 
 struct SceneNode rust=crate::scene::SceneNode {

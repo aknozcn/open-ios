@@ -2,12 +2,15 @@
 
 use tree_sitter::Node as Syntax;
 
+use super::guide_expr;
 use super::literal::{member_of, Edges, MAX_DIMENSION};
 use super::{named_children, Arguments, Evaluator};
 use crate::diag;
 use crate::style::{EnvValue, BOLD};
 use openios_engine::scene::nested::{Decoration, Modifier, Node, NodeKind};
-use openios_engine::scene::{Alignment, FrameDim, Insets, ShapeKind, Span};
+use openios_engine::scene::{
+    self, Alignment, Axis, FrameDim, Insets, ShapeKind, Span, FIRST_BASELINE, LAST_BASELINE,
+};
 
 /// Default `.padding()` amount.
 const DEFAULT_PADDING: f32 = 16.0;
@@ -36,6 +39,12 @@ const SUPPORTED: &[&str] = &[
     "clipShape",
     "opacity",
     "offset",
+    "layoutPriority",
+    "fixedSize",
+    "ignoresSafeArea",
+    "edgesIgnoringSafeArea",
+    "truncationMode",
+    "alignmentGuide",
 ];
 
 /// What a modifier does to the view it is applied to.
@@ -43,6 +52,8 @@ enum Effect {
     Wrap(Modifier),
     /// `.fill` and `Color.opacity` change the view itself.
     Replace(NodeKind),
+    /// A modifier that is already the default (`.truncationMode(.tail)`).
+    Keep,
 }
 
 impl Evaluator<'_> {
@@ -74,6 +85,11 @@ impl Evaluator<'_> {
                 .map(|d| Effect::Wrap(Modifier::Overlay(d))),
             "fill" => self.fill(&base, &arguments),
             "offset" => self.offset(&arguments, span),
+            "fixedSize" => self.fixed_size(&arguments),
+            "alignmentGuide" => self.alignment_guide(&arguments, span),
+            "ignoresSafeArea" | "edgesIgnoringSafeArea" => {
+                self.ignores_safe_area(&arguments, name == "edgesIgnoringSafeArea")
+            }
             _ if arguments.closure.is_some() => None,
             "bold" => self.bold(&arguments),
             _ => match arguments.values[..] {
@@ -93,6 +109,7 @@ impl Evaluator<'_> {
                 kind,
                 span: base.span,
             },
+            Some(Effect::Keep) => base,
             None => {
                 self.diags.warning(
                     diag::UNSUPPORTED_ARGUMENT,
@@ -144,6 +161,19 @@ impl Evaluator<'_> {
                 return Some(Effect::Wrap(Modifier::Clip(shape)));
             }
             "opacity" => return self.opacity(base, value, span),
+            "layoutPriority" => {
+                let priority = self.number(value)?;
+                if !priority.is_finite() {
+                    return None;
+                }
+                return Some(Effect::Wrap(Modifier::LayoutPriority(priority)));
+            }
+            // Tail truncation is what the engine always does.
+            "truncationMode" => {
+                return (member_of(self.text(value), &["Text.TruncationMode", "TruncationMode"])
+                    == Some("tail"))
+                .then_some(Effect::Keep);
+            }
             _ => return None,
         };
         Some(Effect::Wrap(Modifier::Environment(environment)))
@@ -255,6 +285,109 @@ impl Evaluator<'_> {
         }))
     }
 
+    /// `.alignmentGuide(_:computeValue:)` with a closure that is linear in the
+    /// view's size. Other closures are reported and leave the default guide.
+    fn alignment_guide(&mut self, arguments: &Arguments, span: Span) -> Option<Effect> {
+        let (guide, closure) = match (&arguments.values[..], arguments.closure) {
+            ([(None, guide)], Some(closure)) => (*guide, closure),
+            ([(None, guide), (Some("computeValue"), closure)], None) => (*guide, *closure),
+            _ => return None,
+        };
+        let (axis, key) = self.guide_key(guide)?;
+        let Some(linear) = guide_expr::parse(self.text(closure), axis) else {
+            self.diags.warning(
+                diag::UNSUPPORTED_ARGUMENT,
+                span,
+                "this .alignmentGuide closure is not a constant or a simple expression of                  the view's size; callbacks into Swift are not supported yet (using the default guide)",
+            );
+            return Some(Effect::Keep);
+        };
+        Some(Effect::Wrap(Modifier::AlignmentGuide {
+            axis,
+            key,
+            offset: linear.offset,
+            width: linear.width,
+            height: linear.height,
+        }))
+    }
+
+    /// The axis and key of `.leading`, `VerticalAlignment.center`, `.firstTextBaseline`, ...
+    fn guide_key(&self, node: Syntax) -> Option<(Axis, f32)> {
+        let text = self.text(node);
+        let owner = text.strip_prefix("SwiftUI.").unwrap_or(text);
+        let vertical = owner.starts_with("VerticalAlignment.");
+        let name = member_of(text, &["HorizontalAlignment", "VerticalAlignment"])?;
+        let explicit = owner.starts_with("HorizontalAlignment.") || vertical;
+        Some(match (name, explicit) {
+            ("leading", _) => (Axis::Horizontal, 0.0),
+            ("trailing", _) => (Axis::Horizontal, 1.0),
+            ("top", _) => (Axis::Vertical, 0.0),
+            ("bottom", _) => (Axis::Vertical, 1.0),
+            ("firstTextBaseline", _) => (Axis::Vertical, FIRST_BASELINE),
+            ("lastTextBaseline", _) => (Axis::Vertical, LAST_BASELINE),
+            // A bare `.center` does not say which axis (Swift cannot infer it either).
+            ("center", true) => (
+                if vertical {
+                    Axis::Vertical
+                } else {
+                    Axis::Horizontal
+                },
+                0.5,
+            ),
+            _ => return None,
+        })
+    }
+
+    /// `.fixedSize()` or `.fixedSize(horizontal:vertical:)`.
+    fn fixed_size(&mut self, arguments: &Arguments) -> Option<Effect> {
+        if arguments.closure.is_some() {
+            return None;
+        }
+        let flag = |this: &Self, value: Syntax| match this.text(value) {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        };
+        let (horizontal, vertical) = match arguments.values[..] {
+            [] => (true, true),
+            [(Some("horizontal"), h), (Some("vertical"), v)] => (flag(self, h)?, flag(self, v)?),
+            _ => return None,
+        };
+        Some(Effect::Wrap(Modifier::FixedSize {
+            horizontal,
+            vertical,
+        }))
+    }
+
+    /// `.ignoresSafeArea()`, `.ignoresSafeArea(_ regions, edges:)` and the
+    /// older `.edgesIgnoringSafeArea(_)`. The keyboard region is unsupported.
+    fn ignores_safe_area(&mut self, arguments: &Arguments, legacy: bool) -> Option<Effect> {
+        if arguments.closure.is_some() {
+            return None;
+        }
+        let mut edges = Edges::ALL;
+        let mut seen_edges = false;
+        for (index, &(label, value)) in arguments.values.iter().enumerate() {
+            match (label, index, legacy) {
+                (None, _, true) | (Some("edges"), _, false) if !seen_edges => {
+                    edges = self.edges(value)?;
+                    seen_edges = true;
+                }
+                (None, 0, false) => {
+                    member_of(self.text(value), &["SafeAreaRegions"])
+                        .filter(|r| matches!(*r, "all" | "container"))?;
+                }
+                _ => return None,
+            }
+        }
+        let bit = |on: bool, bit: u8| if on { bit } else { 0 };
+        let edges = bit(edges.top, scene::edges::TOP)
+            | bit(edges.leading, scene::edges::LEADING)
+            | bit(edges.bottom, scene::edges::BOTTOM)
+            | bit(edges.trailing, scene::edges::TRAILING);
+        Some(Effect::Wrap(Modifier::IgnoresSafeArea { edges }))
+    }
+
     /// A finite amount, or 0 with a warning.
     fn amount(&mut self, value: f32, span: Span) -> f32 {
         if value.is_finite() && value.abs() <= MAX_DIMENSION {
@@ -344,6 +477,14 @@ impl Evaluator<'_> {
         // SwiftUI has separate fixed and flexible overloads.
         if fixed && flexible {
             return None;
+        }
+        if alignment.y < 0.0 {
+            self.diags.warning(
+                diag::UNSUPPORTED_ARGUMENT,
+                span,
+                "baseline alignment is not supported in .frame (using center)",
+            );
+            alignment.y = 0.5;
         }
         let width = self.frame_dim(values[0], FRAME_LABELS[0], span);
         let height = self.frame_dim(values[1], FRAME_LABELS[1], span);

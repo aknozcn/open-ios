@@ -257,6 +257,27 @@ pub fn encode_modifier(w: &mut Writer, v: &crate::scene::Modifier) -> Result<(),
             w.u8(7);
             encode_env_value(w, f0)?;
         }
+        crate::scene::Modifier::LayoutPriority(f0) => {
+            w.u8(8);
+            w.f32(*f0);
+        }
+        crate::scene::Modifier::FixedSize { horizontal: f_horizontal, vertical: f_vertical } => {
+            w.u8(9);
+            w.bool(*f_horizontal);
+            w.bool(*f_vertical);
+        }
+        crate::scene::Modifier::IgnoresSafeArea { edges: f_edges } => {
+            w.u8(10);
+            w.u8(*f_edges);
+        }
+        crate::scene::Modifier::AlignmentGuide { axis: f_axis, key: f_key, offset: f_offset, width: f_width, height: f_height } => {
+            w.u8(11);
+            encode_axis(w, f_axis)?;
+            w.f32(*f_key);
+            w.f32(*f_offset);
+            w.f32(*f_width);
+            w.f32(*f_height);
+        }
     }
     Ok(())
 }
@@ -271,6 +292,10 @@ pub fn decode_modifier(r: &mut Reader) -> Result<crate::scene::Modifier, WireErr
         5 => crate::scene::Modifier::Opacity(r.f32()?),
         6 => crate::scene::Modifier::Offset { x: r.f32()?, y: r.f32()? },
         7 => crate::scene::Modifier::Environment(decode_env_value(r)?),
+        8 => crate::scene::Modifier::LayoutPriority(r.f32()?),
+        9 => crate::scene::Modifier::FixedSize { horizontal: r.bool()?, vertical: r.bool()? },
+        10 => crate::scene::Modifier::IgnoresSafeArea { edges: r.u8()? },
+        11 => crate::scene::Modifier::AlignmentGuide { axis: decode_axis(r)?, key: r.f32()?, offset: r.f32()?, width: r.f32()?, height: r.f32()? },
         tag => return Err(WireError::UnknownTag { ty: "Modifier", tag }),
     })
 }
@@ -332,6 +357,11 @@ pub fn encode_kind(w: &mut Writer, v: &crate::scene::Kind) -> Result<(), WireErr
             w.u8(9);
             w.string(f_name)?;
         }
+        crate::scene::Kind::ViewThatFits { horizontal: f_horizontal, vertical: f_vertical } => {
+            w.u8(10);
+            w.bool(*f_horizontal);
+            w.bool(*f_vertical);
+        }
     }
     Ok(())
 }
@@ -348,6 +378,7 @@ pub fn decode_kind(r: &mut Reader) -> Result<crate::scene::Kind, WireError> {
         7 => crate::scene::Kind::Divider,
         8 => crate::scene::Kind::Modified(decode_modifier(r)?),
         9 => crate::scene::Kind::Placeholder { name: r.string()? },
+        10 => crate::scene::Kind::ViewThatFits { horizontal: r.bool()?, vertical: r.bool()? },
         tag => return Err(WireError::UnknownTag { ty: "Kind", tag }),
     })
 }

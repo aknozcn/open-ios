@@ -72,6 +72,10 @@ enum WireModifier: Equatable {
     case opacity(Float)
     case offset(x: Float, y: Float)
     case environment(WireEnvValue)
+    case layoutPriority(Float)
+    case fixedSize(horizontal: Bool, vertical: Bool)
+    case ignoresSafeArea(edges: UInt8)
+    case alignmentGuide(axis: WireAxis, key: Float, offset: Float, width: Float, height: Float)
 }
 
 enum WireKind: Equatable {
@@ -85,6 +89,7 @@ enum WireKind: Equatable {
     case divider
     case modified(WireModifier)
     case placeholder(name: String)
+    case viewThatFits(horizontal: Bool, vertical: Bool)
 }
 
 struct WireSceneNode: Equatable {
@@ -304,6 +309,23 @@ bytes.append(contentsOf: utf8)
         case .environment(let f0):
             putU8(7)
             put(f0)
+        case .layoutPriority(let f0):
+            putU8(8)
+            putF32(f0)
+        case .fixedSize(let f_horizontal, let f_vertical):
+            putU8(9)
+            putBool(f_horizontal)
+            putBool(f_vertical)
+        case .ignoresSafeArea(let f_edges):
+            putU8(10)
+            putU8(f_edges)
+        case .alignmentGuide(let f_axis, let f_key, let f_offset, let f_width, let f_height):
+            putU8(11)
+            put(f_axis)
+            putF32(f_key)
+            putF32(f_offset)
+            putF32(f_width)
+            putF32(f_height)
         }
     }
 
@@ -355,6 +377,10 @@ bytes.append(contentsOf: utf8)
         case .placeholder(let f_name):
             putU8(9)
             putString(f_name)
+        case .viewThatFits(let f_horizontal, let f_vertical):
+            putU8(10)
+            putBool(f_horizontal)
+            putBool(f_vertical)
         }
     }
 

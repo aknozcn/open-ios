@@ -62,6 +62,13 @@ enum _OIScene {
         return .capsule
     }
 
+    /// Baseline alignment of a frame is not supported: centred, with a note.
+    static func frameAlign(_ y: Float) -> Float {
+        if y >= 0 { return y }
+        _OIContext.note("unsupported-alignment", "baseline alignment is not supported in .frame (using center)")
+        return 0.5
+    }
+
     static func frameDim(_ fixed: Float?, _ max: Float?) -> WireFrameDim {
         if let fixed { return .fixed(fixed) }
         return .flexible(min: nil, ideal: nil, max: max)
@@ -135,7 +142,7 @@ enum _OIScene {
             return id
         case .frame(let w, let h, let maxW, let maxH, let ax, let ay):
             let frame = WireModifier.frame(
-                width: frameDim(w, maxW), height: frameDim(h, maxH), alignment: WireAlignment(x: ax, y: ay))
+                width: frameDim(w, maxW), height: frameDim(h, maxH), alignment: WireAlignment(x: ax, y: frameAlign(ay)))
             let id = emit(key, .modified(frame), [group(n.children, key + "/g")])
             n.frameId = id
             return id
@@ -172,6 +179,28 @@ enum _OIScene {
             }
             n.frameId = current
             return current
+        case .layoutPriority(let value):
+            let id = emit(key, .modified(.layoutPriority(value)), [group(n.children, key + "/g")])
+            n.frameId = id
+            return id
+        case .fixedSize(let horizontal, let vertical):
+            let id = emit(key, .modified(.fixedSize(horizontal: horizontal, vertical: vertical)), [group(n.children, key + "/g")])
+            n.frameId = id
+            return id
+        case .ignoresSafeArea(let edges):
+            let id = emit(key, .modified(.ignoresSafeArea(edges: edges)), [group(n.children, key + "/g")])
+            n.frameId = id
+            return id
+        case .alignmentGuide(let vertical, let guideKey, let offset, let width, let height):
+            let modifier = WireModifier.alignmentGuide(
+                axis: vertical ? .vertical : .horizontal, key: guideKey, offset: offset, width: width, height: height)
+            let id = emit(key, .modified(modifier), [group(n.children, key + "/g")])
+            n.frameId = id
+            return id
+        case .viewThatFits(let horizontal, let vertical):
+            let id = emit(key, .viewThatFits(horizontal: horizontal, vertical: vertical), n.children.map(lower))
+            n.frameId = id
+            return id
         case .offset(let x, let y):
             let id = emit(key, .modified(.offset(x: x, y: y)), [group(n.children, key + "/g")])
             n.frameId = id

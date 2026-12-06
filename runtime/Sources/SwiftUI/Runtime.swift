@@ -276,6 +276,11 @@ enum _OIRuntime {
             case .clip: kind = "clip"
             case .opacity: kind = "opacity"
             case .offset: kind = "offset"
+            case .layoutPriority: kind = "priority"
+            case .fixedSize: kind = "fixedsize"
+            case .ignoresSafeArea: kind = "safearea"
+            case .viewThatFits: kind = "viewthatfits"
+            case .alignmentGuide: kind = "guide"
             }
             let f = frame(of: n) ?? (0, 0, 0, 0)
             out.append("FRAME|\(kind)|\(f.x)|\(f.y)|\(f.w)|\(f.h)|\(text)")

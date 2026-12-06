@@ -9,6 +9,7 @@ mod install;
 mod live;
 mod live_run;
 mod mcp;
+mod oracle;
 mod output;
 mod preview;
 mod report;

@@ -4,6 +4,10 @@
 
 mod eval;
 #[cfg(test)]
+mod layout_guides_tests;
+#[cfg(test)]
+mod layout_rules_tests;
+#[cfg(test)]
 mod layout_tests;
 mod parse;
 #[cfg(test)]

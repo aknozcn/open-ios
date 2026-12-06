@@ -17,6 +17,12 @@ public struct Alignment {
     public static let topTrailing = Alignment(x: 1, y: 0)
     public static let bottomLeading = Alignment(x: 0, y: 1)
     public static let bottomTrailing = Alignment(x: 1, y: 1)
+    public static let leadingFirstTextBaseline = Alignment(x: 0, y: -1)
+    public static let centerFirstTextBaseline = Alignment(x: 0.5, y: -1)
+    public static let trailingFirstTextBaseline = Alignment(x: 1, y: -1)
+    public static let leadingLastTextBaseline = Alignment(x: 0, y: -2)
+    public static let centerLastTextBaseline = Alignment(x: 0.5, y: -2)
+    public static let trailingLastTextBaseline = Alignment(x: 1, y: -2)
     public init(horizontal: HorizontalAlignment, vertical: VerticalAlignment) {
         x = horizontal.factor
         y = vertical.factor
@@ -343,14 +349,41 @@ extension View {
     }
     public func offset(_ size: CGSize) -> some View { offset(x: size.width, y: size.height) }
 
-    public func ignoresSafeArea(_ regions: SafeAreaRegions = .all, edges: Edge.Set = .all) -> some View {
-        self  // full-bleed is not supported yet
+    public func alignmentGuide(
+        _ guide: HorizontalAlignment, computeValue: @escaping (ViewDimensions) -> CGFloat
+    ) -> some View {
+        _Modified(content: self, apply: { $0 }, wrap: { nodes in
+            guard let v = _oiProbeGuide(computeValue, ".alignmentGuide") else { return nodes }
+            return [Node(.alignmentGuide(vertical: false, key: guide.factor, offset: v.0, width: v.1, height: v.2), nodes)]
+        })
     }
-    public func edgesIgnoringSafeArea(_ edges: Edge.Set) -> some View { ignoresSafeArea() }
+    public func alignmentGuide(
+        _ guide: VerticalAlignment, computeValue: @escaping (ViewDimensions) -> CGFloat
+    ) -> some View {
+        _Modified(content: self, apply: { $0 }, wrap: { nodes in
+            guard let v = _oiProbeGuide(computeValue, ".alignmentGuide") else { return nodes }
+            return [Node(.alignmentGuide(vertical: true, key: guide.factor, offset: v.0, width: v.1, height: v.2), nodes)]
+        })
+    }
+
+    public func ignoresSafeArea(_ regions: SafeAreaRegions = .all, edges: Edge.Set = .all) -> some View {
+        _Modified(content: self, apply: { env in
+            if !regions.contains(.container) {
+                _OIContext.note("unsupported-safe-area", "only the container region is supported (ignored)")
+            }
+            return env
+        }, wrap: { nodes in
+            guard regions.contains(.container) else { return nodes }
+            return [Node(.ignoresSafeArea(UInt8(truncatingIfNeeded: edges.rawValue)), nodes)]
+        })
+    }
+    public func edgesIgnoringSafeArea(_ edges: Edge.Set) -> some View { ignoresSafeArea(.all, edges: edges) }
 
     public func fixedSize() -> some View { fixedSize(horizontal: true, vertical: true) }
     public func fixedSize(horizontal: Bool, vertical: Bool) -> some View {
-        self
+        _Modified(content: self, apply: { $0 }, wrap: { nodes in
+            [Node(.fixedSize(horizontal: horizontal, vertical: vertical), nodes)]
+        })
     }
 
     public func safeAreaInset<V: View>(

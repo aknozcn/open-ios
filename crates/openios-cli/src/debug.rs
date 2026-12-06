@@ -8,6 +8,12 @@ use clap::Subcommand;
 pub enum DebugCommand {
     /// Print the tree-sitter S-expression of a Swift file
     Ast { file: PathBuf },
+    /// Write the conformance-oracle harness app for the layout fixtures
+    /// (nothing is built, signed or installed)
+    OracleGen(crate::oracle::GenArgs),
+    /// Compare frames recorded on a device (`NN-name.ios.json`) with the
+    /// engine's layout of the same fixtures
+    OracleCompare(crate::oracle::CompareArgs),
     /// Sign a copy of a .app or .ipa with a throwaway TEST identity and
     /// check it. No iPhone accepts the result.
     SignTest {
@@ -28,6 +34,8 @@ pub fn run(command: &DebugCommand) -> anyhow::Result<ExitCode> {
             let sexp = openios_preview::debug_ast(file)?;
             writeln!(std::io::stdout(), "{sexp}")?;
         }
+        DebugCommand::OracleGen(args) => return crate::oracle::run_gen(args),
+        DebugCommand::OracleCompare(args) => return crate::oracle::run_compare(args),
         DebugCommand::SignTest {
             input,
             bundle_id,

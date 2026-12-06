@@ -497,7 +497,11 @@ extension View {
     public func blur(radius: CGFloat) -> some View { self }
     public func shadow(color: Color = Color(red: 0, green: 0, blue: 0, opacity: 0.25), radius: CGFloat, x: CGFloat = 0, y: CGFloat = 0) -> some View { self }
     public func zIndex(_ value: Double) -> some View { self }
-    public func layoutPriority(_ value: Double) -> some View { self }
+    public func layoutPriority(_ value: Double) -> some View {
+        _Modified(content: self, apply: { $0 }, wrap: { nodes in
+            [Node(.layoutPriority(Float(value)), nodes)]
+        })
+    }
     public func mask<M: View>(_ mask: M) -> some View { self }
     public func aspectRatio(_ ratio: CGFloat? = nil, contentMode: ContentMode) -> some View { self }
     public func scaledToFill() -> some View { self }
@@ -542,8 +546,18 @@ extension View {
 
     public func lineSpacing(_ spacing: CGFloat) -> some View { self }
     public func multilineTextAlignment(_ alignment: TextAlignment) -> some View { self }
-    public func truncationMode(_ mode: TruncationMode) -> some View { self }
-    public func minimumScaleFactor(_ factor: CGFloat) -> some View { self }
+    public func truncationMode(_ mode: TruncationMode) -> some View {
+        _Modified(content: self, apply: { env in
+            if mode != .tail { _OIContext.note("unsupported-truncation", "only tail truncation is supported (using tail)") }
+            return env
+        }, wrap: nil)
+    }
+    public func minimumScaleFactor(_ factor: CGFloat) -> some View {
+        _Modified(content: self, apply: { env in
+            _OIContext.note("unsupported-modifier", "minimumScaleFactor is not supported (ignored)")
+            return env
+        }, wrap: nil)
+    }
     public func tracking(_ tracking: CGFloat) -> some View { self }
     public func kerning(_ kerning: CGFloat) -> some View { self }
     public func baselineOffset(_ offset: CGFloat) -> some View { self }
