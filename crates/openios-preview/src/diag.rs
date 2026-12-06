@@ -26,6 +26,8 @@ pub const CANNOT_WRITE: &str = "OI9002";
 pub const CANNOT_WATCH: &str = "OI9003";
 /// An output path names the input file or the other output.
 pub const PATH_CONFLICT: &str = "OI9004";
+/// A request to a server front end is invalid.
+pub const INVALID_REQUEST: &str = "OI9005";
 
 /// How serious a diagnostic is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

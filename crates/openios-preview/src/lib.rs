@@ -16,7 +16,10 @@ mod text;
 use std::path::{Path, PathBuf};
 
 pub use device::{Device, DeviceInfo};
-pub use diag::{Diagnostic, Severity, CANNOT_WATCH, CANNOT_WRITE, INTERNAL_ERROR, PATH_CONFLICT};
+pub use diag::{
+    Diagnostic, Severity, CANNOT_WATCH, CANNOT_WRITE, INTERNAL_ERROR, INVALID_REQUEST,
+    PATH_CONFLICT,
+};
 pub use layout::{LayoutNode, Rect};
 pub use parse::debug_ast;
 
@@ -30,12 +33,15 @@ pub struct Options {
     pub device: Device,
     /// View struct to render; `None` picks the first `struct X: View`.
     pub view: Option<String>,
+    /// Pixels per point to render at, as if the device were @Nx; clamped to
+    /// 1..=3. Layout snaps to it. `None` uses the device's native scale.
+    pub scale: Option<u32>,
 }
 
 /// A successful render. Warnings may be present in `diagnostics`.
 #[derive(Debug)]
 pub struct RenderOutput {
-    /// Encoded PNG at the device's pixel size.
+    /// Encoded PNG, the device size in points times the render scale.
     pub png: Vec<u8>,
     /// Everything that was unsupported or approximated.
     pub diagnostics: Vec<Diagnostic>,
@@ -85,18 +91,17 @@ pub fn render_file(path: &Path, options: &Options) -> Result<RenderOutput, Error
 }
 
 fn read_source(path: &Path) -> Result<String, Error> {
-    let mut source = std::fs::read_to_string(path).map_err(|source| Error::Read {
+    std::fs::read_to_string(path).map_err(|source| Error::Read {
         path: path.to_path_buf(),
         source,
-    })?;
-    // Windows editors often write a byte order mark.
-    if source.starts_with('\u{feff}') {
-        source.drain(..'\u{feff}'.len_utf8());
-    }
-    Ok(source)
+    })
 }
 
-fn render_source(source: &str, file: &str, options: &Options) -> Result<RenderOutput, Error> {
+/// Renders a view from SwiftUI source text to PNG. `file` names the source in
+/// diagnostics.
+pub fn render_source(source: &str, file: &str, options: &Options) -> Result<RenderOutput, Error> {
+    // Windows editors often write a byte order mark.
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let tree = parse::parse(source)?;
     let mut diags = Diagnostics::new(file);
     let Some(view) = eval::eval_file(&tree, source, options.view.as_deref(), &mut diags) else {
@@ -104,7 +109,10 @@ fn render_source(source: &str, file: &str, options: &Options) -> Result<RenderOu
             diagnostics: diags.into_vec(),
         });
     };
-    let device = options.device.info();
+    let mut device = options.device.info();
+    if let Some(scale) = options.scale {
+        device.scale = scale.clamp(1, 3);
+    }
     let mut text = TextSystem::new()?;
     let layout = layout::layout_root(&view.root, &device, &mut text, &mut diags)?;
     let png = render::render_png(&layout, &device, &mut text)?;
@@ -129,6 +137,27 @@ mod tests {
         assert!(out.diagnostics.is_empty());
         let pixmap = tiny_skia::Pixmap::decode_png(&out.png).unwrap();
         assert_eq!((pixmap.width(), pixmap.height()), (1179, 2556));
+    }
+
+    #[test]
+    fn scale_overrides_the_device_scale() {
+        let size = |device, scale| {
+            let options = Options {
+                device,
+                scale,
+                ..Options::default()
+            };
+            let out = render_source(HELLO, "a.swift", &options).unwrap();
+            let pixmap = tiny_skia::Pixmap::decode_png(&out.png).unwrap();
+            (pixmap.width(), pixmap.height())
+        };
+        assert_eq!(size(Device::Iphone16, Some(1)), (393, 852));
+        assert_eq!(size(Device::Iphone16, Some(2)), (786, 1704));
+        assert_eq!(size(Device::Iphone16, Some(3)), (1179, 2556));
+        assert_eq!(size(Device::IphoneSe, None), (750, 1334));
+        assert_eq!(size(Device::IphoneSe, Some(3)), (1125, 2001));
+        assert_eq!(size(Device::Iphone16, Some(0)), (393, 852));
+        assert_eq!(size(Device::Iphone16, Some(u32::MAX)), (1179, 2556));
     }
 
     #[test]
@@ -164,5 +193,7 @@ mod tests {
         let result = render_file(&path, &Options::default());
         std::fs::remove_file(&path).unwrap();
         assert!(result.unwrap().diagnostics.is_empty());
+        let inline = render_source(&format!("\u{feff}{HELLO}"), "a.swift", &Options::default());
+        assert!(inline.unwrap().diagnostics.is_empty());
     }
 }

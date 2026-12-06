@@ -1,11 +1,14 @@
+mod base64;
 mod debug;
 mod doctor;
 mod dump;
+mod mcp;
 mod output;
 mod preview;
 mod report;
 mod watch;
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -28,6 +31,12 @@ enum Command {
     },
     /// Render a SwiftUI file to PNG (approximate, not real iOS)
     Preview(preview::PreviewArgs),
+    /// Run the MCP server on stdin/stdout (previews are approximate, not real iOS)
+    Mcp {
+        /// Directory `.swift` paths must be inside (default: current directory)
+        #[arg(long, value_name = "DIR")]
+        root: Option<PathBuf>,
+    },
     /// Developer tools
     #[command(subcommand, hide = true)]
     Debug(debug::DebugCommand),
@@ -38,6 +47,7 @@ fn main() -> anyhow::Result<ExitCode> {
     match Cli::parse().command {
         Command::Doctor { json } => doctor::run(json),
         Command::Preview(args) => preview::run(&args),
+        Command::Mcp { root } => mcp::run(root),
         Command::Debug(command) => debug::run(&command),
     }
 }

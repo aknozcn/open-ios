@@ -1,0 +1,161 @@
+{
+  "tools": [
+    {
+      "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Check a SwiftUI file with OpenIOS and return only its diagnostics: parse errors and every view or modifier OpenIOS does not support or approximates. Not a Swift compiler: code that passes here may still fail in Xcode. The cheapest call; run it after each edit. Pass either `path` or `source`. Never writes files.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "device": {
+            "description": "Device to emulate (default: iphone-16).",
+            "enum": [
+              "iphone-16",
+              "iphone-se",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "`.swift` file, relative to the server root or absolute inside it. Pass either `path` or `source`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "description": "Inline Swift source, at most 1 MiB. Pass either `path` or `source`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "view": {
+            "description": "View struct to preview (default: the first `struct X: View`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "name": "preview_diagnostics"
+    },
+    {
+      "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Compute the layout tree of a SwiftUI view with OpenIOS: every node's kind, source line and frame in points (absolute screen coordinates, origin top-left). An approximation of SwiftUI layout, not real iOS. Use it to check sizes and positions exactly; it is cheaper than an image. Pass either `path` or `source`. Never writes files.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "device": {
+            "description": "Device to emulate (default: iphone-16).",
+            "enum": [
+              "iphone-16",
+              "iphone-se",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "`.swift` file, relative to the server root or absolute inside it. Pass either `path` or `source`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "description": "Inline Swift source, at most 1 MiB. Pass either `path` or `source`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "view": {
+            "description": "View struct to preview (default: the first `struct X: View`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "name": "preview_layout"
+    },
+    {
+      "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Render a SwiftUI view from a .swift file to a PNG screenshot with OpenIOS, an approximate SwiftUI renderer that needs no Mac or Xcode. The result is an approximation, not real iOS: unsupported views are drawn as dashed magenta boxes and every approximation is listed in `diagnostics`. Returns a JSON report followed by the image. Pass either `path` (inside the project) or `source` (inline Swift), not both. `scale` 1 is the cheapest image, 2 is the default, 3 is device-native and costs far more image tokens. Never writes files.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "device": {
+            "description": "Device to emulate (default: iphone-16).",
+            "enum": [
+              "iphone-16",
+              "iphone-se",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "`.swift` file, relative to the server root or absolute inside it. Pass either `path` or `source`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scale": {
+            "description": "Image pixels per point, 1 to 3 (default: 2).",
+            "format": "uint8",
+            "maximum": 3,
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "source": {
+            "description": "Inline Swift source, at most 1 MiB. Pass either `path` or `source`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "view": {
+            "description": "View struct to preview (default: the first `struct X: View`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "name": "preview_render"
+    }
+  ]
+}

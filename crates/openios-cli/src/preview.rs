@@ -105,6 +105,7 @@ fn render_once(args: &PreviewArgs) -> Report {
     let options = Options {
         device: args.device.into(),
         view: args.view.clone(),
+        scale: None,
     };
     let mut report = Report {
         ok: false,
