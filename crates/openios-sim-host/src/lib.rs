@@ -8,6 +8,7 @@
 // The C ABI needs raw pointers; every unsafe block states its contract.
 #![allow(unsafe_code)]
 
+pub mod live;
 mod raster;
 mod text;
 mod window;
@@ -20,6 +21,7 @@ use std::time::Instant;
 use openios_preview::Device;
 use winit::dpi::PhysicalSize;
 
+pub use live::{Banner, BannerKind, LiveWindow};
 pub use raster::{rasterize, DisplayList, DisplayListError, Op};
 pub use text::{Shaped, TextEngine};
 pub use window::{EventFn, EVENT_CLOSE, EVENT_DOWN, EVENT_MOVE, EVENT_UP};
