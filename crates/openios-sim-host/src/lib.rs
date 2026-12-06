@@ -24,7 +24,7 @@ use openios_preview::Device;
 
 pub use live::{Banner, BannerKind, LiveWindow};
 pub use raster::{rasterize, DisplayList, DisplayListError, Op};
-pub use shared::{EventFn, EVENT_CLOSE, EVENT_DOWN, EVENT_MOVE, EVENT_UP};
+pub use shared::{EventFn, WindowOptions, EVENT_CLOSE, EVENT_DOWN, EVENT_MOVE, EVENT_UP};
 pub use text::{Shaped, TextEngine};
 
 use shared::Shared;
@@ -128,7 +128,16 @@ pub unsafe extern "C" fn oi_host_start_window(
         (width_pt * host.scale).round() as u32,
         (height_pt * host.scale).round() as u32,
     );
-    match window::spawn(host.shared.clone(), title, size, host.scale, callback, ctx) {
+    let opts = WindowOptions::from_env();
+    match window::spawn(
+        host.shared.clone(),
+        title,
+        size,
+        host.scale,
+        callback,
+        ctx,
+        opts,
+    ) {
         Ok(handle) => {
             if let Ok(mut slot) = host.window.lock() {
                 *slot = Some(handle);

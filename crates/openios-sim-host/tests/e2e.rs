@@ -260,6 +260,78 @@ fn cards_app_draws_backgrounds_shapes_and_clipped_corners() {
 }
 
 #[test]
+fn ui_app_renders_controls_keeps_state_and_reports_symbols() {
+    let Some((stdout, _out)) =
+        build_and_run("fixtures/sim/05-ui/App.swift", "sim-e2e-ui", &|out| {
+            format!(
+                "shot:{};tapbutton:2;shot:{}",
+                out.join("ui0.png").display(),
+                out.join("ui1.png").display()
+            )
+        })
+    else {
+        return;
+    };
+    let shots = shots(&stdout);
+    assert_eq!(shots.len(), 2, "two frames expected:\n{stdout}");
+    let (first, second) = (texts_of(&shots[0].1), texts_of(&shots[1].1));
+    for expected in [
+        "Settings",
+        "PROMPTER",
+        "Focus line",
+        "Speed",
+        "Normal",
+        "Row: 0",
+    ] {
+        assert!(
+            first.iter().any(|t| t == expected),
+            "{expected} in {first:?}"
+        );
+    }
+    // @State survives the rebuild after the tap.
+    assert!(second.iter().any(|t| t == "Row: 1"), "{second:?}");
+    // Symbols are never drawn: a note is reported instead.
+    assert!(
+        stdout.contains("NOTE|unsupported-symbol|play.fill"),
+        "symbol note missing:\n{stdout}"
+    );
+}
+
+#[test]
+fn framework_stubs_compile_compute_and_declare_themselves_stubs() {
+    let Some((stdout, _)) = build_and_run(
+        "fixtures/sim/04-frameworks/App.swift",
+        "sim-e2e-frameworks",
+        &|out| format!("shot:{}", out.join("frameworks.png").display()),
+    ) else {
+        return;
+    };
+    let shots = shots(&stdout);
+    assert_eq!(shots.len(), 1, "one frame expected:\n{stdout}");
+    assert_eq!(
+        texts_of(&shots[0].1),
+        [
+            // Pure computation works for real.
+            "cg: 12,23",
+            "cmtime: 1.5",
+            "uttype: true true",
+            "cv: true 16",
+            // Hardware and services are absent and say so.
+            "av-camera: none",
+            "av-auth: denied",
+            "av-writer: fails as stub",
+            "av-stub: true",
+            "speech: none",
+            "store: true photos: true",
+            "nl: unknown",
+            // UIKit values and view tree.
+            "uikit: 0.5 17.0 1 20.0",
+            "localized: Count 3",
+        ]
+    );
+}
+
+#[test]
 fn swiftdata_app_fetches_filters_sorts_inserts_and_cascades() {
     let Some((stdout, _)) = build_and_run(
         "fixtures/sim/03-swiftdata/App.swift",

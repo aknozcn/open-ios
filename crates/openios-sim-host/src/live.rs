@@ -11,11 +11,11 @@ use tiny_skia::{Color, Paint, Pixmap, Rect, Transform};
 #[cfg(windows)]
 use winit::dpi::PhysicalSize;
 
-use crate::shared::Shared;
 #[cfg(windows)]
 use crate::shared::Stats;
 #[cfg(windows)]
 use crate::shared::EVENT_CLOSE;
+use crate::shared::{Shared, WindowOptions};
 use crate::text::TextEngine;
 #[cfg(windows)]
 use crate::window::{self, UserEvent, WindowHandle};
@@ -121,14 +121,28 @@ impl LiveWindow {
     /// Opens a window of `width` x `height` pixels. Only Windows has a window
     /// host so far; elsewhere this fails.
     #[cfg(not(windows))]
-    pub fn open(_title: &str, _width: u32, _height: u32) -> Result<Self, String> {
+    pub fn open(
+        _title: &str,
+        _width: u32,
+        _height: u32,
+        _opts: WindowOptions,
+    ) -> Result<Self, String> {
         Err("the live window is only available on Windows for now".to_string())
+    }
+
+    /// Shows or hides the window. Showing puts it in front, at the position
+    /// saved in the position file (if any).
+    pub fn set_visible(&self, _visible: bool) {
+        #[cfg(windows)]
+        if let Some(handle) = &self.handle {
+            let _ = handle.proxy.send_event(UserEvent::Visible(_visible));
+        }
     }
 
     /// Opens a window of `width` x `height` pixels. Fails when there is no
     /// display.
     #[cfg(windows)]
-    pub fn open(title: &str, width: u32, height: u32) -> Result<Self, String> {
+    pub fn open(title: &str, width: u32, height: u32, opts: WindowOptions) -> Result<Self, String> {
         let closed = Arc::new(AtomicBool::new(false));
         let ctx = Arc::into_raw(closed.clone());
         let shared = Arc::new(Shared {
@@ -142,6 +156,7 @@ impl LiveWindow {
             1.0,
             on_event,
             ctx as *mut c_void,
+            opts,
         );
         match spawned {
             Ok(handle) => Ok(Self {

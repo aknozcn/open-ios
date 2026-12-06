@@ -23,3 +23,52 @@ pub struct Shared {
     pub frame: Mutex<Option<Pixmap>>,
     pub stats: Stats,
 }
+
+/// Optional files that tie a window to a controlling process (`openios live
+/// --run`): the last window position is kept in `pos_file`, so a relaunched
+/// app opens where the old one was, and `ready_file` is created when the
+/// first frame is on screen.
+#[derive(Debug, Default, Clone)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub struct WindowOptions {
+    pub pos_file: Option<std::path::PathBuf>,
+    pub ready_file: Option<std::path::PathBuf>,
+}
+
+impl WindowOptions {
+    /// Reads `OPENIOS_SIM_WINDOW_POS_FILE` and `OPENIOS_SIM_READY_FILE`.
+    pub fn from_env() -> Self {
+        let var = |name: &str| {
+            std::env::var_os(name)
+                .filter(|v| !v.is_empty())
+                .map(std::path::PathBuf::from)
+        };
+        Self {
+            pos_file: var("OPENIOS_SIM_WINDOW_POS_FILE"),
+            ready_file: var("OPENIOS_SIM_READY_FILE"),
+        }
+    }
+}
+
+/// `"120,80"` -> (120, 80). Positions far off screen (a minimized window)
+/// are refused.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn parse_pos(text: &str) -> Option<(i32, i32)> {
+    let (x, y) = text.trim().split_once(',')?;
+    let (x, y): (i32, i32) = (x.trim().parse().ok()?, y.trim().parse().ok()?);
+    (x > -10_000 && y > -10_000).then_some((x, y))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn positions_parse_and_reject_minimized() {
+        assert_eq!(parse_pos("120,80"), Some((120, 80)));
+        assert_eq!(parse_pos(" -5 , 7\n"), Some((-5, 7)));
+        assert_eq!(parse_pos("-32000,-32000"), None);
+        assert_eq!(parse_pos("x,1"), None);
+        assert_eq!(parse_pos("12"), None);
+    }
+}
