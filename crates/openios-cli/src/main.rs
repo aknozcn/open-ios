@@ -1,5 +1,6 @@
 mod debug;
 mod doctor;
+mod dump;
 mod preview;
 
 use std::process::ExitCode;

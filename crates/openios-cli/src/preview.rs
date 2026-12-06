@@ -1,10 +1,12 @@
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::Context;
 use clap::{Args, ValueEnum};
 use openios_preview::{render_file, Device, Diagnostic, Error, Options};
+
+use crate::dump;
 
 #[derive(Clone, Copy, ValueEnum)]
 pub enum DeviceArg {
@@ -39,7 +41,7 @@ pub struct PreviewArgs {
     /// Print machine-readable JSON (not implemented yet)
     #[arg(long)]
     json: bool,
-    /// Write the layout tree as JSON (not implemented yet)
+    /// Write the layout tree as JSON
     #[arg(long, value_name = "OUT.JSON")]
     dump_layout: Option<PathBuf>,
     /// Re-render when the file changes (not implemented yet)
@@ -55,15 +57,15 @@ fn print_diagnostics(diagnostics: &[Diagnostic]) -> std::io::Result<()> {
     Ok(())
 }
 
+fn write(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
+    std::fs::write(path, contents).with_context(|| format!("cannot write {}", path.display()))
+}
+
 pub fn run(args: &PreviewArgs) -> anyhow::Result<ExitCode> {
-    let unimplemented: Vec<&str> = [
-        ("--json", args.json),
-        ("--dump-layout", args.dump_layout.is_some()),
-        ("--watch", args.watch),
-    ]
-    .into_iter()
-    .filter_map(|(flag, used)| used.then_some(flag))
-    .collect();
+    let unimplemented: Vec<&str> = [("--json", args.json), ("--watch", args.watch)]
+        .into_iter()
+        .filter_map(|(flag, used)| used.then_some(flag))
+        .collect();
     if !unimplemented.is_empty() {
         for flag in unimplemented {
             writeln!(std::io::stderr(), "error: {flag} is not implemented yet")?;
@@ -78,8 +80,11 @@ pub fn run(args: &PreviewArgs) -> anyhow::Result<ExitCode> {
     match render_file(&args.file, &options) {
         Ok(output) => {
             print_diagnostics(&output.diagnostics)?;
-            std::fs::write(&args.output, &output.png)
-                .with_context(|| format!("cannot write {}", args.output.display()))?;
+            write(&args.output, &output.png)?;
+            if let Some(path) = &args.dump_layout {
+                let device = Device::from(args.device).info();
+                write(path, dump::to_json(device, &output.layout)?.as_bytes())?;
+            }
             Ok(ExitCode::SUCCESS)
         }
         Err(Error::Source { diagnostics }) => {

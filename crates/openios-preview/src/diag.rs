@@ -16,6 +16,7 @@ pub(crate) const MULTIPLE_VIEWS: &str = "OI2005";
 pub(crate) const MARKDOWN_NOT_INTERPRETED: &str = "OI2006";
 pub(crate) const MISSING_GLYPH: &str = "OI3001";
 pub(crate) const CONTENT_OVERFLOW: &str = "OI3002";
+pub(crate) const INVALID_DIMENSION: &str = "OI3003";
 
 /// How serious a diagnostic is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
