@@ -1,4 +1,4 @@
-//! Diagnostics (spec §9). Codes are listed in `docs/tech/DIAGNOSTICS.md`.
+//! Diagnostics (spec §9). Codes are the `OI*` constants defined below.
 
 use std::fmt;
 
