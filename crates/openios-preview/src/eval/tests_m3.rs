@@ -1,8 +1,8 @@
 //! Fonts, text modifiers, buttons, dividers, effects and `@State`.
 
 use super::*;
-use crate::ir::Modifier;
 use crate::style::{Color, EnvValue, Font};
+use openios_engine::scene::nested::Modifier;
 
 fn eval_struct(members: &str, body: &str) -> (Node, Vec<(&'static str, String)>) {
     let source = format!("struct V: View {{\n{members}\nvar body: some View {{\n{body}\n}}\n}}\n");

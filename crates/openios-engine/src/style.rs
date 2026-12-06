@@ -1,10 +1,10 @@
 //! iOS default fonts and colors, light mode (spec §8).
 
-use crate::ir::Axis;
+use crate::scene::Axis;
 
 /// An sRGB color.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Color {
+pub struct Color {
     pub r: u8,
     pub g: u8,
     pub b: u8,
@@ -12,26 +12,26 @@ pub(crate) struct Color {
 }
 
 impl Color {
-    pub(crate) const BLACK: Color = Color::rgb(0, 0, 0);
-    pub(crate) const WHITE: Color = Color::rgb(255, 255, 255);
+    pub const BLACK: Color = Color::rgb(0, 0, 0);
+    pub const WHITE: Color = Color::rgb(255, 255, 255);
     /// The default accent color.
-    pub(crate) const BLUE: Color = Color::rgb(0x00, 0x7A, 0xFF);
+    pub const BLUE: Color = Color::rgb(0x00, 0x7A, 0xFF);
     /// 29% alpha.
-    pub(crate) const DIVIDER: Color = Color {
+    pub const DIVIDER: Color = Color {
         r: 0x3C,
         g: 0x3C,
         b: 0x43,
         a: 74,
     };
     /// Used only to mark unsupported content.
-    pub(crate) const MAGENTA: Color = Color::rgb(255, 0, 255);
+    pub const MAGENTA: Color = Color::rgb(255, 0, 255);
 
-    pub(crate) const fn rgb(r: u8, g: u8, b: u8) -> Self {
+    pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
         Self { r, g, b, a: 255 }
     }
 
     /// This color with its alpha multiplied by `opacity` (0 to 1).
-    pub(crate) fn faded(self, opacity: f32) -> Color {
+    pub fn faded(self, opacity: f32) -> Color {
         Color {
             a: (f32::from(self.a) * opacity.clamp(0.0, 1.0)).round() as u8,
             ..self
@@ -39,7 +39,7 @@ impl Color {
     }
 
     /// The system color called `name`, as in `Color.<name>`.
-    pub(crate) fn named(name: &str) -> Option<Color> {
+    pub fn named(name: &str) -> Option<Color> {
         Some(match name {
             "red" => Color::rgb(0xFF, 0x3B, 0x30),
             "orange" => Color::rgb(0xFF, 0x95, 0x00),
@@ -76,7 +76,7 @@ impl Color {
 
 /// A color as written in the source.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum ColorValue {
+pub enum ColorValue {
     Fixed(Color),
     /// `Color.accentColor`, which follows `.tint`.
     Accent {
@@ -86,14 +86,14 @@ pub(crate) enum ColorValue {
 
 impl ColorValue {
     /// The color called `name`, as in `Color.<name>`.
-    pub(crate) fn named(name: &str) -> Option<ColorValue> {
+    pub fn named(name: &str) -> Option<ColorValue> {
         if name == "accentColor" {
             return Some(ColorValue::Accent { opacity: 1.0 });
         }
         Color::named(name).map(ColorValue::Fixed)
     }
 
-    pub(crate) fn faded(self, by: f32) -> ColorValue {
+    pub fn faded(self, by: f32) -> ColorValue {
         match self {
             ColorValue::Fixed(color) => ColorValue::Fixed(color.faded(by)),
             ColorValue::Accent { opacity } => ColorValue::Accent {
@@ -102,7 +102,7 @@ impl ColorValue {
         }
     }
 
-    pub(crate) fn resolve(self, env: &Env) -> Color {
+    pub fn resolve(self, env: &Env) -> Color {
         match self {
             ColorValue::Fixed(color) => color,
             ColorValue::Accent { opacity } => env.tint.faded(opacity),
@@ -116,14 +116,14 @@ impl From<Color> for ColorValue {
     }
 }
 
-pub(crate) const REGULAR: u16 = 400;
-pub(crate) const MEDIUM: u16 = 500;
-pub(crate) const SEMIBOLD: u16 = 600;
-pub(crate) const BOLD: u16 = 700;
+pub const REGULAR: u16 = 400;
+pub const MEDIUM: u16 = 500;
+pub const SEMIBOLD: u16 = 600;
+pub const BOLD: u16 = 700;
 
 /// A font weight by name: the nearest bundled weight, and whether that is the
 /// requested one.
-pub(crate) fn weight_named(name: &str) -> Option<(u16, bool)> {
+pub fn weight_named(name: &str) -> Option<(u16, bool)> {
     Some(match name {
         "regular" => (REGULAR, true),
         "medium" => (MEDIUM, true),
@@ -136,7 +136,7 @@ pub(crate) fn weight_named(name: &str) -> Option<(u16, bool)> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Font {
+pub struct Font {
     /// Size in points.
     pub size: f32,
     /// CSS-style weight, 400 = regular.
@@ -144,15 +144,15 @@ pub(crate) struct Font {
 }
 
 impl Font {
-    pub(crate) const fn new(size: f32, weight: u16) -> Self {
+    pub const fn new(size: f32, weight: u16) -> Self {
         Self { size, weight }
     }
 
-    pub(crate) const BODY: Font = Font::new(17.0, REGULAR);
-    pub(crate) const CAPTION: Font = Font::new(12.0, REGULAR);
+    pub const BODY: Font = Font::new(17.0, REGULAR);
+    pub const CAPTION: Font = Font::new(12.0, REGULAR);
 
     /// The text style called `name`, as in `Font.<name>`.
-    pub(crate) fn style(name: &str) -> Option<Font> {
+    pub fn style(name: &str) -> Option<Font> {
         Some(match name {
             "largeTitle" => Font::new(34.0, REGULAR),
             "title" => Font::new(28.0, REGULAR),
@@ -172,7 +172,7 @@ impl Font {
 
 /// A modifier that only changes the environment of its subtree.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum EnvValue {
+pub enum EnvValue {
     Foreground(ColorValue),
     Tint(ColorValue),
     Font(Font),
@@ -185,7 +185,7 @@ pub(crate) enum EnvValue {
 
 /// Environment values inherited by descendants (spec §4).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Env {
+pub struct Env {
     font: Font,
     weight: Option<u16>,
     /// `None` until something sets it: black, or the tint inside a button.
@@ -199,7 +199,7 @@ pub(crate) struct Env {
 
 impl Env {
     /// This environment inside a container with the given stack axis.
-    pub(crate) fn within(&self, stack_axis: Option<Axis>) -> Env {
+    pub fn within(&self, stack_axis: Option<Axis>) -> Env {
         Env {
             stack_axis,
             ..*self
@@ -207,7 +207,7 @@ impl Env {
     }
 
     /// This environment with one value changed.
-    pub(crate) fn with(&self, value: EnvValue) -> Env {
+    pub fn with(&self, value: EnvValue) -> Env {
         let mut env = *self;
         match value {
             EnvValue::Foreground(color) => env.foreground = Some(color.resolve(self)),
@@ -222,7 +222,7 @@ impl Env {
 
     /// The environment of a button's label: the accent color unless a
     /// foreground color was set outside.
-    pub(crate) fn button_label(&self) -> Env {
+    pub fn button_label(&self) -> Env {
         Env {
             foreground: Some(self.foreground.unwrap_or(self.tint)),
             stack_axis: None,
@@ -230,12 +230,12 @@ impl Env {
         }
     }
 
-    pub(crate) fn foreground(&self) -> Color {
+    pub fn foreground(&self) -> Color {
         self.foreground.unwrap_or(Color::BLACK)
     }
 
     /// The font text is drawn in, weight overrides applied.
-    pub(crate) fn text_font(&self) -> Font {
+    pub fn text_font(&self) -> Font {
         Font {
             weight: self.weight.unwrap_or(self.font.weight),
             ..self.font

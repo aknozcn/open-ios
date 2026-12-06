@@ -2,29 +2,29 @@
 //!
 //! Output is an approximation of SwiftUI layout and rendering, not real iOS.
 
-mod device;
-mod diag;
 mod eval;
-pub mod fonts;
-mod ir;
-mod layout;
+#[cfg(test)]
+mod layout_tests;
 mod parse;
-mod render;
-mod style;
-mod text;
+#[cfg(test)]
+mod render_tests;
 
 use std::path::{Path, PathBuf};
 
-pub use device::{Device, DeviceInfo};
-pub use diag::{
+use openios_engine::diag::{self, Diagnostics};
+use openios_engine::layout;
+use openios_engine::render;
+use openios_engine::style;
+use openios_engine::text::TextSystem;
+use openios_engine::EngineError;
+
+pub use openios_engine::diag::{
     Diagnostic, Severity, CANNOT_WATCH, CANNOT_WRITE, INTERNAL_ERROR, INVALID_REQUEST,
     PATH_CONFLICT,
 };
-pub use layout::{LayoutNode, Rect};
+pub use openios_engine::fonts;
+pub use openios_engine::{Device, DeviceInfo, LayoutNode, Rect};
 pub use parse::debug_ast;
-
-use diag::Diagnostics;
-use text::TextSystem;
 
 /// What to render.
 #[derive(Debug, Clone, Default)]
@@ -71,6 +71,15 @@ pub enum Error {
     Render(String),
 }
 
+impl From<EngineError> for Error {
+    fn from(error: EngineError) -> Self {
+        Error::Render(match error {
+            EngineError::Render(message) => message,
+            other => other.to_string(),
+        })
+    }
+}
+
 impl Error {
     /// The failure as diagnostics; `file` is the source that was being
     /// rendered. Never empty.
@@ -113,8 +122,9 @@ pub fn render_source(source: &str, file: &str, options: &Options) -> Result<Rend
     if let Some(scale) = options.scale {
         device.scale = scale.clamp(1, 3);
     }
+    let scene = view.root.to_scene().map_err(EngineError::from)?;
     let mut text = TextSystem::new()?;
-    let layout = layout::layout_root(&view.root, &device, &mut text, &mut diags)?;
+    let layout = layout::layout_root(&scene, &device, &mut text, &mut diags)?;
     let png = render::render_png(&layout, &device, &mut text)?;
     Ok(RenderOutput {
         png,

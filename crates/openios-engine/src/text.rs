@@ -11,7 +11,7 @@ use tiny_skia::{ColorU8, IntSize, Pixmap, PixmapPaint, Transform};
 
 use crate::fonts::bundled_fonts;
 use crate::style::{Color, Font};
-use crate::Error;
+use crate::EngineError;
 
 const FAMILY: &str = "Inter";
 /// Appended to text cut short by a line limit.
@@ -21,7 +21,7 @@ const FIT_SLACK: f32 = 0.01;
 
 /// Shaped and wrapped text, in points relative to its top-left corner.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct TextBlock {
+pub struct TextBlock {
     pub width: f32,
     pub height: f32,
     /// Characters the bundled fonts cannot draw.
@@ -44,7 +44,7 @@ struct Line {
 
 /// How to shape a string.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct TextOptions {
+pub struct TextOptions {
     pub font: Font,
     /// Wraps at this width (words first, then glyphs).
     pub max_width: Option<f32>,
@@ -56,7 +56,7 @@ pub(crate) struct TextOptions {
 
 impl TextOptions {
     /// Unwrapped, unlimited, leading-aligned text.
-    pub(crate) fn new(font: Font) -> Self {
+    pub fn new(font: Font) -> Self {
         Self {
             font,
             max_width: None,
@@ -66,26 +66,28 @@ impl TextOptions {
     }
 }
 
-#[cfg(test)]
 impl TextBlock {
-    pub(crate) fn line_count(&self) -> usize {
+    #[doc(hidden)]
+    pub fn line_count(&self) -> usize {
         self.lines.len()
     }
 }
 
-pub(crate) struct TextSystem {
+pub struct TextSystem {
     fonts: FontSystem,
     cache: SwashCache,
 }
 
 impl TextSystem {
-    pub(crate) fn new() -> Result<Self, Error> {
+    pub fn new() -> Result<Self, EngineError> {
         let mut db = fontdb::Database::new();
         for font in bundled_fonts() {
             db.load_font_source(fontdb::Source::Binary(Arc::new(font.data)));
         }
         if db.faces().next().is_none() {
-            return Err(Error::Render("bundled fonts could not be loaded".into()));
+            return Err(EngineError::Render(
+                "bundled fonts could not be loaded".into(),
+            ));
         }
         Ok(Self {
             // A fixed locale keeps shaping independent of the machine.
@@ -95,7 +97,7 @@ impl TextSystem {
     }
 
     /// Natural line height of `font`, from the font's own metrics.
-    fn line_height(&mut self, font: Font) -> Result<f32, Error> {
+    fn line_height(&mut self, font: Font) -> Result<f32, EngineError> {
         let weight = Weight(font.weight);
         let query = fontdb::Query {
             families: &[Family::Name(FAMILY)],
@@ -105,18 +107,18 @@ impl TextSystem {
         let id = self.fonts.db().query(&query);
         let face = id
             .and_then(|id| self.fonts.get_font(id, weight))
-            .ok_or_else(|| Error::Render(format!("bundled font '{FAMILY}' not found")))?;
+            .ok_or_else(|| EngineError::Render(format!("bundled font '{FAMILY}' not found")))?;
         let metrics = face.metrics();
         let units = metrics.ascent - metrics.descent + metrics.leading;
         Ok(units * font.size / f32::from(metrics.units_per_em))
     }
 
     /// Shapes `content` into lines.
-    pub(crate) fn layout(
+    pub fn layout(
         &mut self,
         content: &str,
         options: TextOptions,
-    ) -> Result<TextBlock, Error> {
+    ) -> Result<TextBlock, EngineError> {
         if content.is_empty() {
             return Ok(TextBlock::default());
         }
@@ -229,7 +231,7 @@ impl TextSystem {
     }
 
     /// Draws a block with its top-left corner at (`x`, `y`) points.
-    pub(crate) fn draw(
+    pub fn draw(
         &mut self,
         pixmap: &mut Pixmap,
         block: &TextBlock,

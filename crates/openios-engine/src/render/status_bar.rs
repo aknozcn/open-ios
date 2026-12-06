@@ -10,7 +10,7 @@ use super::{paint_of, rounded_rect};
 use crate::device::DeviceInfo;
 use crate::style::{Color, Font, SEMIBOLD};
 use crate::text::{TextOptions, TextSystem};
-use crate::Error;
+use crate::EngineError;
 
 const TIME: &str = "9:41";
 
@@ -39,11 +39,11 @@ fn sizes(device: &DeviceInfo) -> Sizes {
     }
 }
 
-pub(super) fn draw(
+pub fn draw(
     pixmap: &mut Pixmap,
     device: &DeviceInfo,
     text: &mut TextSystem,
-) -> Result<(), Error> {
+) -> Result<(), EngineError> {
     let bar = device.status_bar();
     let scale = device.scale as f32;
     let sizes = sizes(device);

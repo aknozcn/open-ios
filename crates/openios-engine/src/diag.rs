@@ -2,22 +2,22 @@
 
 use std::fmt;
 
-use crate::ir::Span;
+use crate::scene::Span;
 
-pub(crate) const SYNTAX_ERROR: &str = "OI1001";
-pub(crate) const VIEW_NOT_FOUND: &str = "OI1002";
-pub(crate) const MISSING_BODY: &str = "OI1003";
-pub(crate) const IGNORED_DECLARATION: &str = "OI1004";
-pub(crate) const CANNOT_READ: &str = "OI1005";
-pub(crate) const UNSUPPORTED_VIEW: &str = "OI2001";
-pub(crate) const UNSUPPORTED_MODIFIER: &str = "OI2002";
-pub(crate) const UNSUPPORTED_ARGUMENT: &str = "OI2003";
-pub(crate) const UNSUPPORTED_INTERPOLATION: &str = "OI2004";
-pub(crate) const MULTIPLE_VIEWS: &str = "OI2005";
-pub(crate) const MARKDOWN_NOT_INTERPRETED: &str = "OI2006";
-pub(crate) const MISSING_GLYPH: &str = "OI3001";
-pub(crate) const CONTENT_OVERFLOW: &str = "OI3002";
-pub(crate) const INVALID_DIMENSION: &str = "OI3003";
+pub const SYNTAX_ERROR: &str = "OI1001";
+pub const VIEW_NOT_FOUND: &str = "OI1002";
+pub const MISSING_BODY: &str = "OI1003";
+pub const IGNORED_DECLARATION: &str = "OI1004";
+pub const CANNOT_READ: &str = "OI1005";
+pub const UNSUPPORTED_VIEW: &str = "OI2001";
+pub const UNSUPPORTED_MODIFIER: &str = "OI2002";
+pub const UNSUPPORTED_ARGUMENT: &str = "OI2003";
+pub const UNSUPPORTED_INTERPOLATION: &str = "OI2004";
+pub const MULTIPLE_VIEWS: &str = "OI2005";
+pub const MARKDOWN_NOT_INTERPRETED: &str = "OI2006";
+pub const MISSING_GLYPH: &str = "OI3001";
+pub const CONTENT_OVERFLOW: &str = "OI3002";
+pub const INVALID_DIMENSION: &str = "OI3003";
 /// The parser or renderer failed.
 pub const INTERNAL_ERROR: &str = "OI9001";
 /// An output file could not be written.
@@ -90,24 +90,24 @@ impl fmt::Display for Diagnostic {
 
 /// Collects diagnostics for one source file.
 #[derive(Debug)]
-pub(crate) struct Diagnostics {
+pub struct Diagnostics {
     file: String,
     items: Vec<Diagnostic>,
 }
 
 impl Diagnostics {
-    pub(crate) fn new(file: &str) -> Self {
+    pub fn new(file: &str) -> Self {
         Self {
             file: file.to_string(),
             items: Vec::new(),
         }
     }
 
-    pub(crate) fn error(&mut self, code: &'static str, span: Span, message: impl Into<String>) {
+    pub fn error(&mut self, code: &'static str, span: Span, message: impl Into<String>) {
         self.push(Severity::Error, code, span, message.into());
     }
 
-    pub(crate) fn warning(&mut self, code: &'static str, span: Span, message: impl Into<String>) {
+    pub fn warning(&mut self, code: &'static str, span: Span, message: impl Into<String>) {
         self.push(Severity::Warning, code, span, message.into());
     }
 
@@ -122,7 +122,7 @@ impl Diagnostics {
         });
     }
 
-    pub(crate) fn into_vec(self) -> Vec<Diagnostic> {
+    pub fn into_vec(self) -> Vec<Diagnostic> {
         self.items
     }
 }

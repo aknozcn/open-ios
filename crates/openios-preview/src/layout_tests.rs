@@ -1,8 +1,11 @@
 //! Memo test cases (docs/design/layout-algorithm.md) with exact frames.
 
-use super::*;
-use crate::diag::Diagnostic;
-use crate::Device;
+use openios_engine::diag::{Diagnostic, Diagnostics};
+use openios_engine::layout::{layout_root, Content, Layout, LayoutNode, Proposal, Rect};
+use openios_engine::scene::nested::Node;
+use openios_engine::style::{Color, Env};
+use openios_engine::text::TextSystem;
+use openios_engine::Device;
 
 type Frame = (f32, f32, f32, f32);
 
@@ -17,8 +20,8 @@ fn evaluate(body: &str, diags: &mut Diagnostics) -> Node {
 fn layout_on(body: &str, device: Device) -> (LayoutNode, Vec<Diagnostic>) {
     let mut text = TextSystem::new().unwrap();
     let mut diags = Diagnostics::new("t.swift");
-    let node = evaluate(body, &mut diags);
-    let result = layout_root(&node, &device.info(), &mut text, &mut diags).unwrap();
+    let scene = evaluate(body, &mut diags).to_scene().unwrap();
+    let result = layout_root(&scene, &device.info(), &mut text, &mut diags).unwrap();
     (result, diags.into_vec())
 }
 
@@ -32,10 +35,11 @@ fn layout(body: &str) -> LayoutNode {
 fn measure(body: &str, w: Option<f32>, h: Option<f32>) -> (f32, f32) {
     let mut text = TextSystem::new().unwrap();
     let mut diags = Diagnostics::new("t.swift");
-    let node = evaluate(body, &mut diags);
-    let mut layout = Layout::new(&Device::Iphone16.info(), &mut text, &mut diags);
+    let scene = evaluate(body, &mut diags).to_scene().unwrap();
+    let root = scene.root().unwrap();
+    let mut layout = Layout::new(&scene, &Device::Iphone16.info(), &mut text, &mut diags);
     let size = layout
-        .size_that_fits(&node, Proposal { w, h }, &Env::default())
+        .size_that_fits(root, Proposal { w, h }, &Env::default())
         .unwrap();
     (size.w, size.h)
 }

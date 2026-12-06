@@ -4,8 +4,8 @@ use tree_sitter::Node as Syntax;
 
 use super::{named_children, navigation, Evaluator};
 use crate::diag;
-use crate::ir::{Alignment, Span};
 use crate::style::{weight_named, Color, ColorValue, Font};
+use openios_engine::scene::{Alignment, Span};
 
 /// Largest magnitude accepted for a dimension; keeps all layout sums finite.
 pub(super) const MAX_DIMENSION: f32 = 1_000_000.0;

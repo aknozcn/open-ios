@@ -6,7 +6,7 @@ license.workspace = true
 description = "Approximate SwiftUI preview engine for OpenIOS"
 
 [dependencies]
-cosmic-text.workspace = true
+openios-engine.workspace = true
 thiserror.workspace = true
 tiny-skia.workspace = true
 tree-sitter.workspace = true
