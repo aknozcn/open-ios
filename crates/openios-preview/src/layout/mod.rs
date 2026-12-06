@@ -1,16 +1,31 @@
-//! Node tree → frames in points (spec §6).
+//! Node tree → frames in points (docs/design/layout-algorithm.md).
+//!
+//! Sizing runs on unrounded values; frames are snapped to device pixels only
+//! when a [`LayoutNode`] is emitted.
+
+mod stack;
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashMap;
 
 use crate::device::DeviceInfo;
 use crate::diag::{self, Diagnostics};
-use crate::ir::{Node, NodeKind, Span};
-use crate::style::{Env, Font};
+use crate::ir::{
+    Alignment, Axis, Decoration, FrameDim, Insets, Modifier, Node, NodeKind, ShapeKind, Span,
+};
+use crate::style::{Color, Env, Font};
 use crate::text::{TextBlock, TextSystem};
 use crate::Error;
+use stack::Stack;
 
 /// Inner margin around a placeholder's label.
 const PLACEHOLDER_PADDING: f32 = 8.0;
-/// Slack so that re-wrapping at a measured width does not add a line.
-const WRAP_SLACK: f32 = 0.01;
+/// Size of a shape or color in an unspecified dimension.
+const UNSPECIFIED_LENGTH: f32 = 10.0;
+const DEFAULT_SPACER_LENGTH: f32 = 8.0;
+/// Tolerance for comparing lengths and edges, in points.
+const EDGE_SLACK: f32 = 0.01;
 
 /// `None` = ideal, 0 = minimum, infinity = maximum.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -34,22 +49,63 @@ pub struct Rect {
     pub h: f32,
 }
 
+impl Rect {
+    /// Where a child of `size` goes when aligned inside `self`.
+    fn aligned(self, size: Size, alignment: Alignment) -> (f32, f32) {
+        (
+            self.x + (self.w - size.w) * alignment.x,
+            self.y + (self.h - size.h) * alignment.y,
+        )
+    }
+
+    /// Rounds each edge to the nearest device pixel.
+    fn snapped(self, scale: f32) -> Rect {
+        let snap = |v: f32| (v * scale).round() / scale;
+        let (x, y) = (snap(self.x), snap(self.y));
+        Rect {
+            x,
+            y,
+            w: snap(self.x + self.w) - x,
+            h: snap(self.y + self.h) - y,
+        }
+    }
+}
+
 /// A placed view.
 #[derive(Debug, Clone)]
 pub struct LayoutNode {
-    /// View kind, e.g. `Text` or `Placeholder`.
+    /// View or modifier kind, e.g. `VStack`, `Text` or `Padding`.
     pub kind: &'static str,
+    /// Snapped to device pixels.
     pub frame: Rect,
     /// 1-based source line.
     pub line: u32,
+    /// In draw order.
     pub children: Vec<LayoutNode>,
     pub(crate) content: Content,
 }
 
+/// What a node draws itself, before its children.
 #[derive(Debug, Clone)]
 pub(crate) enum Content {
-    Text { block: TextBlock, env: Env },
-    Placeholder { label: TextBlock },
+    Nothing,
+    Text {
+        block: TextBlock,
+        env: Env,
+    },
+    Placeholder {
+        label: TextBlock,
+    },
+    Shape {
+        shape: ShapeKind,
+        color: Color,
+    },
+    /// A color view. `paint` is larger than the frame if it bleeds into the
+    /// safe area.
+    Fill {
+        color: Color,
+        paint: Rect,
+    },
 }
 
 /// Lays out the root view, centered in the device's safe area.
@@ -59,98 +115,351 @@ pub(crate) fn layout_root(
     text: &mut TextSystem,
     diags: &mut Diagnostics,
 ) -> Result<LayoutNode, Error> {
-    let safe = Rect {
-        x: 0.0,
-        y: device.safe_top as f32,
-        w: device.width_pt as f32,
-        h: (device.height_pt - device.safe_top - device.safe_bottom) as f32,
-    };
+    let mut layout = Layout::new(device, text, diags);
+    let safe = layout.safe;
     let env = Env::default();
-    let mut layout = Layout { text, diags };
     let proposal = Proposal {
         w: Some(safe.w),
         h: Some(safe.h),
     };
     let size = layout.size_that_fits(node, proposal, &env)?;
-    if size.w > safe.w + WRAP_SLACK || size.h > safe.h + WRAP_SLACK {
+    if size.w > safe.w + EDGE_SLACK || size.h > safe.h + EDGE_SLACK {
         layout.diags.warning(
             diag::CONTENT_OVERFLOW,
             node.span,
             "content does not fit the safe area (truncation is not implemented)",
         );
     }
-    let origin = (
-        safe.x + (safe.w - size.w) / 2.0,
-        safe.y + (safe.h - size.h) / 2.0,
-    );
-    layout.place(node, origin, size, &env)
+    let origin = safe.aligned(size, Alignment::CENTER);
+    layout.place(node, origin, proposal, &env)
 }
 
+/// Identifies one measurement: node address and proposal bits. A node's
+/// environment follows from its position in the tree, so it is not part of it.
+type CacheKey = (usize, Option<u32>, Option<u32>);
+
+/// One layout pass.
 struct Layout<'a> {
     text: &'a mut TextSystem,
     diags: &'a mut Diagnostics,
+    scale: f32,
+    screen: Size,
+    safe: Rect,
+    cache: HashMap<CacheKey, Size>,
 }
 
-impl Layout<'_> {
+impl<'a> Layout<'a> {
+    fn new(device: &DeviceInfo, text: &'a mut TextSystem, diags: &'a mut Diagnostics) -> Self {
+        let screen = Size {
+            w: device.width_pt as f32,
+            h: device.height_pt as f32,
+        };
+        Self {
+            text,
+            diags,
+            scale: device.scale as f32,
+            screen,
+            safe: Rect {
+                x: 0.0,
+                y: device.safe_top as f32,
+                w: screen.w,
+                h: (device.height_pt - device.safe_top - device.safe_bottom) as f32,
+            },
+            cache: HashMap::new(),
+        }
+    }
+
+    /// Cached: stacks measure every child several times, at every depth.
     fn size_that_fits(
         &mut self,
         node: &Node,
         proposal: Proposal,
         env: &Env,
     ) -> Result<Size, Error> {
-        match &node.kind {
-            NodeKind::Text { content } => {
-                let block = self.text.layout(content, env.font, proposal.w)?;
-                Ok(Size {
-                    w: proposal.w.map_or(block.width, |w| block.width.min(w)),
-                    h: block.height,
-                })
-            }
-            NodeKind::Placeholder { name } => {
-                let inner = proposal.w.map(|w| (w - 2.0 * PLACEHOLDER_PADDING).max(0.0));
-                let label = self.text.layout(name, Font::CAPTION, inner)?;
-                let width = label.width + 2.0 * PLACEHOLDER_PADDING;
-                Ok(Size {
-                    w: proposal.w.map_or(width, |w| width.min(w)),
-                    h: label.height + 2.0 * PLACEHOLDER_PADDING,
-                })
-            }
+        let key = (
+            std::ptr::from_ref(node) as usize,
+            proposal.w.map(f32::to_bits),
+            proposal.h.map(f32::to_bits),
+        );
+        if let Some(&size) = self.cache.get(&key) {
+            return Ok(size);
         }
+        let size = self.measure(node, proposal, env)?;
+        self.cache.insert(key, size);
+        Ok(size)
     }
 
+    fn measure(&mut self, node: &Node, proposal: Proposal, env: &Env) -> Result<Size, Error> {
+        let greedy = Size {
+            w: proposal.w.unwrap_or(UNSPECIFIED_LENGTH),
+            h: proposal.h.unwrap_or(UNSPECIFIED_LENGTH),
+        };
+        Ok(match &node.kind {
+            NodeKind::Text { content } => {
+                let block = self.text.layout(content, env.font, proposal.w)?;
+                let width = proposal.w.map_or(block.width, |w| block.width.min(w));
+                Size {
+                    w: self.round_up(width),
+                    h: self.round_up(block.height),
+                }
+            }
+            NodeKind::Placeholder { name } => {
+                let label = self.placeholder_label(name, proposal)?;
+                let width = label.width + 2.0 * PLACEHOLDER_PADDING;
+                Size {
+                    w: proposal.w.map_or(width, |w| width.min(w)),
+                    h: label.height + 2.0 * PLACEHOLDER_PADDING,
+                }
+            }
+            NodeKind::Shape {
+                shape: ShapeKind::Circle,
+                ..
+            } => {
+                let side = greedy.w.min(greedy.h);
+                Size { w: side, h: side }
+            }
+            NodeKind::Shape { .. } | NodeKind::Color(_) => greedy,
+            NodeKind::Spacer { min_length } => {
+                let min = min_length.unwrap_or(DEFAULT_SPACER_LENGTH);
+                let along = |p: Option<f32>| p.map_or(min, |v| v.max(min));
+                let (w, h) = (along(proposal.w), along(proposal.h));
+                match env.stack_axis {
+                    Some(Axis::Horizontal) => Size { w, h: 0.0 },
+                    Some(Axis::Vertical) => Size { w: 0.0, h },
+                    None => Size { w, h },
+                }
+            }
+            NodeKind::Stack {
+                axis,
+                spacing,
+                alignment,
+                children,
+            } => {
+                let stack = Stack {
+                    axis: *axis,
+                    spacing: *spacing,
+                    alignment: *alignment,
+                    children,
+                };
+                self.allocate(stack, proposal, env)?.size
+            }
+            NodeKind::ZStack { children, .. } => {
+                let env = env.within(None);
+                let mut size = Size { w: 0.0, h: 0.0 };
+                for child in children {
+                    let child = self.size_that_fits(child, proposal, &env)?;
+                    size.w = size.w.max(child.w);
+                    size.h = size.h.max(child.h);
+                }
+                size
+            }
+            NodeKind::Modified { modifier, child } => match modifier {
+                Modifier::Padding(insets) => {
+                    let inner = self.size_that_fits(child, deflate(proposal, *insets), env)?;
+                    Size {
+                        w: (inner.w + insets.leading + insets.trailing).max(0.0),
+                        h: (inner.h + insets.top + insets.bottom).max(0.0),
+                    }
+                }
+                Modifier::Frame { width, height, .. } => {
+                    let inner = frame_proposal(*width, *height, proposal);
+                    let inner = self.size_that_fits(child, inner, env)?;
+                    Size {
+                        w: frame_length(*width, proposal.w, inner.w),
+                        h: frame_length(*height, proposal.h, inner.h),
+                    }
+                }
+                Modifier::Background(_) | Modifier::Overlay(_) => {
+                    self.size_that_fits(child, proposal, env)?
+                }
+                Modifier::Foreground(color) => {
+                    self.size_that_fits(child, proposal, &env.colored(*color))?
+                }
+            },
+        })
+    }
+
+    /// Places `node` at `origin` with the proposal it was measured with.
     fn place(
         &mut self,
         node: &Node,
-        (x, y): (f32, f32),
-        size: Size,
+        origin: (f32, f32),
+        proposal: Proposal,
         env: &Env,
     ) -> Result<LayoutNode, Error> {
+        let size = self.size_that_fits(node, proposal, env)?;
+        debug_assert!(size.w.is_finite() && size.h.is_finite(), "{size:?}");
+        let bounds = Rect {
+            x: origin.0,
+            y: origin.1,
+            w: size.w,
+            h: size.h,
+        };
+        let frame = bounds.snapped(self.scale);
+        let mut children = Vec::new();
         let (kind, content) = match &node.kind {
             NodeKind::Text { content } => {
-                let width = Some(size.w + WRAP_SLACK);
-                let block = self.text.layout(content, env.font, width)?;
+                let block = self.text.layout(content, env.font, proposal.w)?;
                 self.report_missing(&block, node.span);
                 ("Text", Content::Text { block, env: *env })
             }
             NodeKind::Placeholder { name } => {
-                let width = Some((size.w - 2.0 * PLACEHOLDER_PADDING).max(0.0) + WRAP_SLACK);
-                let label = self.text.layout(name, Font::CAPTION, width)?;
+                let label = self.placeholder_label(name, proposal)?;
                 self.report_missing(&label, node.span);
                 ("Placeholder", Content::Placeholder { label })
             }
+            NodeKind::Shape { shape, fill } => {
+                let kind = match shape {
+                    ShapeKind::Rectangle => "Rectangle",
+                    ShapeKind::RoundedRectangle { .. } => "RoundedRectangle",
+                    ShapeKind::Circle => "Circle",
+                    ShapeKind::Capsule => "Capsule",
+                };
+                let content = Content::Shape {
+                    shape: *shape,
+                    color: fill.unwrap_or(env.foreground),
+                };
+                (kind, content)
+            }
+            NodeKind::Color(color) => {
+                let content = Content::Fill {
+                    color: *color,
+                    paint: frame,
+                };
+                ("Color", content)
+            }
+            NodeKind::Spacer { .. } => ("Spacer", Content::Nothing),
+            NodeKind::Stack {
+                axis,
+                spacing,
+                alignment,
+                children: views,
+            } => {
+                let stack = Stack {
+                    axis: *axis,
+                    spacing: *spacing,
+                    alignment: *alignment,
+                    children: views,
+                };
+                children = self.place_stack(stack, bounds, proposal, env)?;
+                let kind = match axis {
+                    Axis::Horizontal => "HStack",
+                    Axis::Vertical => "VStack",
+                };
+                (kind, Content::Nothing)
+            }
+            NodeKind::ZStack {
+                alignment,
+                children: views,
+            } => {
+                let env = env.within(None);
+                for view in views {
+                    let size = self.size_that_fits(view, proposal, &env)?;
+                    let origin = bounds.aligned(size, *alignment);
+                    children.push(self.place(view, origin, proposal, &env)?);
+                }
+                ("ZStack", Content::Nothing)
+            }
+            NodeKind::Modified { modifier, child } => match modifier {
+                Modifier::Padding(insets) => {
+                    let origin = (bounds.x + insets.leading, bounds.y + insets.top);
+                    children.push(self.place(child, origin, deflate(proposal, *insets), env)?);
+                    ("Padding", Content::Nothing)
+                }
+                Modifier::Frame {
+                    width,
+                    height,
+                    alignment,
+                } => {
+                    let inner = frame_proposal(*width, *height, proposal);
+                    let size = self.size_that_fits(child, inner, env)?;
+                    let origin = bounds.aligned(size, *alignment);
+                    children.push(self.place(child, origin, inner, env)?);
+                    ("Frame", Content::Nothing)
+                }
+                Modifier::Background(decoration) => {
+                    children.push(self.decorate(decoration, bounds, env)?);
+                    children.push(self.place(child, origin, proposal, env)?);
+                    ("Background", Content::Nothing)
+                }
+                Modifier::Overlay(decoration) => {
+                    children.push(self.place(child, origin, proposal, env)?);
+                    children.push(self.decorate(decoration, bounds, env)?);
+                    ("Overlay", Content::Nothing)
+                }
+                // Environment values add no node.
+                Modifier::Foreground(color) => {
+                    return self.place(child, origin, proposal, &env.colored(*color));
+                }
+            },
         };
         Ok(LayoutNode {
             kind,
-            frame: Rect {
-                x,
-                y,
-                w: size.w,
-                h: size.h,
-            },
+            frame,
             line: node.span.line,
-            children: Vec::new(),
+            children,
             content,
         })
+    }
+
+    /// Places the secondary view of a background or overlay over `primary`.
+    fn decorate(
+        &mut self,
+        decoration: &Decoration,
+        primary: Rect,
+        env: &Env,
+    ) -> Result<LayoutNode, Error> {
+        let env = env.within(None);
+        let proposal = Proposal {
+            w: Some(primary.w),
+            h: Some(primary.h),
+        };
+        let size = self.size_that_fits(&decoration.view, proposal, &env)?;
+        let origin = primary.aligned(size, decoration.alignment);
+        let mut placed = self.place(&decoration.view, origin, proposal, &env)?;
+        if decoration.bleeds {
+            let bled = self.bleed(primary).snapped(self.scale);
+            if let Content::Fill { paint, .. } = &mut placed.content {
+                *paint = bled;
+            }
+        }
+        Ok(placed)
+    }
+
+    /// Extends every side of `rect` lying on a safe-area edge to the screen edge.
+    fn bleed(&self, rect: Rect) -> Rect {
+        let on = |a: f32, b: f32| (a - b).abs() <= EDGE_SLACK;
+        let safe = self.safe;
+        let (mut left, mut top) = (rect.x, rect.y);
+        let (mut right, mut bottom) = (rect.x + rect.w, rect.y + rect.h);
+        if on(left, safe.x) {
+            left = 0.0;
+        }
+        if on(top, safe.y) {
+            top = 0.0;
+        }
+        if on(right, safe.x + safe.w) {
+            right = self.screen.w;
+        }
+        if on(bottom, safe.y + safe.h) {
+            bottom = self.screen.h;
+        }
+        Rect {
+            x: left,
+            y: top,
+            w: right - left,
+            h: bottom - top,
+        }
+    }
+
+    /// Rounds a text length up to whole device pixels.
+    fn round_up(&self, length: f32) -> f32 {
+        ((length * self.scale - 0.01).ceil() / self.scale).max(0.0)
+    }
+
+    fn placeholder_label(&mut self, name: &str, proposal: Proposal) -> Result<TextBlock, Error> {
+        let inner = proposal.w.map(|w| (w - 2.0 * PLACEHOLDER_PADDING).max(0.0));
+        self.text.layout(name, Font::CAPTION, inner)
     }
 
     fn report_missing(&mut self, block: &TextBlock, span: Span) {
@@ -170,97 +479,58 @@ impl Layout<'_> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::diag::Diagnostic;
-    use crate::Device;
+/// The proposal for the child of a padding.
+fn deflate(proposal: Proposal, insets: Insets) -> Proposal {
+    let shrink = |p: Option<f32>, by: f32| p.map(|v| (v - by).max(0.0));
+    Proposal {
+        w: shrink(proposal.w, insets.leading + insets.trailing),
+        h: shrink(proposal.h, insets.top + insets.bottom),
+    }
+}
 
-    fn text_node(content: &str) -> Node {
-        Node {
-            kind: NodeKind::Text {
-                content: content.to_string(),
-            },
-            span: Span { line: 3, col: 9 },
+/// `value` limited to the bounds that exist; `min <= max` is guaranteed.
+fn clamp(mut value: f32, min: Option<f32>, max: Option<f32>) -> f32 {
+    if let Some(min) = min {
+        value = value.max(min);
+    }
+    if let Some(max) = max {
+        value = value.min(max);
+    }
+    value
+}
+
+/// The proposal for the child of a frame, one dimension.
+fn child_length(dim: FrameDim, proposed: Option<f32>) -> Option<f32> {
+    match dim {
+        FrameDim::Fixed(length) => Some(length),
+        FrameDim::Flexible { min, ideal, max } => proposed.or(ideal).map(|v| clamp(v, min, max)),
+    }
+}
+
+fn frame_proposal(width: FrameDim, height: FrameDim, proposal: Proposal) -> Proposal {
+    Proposal {
+        w: child_length(width, proposal.w),
+        h: child_length(height, proposal.h),
+    }
+}
+
+/// The size of a frame in one dimension (memo R5).
+fn frame_length(dim: FrameDim, proposed: Option<f32>, child: f32) -> f32 {
+    let target = child_length(dim, proposed);
+    match dim {
+        FrameDim::Fixed(length) => length,
+        FrameDim::Flexible { min, ideal, max } => {
+            if let (None, Some(_), Some(target)) = (proposed, ideal, target) {
+                return target;
+            }
+            let mut length = child;
+            if let Some(min) = min {
+                length = min.max(target.map_or(length, |t| length.min(t)));
+            }
+            if let Some(max) = max {
+                length = max.min(target.map_or(length, |t| length.max(t)));
+            }
+            length
         }
-    }
-
-    fn layout(node: &Node, device: Device) -> (LayoutNode, Vec<Diagnostic>) {
-        let mut text = TextSystem::new().unwrap();
-        let mut diags = Diagnostics::new("t.swift");
-        let result = layout_root(node, &device.info(), &mut text, &mut diags).unwrap();
-        (result, diags.into_vec())
-    }
-
-    fn assert_close(a: f32, b: f32) {
-        assert!((a - b).abs() < 0.01, "{a} != {b}");
-    }
-
-    #[test]
-    fn root_is_centered_in_the_safe_area() {
-        for (device, mid_x, mid_y) in [
-            (Device::Iphone16, 196.5, 59.0 + 759.0 / 2.0),
-            (Device::IphoneSe, 187.5, 20.0 + 647.0 / 2.0),
-        ] {
-            let (node, diags) = layout(&text_node("Merhaba"), device);
-            assert!(diags.is_empty());
-            assert_eq!((node.kind, node.line), ("Text", 3));
-            assert_close(node.frame.x + node.frame.w / 2.0, mid_x);
-            assert_close(node.frame.y + node.frame.h / 2.0, mid_y);
-        }
-    }
-
-    #[test]
-    fn long_text_wraps_within_the_safe_width() {
-        let (one, _) = layout(&text_node("Merhaba"), Device::Iphone16);
-        let (many, _) = layout(&text_node(&"Merhaba ".repeat(12)), Device::Iphone16);
-        assert!(many.frame.w <= 393.0);
-        assert!(many.frame.h > one.frame.h * 1.5);
-        let Content::Text { block, .. } = &many.content else {
-            panic!("expected text");
-        };
-        assert_close(block.height, many.frame.h);
-    }
-
-    #[test]
-    fn text_without_a_width_proposal_stays_on_one_line() {
-        let mut text = TextSystem::new().unwrap();
-        let mut diags = Diagnostics::new("t.swift");
-        let mut layout = Layout {
-            text: &mut text,
-            diags: &mut diags,
-        };
-        let node = text_node(&"Merhaba ".repeat(30));
-        let ideal = Proposal { w: None, h: None };
-        let size = layout
-            .size_that_fits(&node, ideal, &Env::default())
-            .unwrap();
-        assert!(size.w > 393.0);
-        assert!(size.h < 21.0);
-    }
-
-    #[test]
-    fn placeholder_pads_its_label() {
-        let node = Node {
-            kind: NodeKind::Placeholder {
-                name: "Image".to_string(),
-            },
-            span: Span { line: 1, col: 1 },
-        };
-        let (placed, _) = layout(&node, Device::Iphone16);
-        let Content::Placeholder { label } = &placed.content else {
-            panic!("expected placeholder");
-        };
-        assert_close(placed.frame.w, label.width + 16.0);
-        assert_close(placed.frame.h, label.height + 16.0);
-        assert_eq!(label.line_count, 1);
-    }
-
-    #[test]
-    fn overflow_and_missing_glyphs_are_diagnosed() {
-        let (_, diags) = layout(&text_node(&"a\n".repeat(60)), Device::IphoneSe);
-        assert_eq!(diags[0].code, "OI3002");
-        let (_, diags) = layout(&text_node("\u{6f22}"), Device::Iphone16);
-        assert_eq!(diags[0].code, "OI3001");
     }
 }

@@ -1,0 +1,248 @@
+{
+  "device": {
+    "name": "iphone-16",
+    "width_pt": 393,
+    "height_pt": 852,
+    "scale": 3
+  },
+  "root": {
+    "kind": "Padding",
+    "frame": {
+      "x": 0,
+      "y": 59,
+      "w": 393,
+      "h": 759
+    },
+    "line": 27,
+    "children": [
+      {
+        "kind": "VStack",
+        "frame": {
+          "x": 16,
+          "y": 59,
+          "w": 361,
+          "h": 759
+        },
+        "line": 5,
+        "children": [
+          {
+            "kind": "HStack",
+            "frame": {
+              "x": 16,
+              "y": 59,
+              "w": 361,
+              "h": 20.667
+            },
+            "line": 6,
+            "children": [
+              {
+                "kind": "Text",
+                "frame": {
+                  "x": 16,
+                  "y": 59,
+                  "w": 64.333,
+                  "h": 20.667
+                },
+                "line": 7,
+                "children": []
+              },
+              {
+                "kind": "Spacer",
+                "frame": {
+                  "x": 80.333,
+                  "y": 69.333,
+                  "w": 237.667,
+                  "h": 0
+                },
+                "line": 8,
+                "children": []
+              },
+              {
+                "kind": "Text",
+                "frame": {
+                  "x": 318,
+                  "y": 59,
+                  "w": 59,
+                  "h": 20.667
+                },
+                "line": 9,
+                "children": []
+              }
+            ]
+          },
+          {
+            "kind": "HStack",
+            "frame": {
+              "x": 16,
+              "y": 103.667,
+              "w": 361,
+              "h": 90
+            },
+            "line": 11,
+            "children": [
+              {
+                "kind": "Frame",
+                "frame": {
+                  "x": 16,
+                  "y": 103.667,
+                  "w": 60,
+                  "h": 90
+                },
+                "line": 14,
+                "children": [
+                  {
+                    "kind": "Rectangle",
+                    "frame": {
+                      "x": 16,
+                      "y": 103.667,
+                      "w": 60,
+                      "h": 90
+                    },
+                    "line": 12,
+                    "children": []
+                  }
+                ]
+              },
+              {
+                "kind": "Text",
+                "frame": {
+                  "x": 88,
+                  "y": 103.667,
+                  "w": 225.667,
+                  "h": 41.333
+                },
+                "line": 15,
+                "children": []
+              },
+              {
+                "kind": "Spacer",
+                "frame": {
+                  "x": 325.667,
+                  "y": 103.667,
+                  "w": 51.333,
+                  "h": 0
+                },
+                "line": 16,
+                "children": []
+              }
+            ]
+          },
+          {
+            "kind": "HStack",
+            "frame": {
+              "x": 16,
+              "y": 217.667,
+              "w": 361,
+              "h": 100
+            },
+            "line": 18,
+            "children": [
+              {
+                "kind": "Frame",
+                "frame": {
+                  "x": 16,
+                  "y": 277.667,
+                  "w": 40,
+                  "h": 40
+                },
+                "line": 19,
+                "children": [
+                  {
+                    "kind": "Color",
+                    "frame": {
+                      "x": 16,
+                      "y": 277.667,
+                      "w": 40,
+                      "h": 40
+                    },
+                    "line": 19,
+                    "children": []
+                  }
+                ]
+              },
+              {
+                "kind": "Spacer",
+                "frame": {
+                  "x": 56,
+                  "y": 317.667,
+                  "w": 120.667,
+                  "h": 0
+                },
+                "line": 20,
+                "children": []
+              },
+              {
+                "kind": "Frame",
+                "frame": {
+                  "x": 176.667,
+                  "y": 247.667,
+                  "w": 40,
+                  "h": 70
+                },
+                "line": 21,
+                "children": [
+                  {
+                    "kind": "Color",
+                    "frame": {
+                      "x": 176.667,
+                      "y": 247.667,
+                      "w": 40,
+                      "h": 70
+                    },
+                    "line": 21,
+                    "children": []
+                  }
+                ]
+              },
+              {
+                "kind": "Spacer",
+                "frame": {
+                  "x": 216.667,
+                  "y": 317.667,
+                  "w": 120.333,
+                  "h": 0
+                },
+                "line": 22,
+                "children": []
+              },
+              {
+                "kind": "Frame",
+                "frame": {
+                  "x": 337,
+                  "y": 217.667,
+                  "w": 40,
+                  "h": 100
+                },
+                "line": 23,
+                "children": [
+                  {
+                    "kind": "Color",
+                    "frame": {
+                      "x": 337,
+                      "y": 217.667,
+                      "w": 40,
+                      "h": 100
+                    },
+                    "line": 23,
+                    "children": []
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "kind": "Spacer",
+            "frame": {
+              "x": 196.667,
+              "y": 341.667,
+              "w": 0,
+              "h": 476.333
+            },
+            "line": 25,
+            "children": []
+          }
+        ]
+      }
+    ]
+  }
+}

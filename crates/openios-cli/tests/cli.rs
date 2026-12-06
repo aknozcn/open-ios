@@ -127,17 +127,85 @@ fn preview_missing_file_fails() {
 
 #[test]
 fn unimplemented_flags_are_rejected() {
-    for (name, extra) in [
-        ("json", &["--json"][..]),
-        ("dump", &["--dump-layout", "layout.json"][..]),
-        ("watch", &["--watch"][..]),
-    ] {
+    for (name, extra) in [("json", &["--json"][..]), ("watch", &["--watch"][..])] {
         let (out, png) = preview(name, HELLO, extra);
         assert_eq!(out.status.code(), Some(1), "{name}");
         assert!(out.stdout.is_empty());
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(stderr.contains(&format!("{} is not implemented yet", extra[0])));
         assert!(!png.exists(), "{name}");
+    }
+}
+
+#[test]
+fn dump_layout_writes_the_spec_shape() {
+    let dir = scratch("dump-shape");
+    let layout = dir.join("layout.json");
+    let extra = ["--dump-layout", layout.to_str().expect("utf-8 path")];
+    let (out, png) = preview("dump", HELLO, &extra);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(png.exists());
+    let json = read_json(&layout);
+    assert_eq!(
+        json["device"],
+        serde_json::json!({ "name": "iphone-16", "width_pt": 393, "height_pt": 852, "scale": 3 })
+    );
+    let root = &json["root"];
+    assert_eq!(root.as_object().map(|o| o.len()), Some(4));
+    assert_eq!(root["kind"], "Text");
+    assert_eq!(root["line"], 3);
+    assert_eq!(root["children"], serde_json::json!([]));
+    assert_eq!(root["frame"].as_object().map(|o| o.len()), Some(4));
+    for key in ["x", "y", "w", "h"] {
+        assert!(root["frame"][key].is_number(), "{key}");
+    }
+}
+
+#[test]
+fn dump_layout_into_a_missing_directory_fails() {
+    let extra = ["--dump-layout", "no-such-dir/layout.json"];
+    let (out, _) = preview("dump-error", HELLO, &extra);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("cannot write"));
+}
+
+fn read_json(path: &Path) -> serde_json::Value {
+    let bytes = std::fs::read(path).expect("read JSON");
+    serde_json::from_slice(&bytes).expect("invalid JSON")
+}
+
+/// Layout snapshots (spec §10). `OPENIOS_BLESS=1` rewrites them.
+#[test]
+fn fixture_layouts_match() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    for name in [
+        "02-vstack-colors",
+        "03-hstack-spacer",
+        "08-background-overlay",
+        "11-card",
+    ] {
+        let dir = scratch(&format!("layout-{name}"));
+        let source = fixtures.join(format!("{name}.swift"));
+        let (png, actual) = (dir.join("out.png"), dir.join("layout.json"));
+        let out = openios(&[
+            "preview",
+            source.to_str().expect("utf-8 path"),
+            "-o",
+            png.to_str().expect("utf-8 path"),
+            "--dump-layout",
+            actual.to_str().expect("utf-8 path"),
+        ]);
+        assert_eq!(out.status.code(), Some(0), "{name}");
+        let expected = fixtures.join(format!("{name}.layout.json"));
+        if std::env::var_os("OPENIOS_BLESS").is_some_and(|v| v == "1") {
+            std::fs::copy(&actual, &expected).expect("bless");
+        }
+        assert_eq!(
+            read_json(&actual),
+            read_json(&expected),
+            "{name}: see {}",
+            actual.display()
+        );
     }
 }
 

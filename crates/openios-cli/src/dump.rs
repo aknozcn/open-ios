@@ -1,0 +1,87 @@
+//! `--dump-layout` JSON (spec §2).
+
+use openios_preview::{DeviceInfo, LayoutNode};
+use serde::Serialize;
+use serde_json::Number;
+
+#[derive(Serialize)]
+struct Dump {
+    device: Device,
+    root: Node,
+}
+
+#[derive(Serialize)]
+struct Device {
+    name: &'static str,
+    width_pt: u32,
+    height_pt: u32,
+    scale: u32,
+}
+
+#[derive(Serialize)]
+struct Node {
+    kind: &'static str,
+    frame: Frame,
+    line: u32,
+    children: Vec<Node>,
+}
+
+#[derive(Serialize)]
+struct Frame {
+    x: Number,
+    y: Number,
+    w: Number,
+    h: Number,
+}
+
+/// A length rounded to a thousandth of a point; whole numbers have no fraction.
+fn number(value: f32) -> Number {
+    let rounded = (f64::from(value) * 1000.0).round() / 1000.0;
+    if rounded.fract() == 0.0 {
+        // Layout keeps every length finite and far inside the `i64` range.
+        Number::from(rounded as i64)
+    } else {
+        Number::from_f64(rounded).unwrap_or_else(|| Number::from(0))
+    }
+}
+
+fn node(layout: &LayoutNode) -> Node {
+    let frame = layout.frame;
+    Node {
+        kind: layout.kind,
+        frame: Frame {
+            x: number(frame.x),
+            y: number(frame.y),
+            w: number(frame.w),
+            h: number(frame.h),
+        },
+        line: layout.line,
+        children: layout.children.iter().map(node).collect(),
+    }
+}
+
+/// The layout file for `root` on `device`, newline terminated.
+pub fn to_json(device: DeviceInfo, root: &LayoutNode) -> serde_json::Result<String> {
+    let dump = Dump {
+        device: Device {
+            name: device.name,
+            width_pt: device.width_pt,
+            height_pt: device.height_pt,
+            scale: device.scale,
+        },
+        root: node(root),
+    };
+    Ok(serde_json::to_string_pretty(&dump)? + "\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_are_short() {
+        assert_eq!(number(393.0).to_string(), "393");
+        assert_eq!(number(-50.0).to_string(), "-50");
+        assert_eq!(number(590.0 / 3.0).to_string(), "196.667");
+    }
+}

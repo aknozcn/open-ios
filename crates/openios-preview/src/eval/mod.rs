@@ -1,9 +1,14 @@
 //! Syntax tree → [`Node`] tree, evaluating literals only (spec §5).
 
+mod literal;
+mod modifiers;
+
 use tree_sitter::{Node as Syntax, Tree};
 
 use crate::diag::{self, Diagnostics};
-use crate::ir::{Node, NodeKind, Span};
+use crate::ir::{Alignment, Axis, Node, NodeKind, ShapeKind, Span};
+use crate::style::Color;
+use literal::{member_of, MAX_DIMENSION};
 
 /// The evaluated body of one view struct.
 #[derive(Debug)]
@@ -119,6 +124,14 @@ fn placeholder(name: &str, span: Span) -> Node {
         },
         span,
     }
+}
+
+/// The arguments of one call.
+struct Arguments<'a, 't> {
+    /// Parenthesized arguments as (label, value).
+    values: Vec<(Option<&'a str>, Syntax<'t>)>,
+    /// The trailing closure.
+    closure: Option<Syntax<'t>>,
 }
 
 struct Evaluator<'a> {
@@ -300,32 +313,89 @@ impl<'a> Evaluator<'a> {
                                     break self.unsupported_expression(callee);
                                 }
                             }
-                            modifiers.push(member);
+                            modifiers.push((member, Some(suffix)));
                             node = target;
                         }
                         _ => break self.unsupported_expression(node),
                     }
                 }
-                "navigation_expression" => match navigation(node) {
-                    Some((target, member)) if target.kind() == "call_expression" => {
-                        modifiers.push(member);
-                        node = target;
+                "navigation_expression" => {
+                    if let Some(color) = self.color_view(node) {
+                        break color;
                     }
-                    _ => break self.unsupported_expression(node),
-                },
+                    match navigation(node) {
+                        // A modifier written without an argument list.
+                        Some((target, member)) if target.kind() == "call_expression" => {
+                            modifiers.push((member, None));
+                            node = target;
+                        }
+                        _ => break self.unsupported_expression(node),
+                    }
+                }
                 _ => break self.unsupported_expression(node),
             }
         };
-        for member in modifiers.into_iter().rev() {
-            let span = self.span(member);
-            let name = self.member_name(member);
-            self.diags.warning(
-                diag::UNSUPPORTED_MODIFIER,
-                span,
-                format!("unsupported modifier '.{name}' (ignored)"),
-            );
+        modifiers
+            .into_iter()
+            .rev()
+            .fold(base, |view, (member, suffix)| {
+                self.modify(view, member, suffix)
+            })
+    }
+
+    /// `Color.red` used as a view.
+    fn color_view(&self, node: Syntax) -> Option<Node> {
+        let text = self.text(node);
+        if text.starts_with('.') {
+            return None;
         }
-        base
+        let color = Color::named(member_of(text, &["Color"])?)?;
+        Some(Node {
+            kind: NodeKind::Color(color),
+            span: self.span(node),
+        })
+    }
+
+    /// The contents of a `call_suffix`; `None` for forms we do not read.
+    fn arguments<'t>(&self, suffix: Syntax<'t>) -> Option<Arguments<'a, 't>> {
+        let mut arguments = Arguments {
+            values: Vec::new(),
+            closure: None,
+        };
+        for part in named_children(suffix) {
+            match part.kind() {
+                "value_arguments" if self.text(part).starts_with('(') => {
+                    for argument in named_children(part) {
+                        let label = argument
+                            .child_by_field_name("name")
+                            .map(|label| self.text(label));
+                        let value = argument.child_by_field_name("value")?;
+                        if named_children(argument).len() != 1 + usize::from(label.is_some()) {
+                            return None;
+                        }
+                        arguments.values.push((label, value));
+                    }
+                }
+                "lambda_literal" if arguments.closure.is_none() => arguments.closure = Some(part),
+                _ => return None,
+            }
+        }
+        Some(arguments)
+    }
+
+    /// The child views of a `{ ... }` view builder; `None` if it takes
+    /// parameters or has any other form.
+    fn closure(&mut self, lambda: Syntax) -> Option<Vec<Node>> {
+        let mut views = Vec::new();
+        for part in named_children(lambda) {
+            if part.kind() != "statements" {
+                return None;
+            }
+            for statement in named_children(part) {
+                views.extend(self.statement(statement));
+            }
+        }
+        Some(views)
     }
 
     fn member_name(&self, member: Syntax) -> &'a str {
@@ -348,10 +418,155 @@ impl<'a> Evaluator<'a> {
     }
 
     fn constructor(&mut self, call: Syntax, name: &str, suffix: Syntax) -> Node {
-        if name != "Text" {
-            return self.unsupported_view(call, name);
-        }
         let span = self.span(call);
+        let kind = match name {
+            "Text" => return self.text_view(span, suffix),
+            "VStack" | "HStack" | "ZStack" => self.stack(name, span, suffix),
+            "Spacer" => self.spacer(span, suffix),
+            "Rectangle" | "RoundedRectangle" | "Circle" | "Capsule" => {
+                self.shape(name, span, suffix)
+            }
+            "Color" => self.rgb(suffix).map(NodeKind::Color),
+            _ => return self.unsupported_view(call, name),
+        };
+        match kind {
+            Some(kind) => Node { kind, span },
+            None => {
+                self.diags.warning(
+                    diag::UNSUPPORTED_ARGUMENT,
+                    span,
+                    format!("unsupported arguments to '{name}'"),
+                );
+                placeholder(name, span)
+            }
+        }
+    }
+
+    fn stack(&mut self, name: &str, span: Span, suffix: Syntax) -> Option<NodeKind> {
+        let arguments = self.arguments(suffix)?;
+        let lambda = arguments.closure?;
+        let axis = match name {
+            "VStack" => Some(Axis::Vertical),
+            "HStack" => Some(Axis::Horizontal),
+            _ => None,
+        };
+        let mut alignment = Alignment::CENTER;
+        let mut spacing = None;
+        let mut baseline = false;
+        for &(label, value) in &arguments.values {
+            match (label?, axis) {
+                ("alignment", None) => alignment = self.alignment_value(value)?,
+                ("alignment", Some(Axis::Vertical)) => {
+                    alignment.x = match member_of(self.text(value), &["HorizontalAlignment"])? {
+                        "leading" => 0.0,
+                        "center" => 0.5,
+                        "trailing" => 1.0,
+                        _ => return None,
+                    };
+                }
+                ("alignment", Some(Axis::Horizontal)) => {
+                    alignment.y = match member_of(self.text(value), &["VerticalAlignment"])? {
+                        "top" => 0.0,
+                        "center" => 0.5,
+                        "bottom" => 1.0,
+                        "firstTextBaseline" | "lastTextBaseline" => {
+                            baseline = true;
+                            0.5
+                        }
+                        _ => return None,
+                    };
+                }
+                ("spacing", Some(_)) => {
+                    spacing = self.optional_number(value)?;
+                    if spacing.is_some_and(|s| !(-MAX_DIMENSION..=MAX_DIMENSION).contains(&s)) {
+                        return None;
+                    }
+                }
+                _ => return None,
+            }
+        }
+        if baseline {
+            self.diags.warning(
+                diag::UNSUPPORTED_ARGUMENT,
+                span,
+                "baseline alignment is unsupported (using .center)",
+            );
+        }
+        let children = self.closure(lambda)?;
+        Some(match axis {
+            Some(axis) => NodeKind::Stack {
+                axis,
+                spacing,
+                alignment,
+                children,
+            },
+            None => NodeKind::ZStack {
+                alignment,
+                children,
+            },
+        })
+    }
+
+    fn spacer(&mut self, span: Span, suffix: Syntax) -> Option<NodeKind> {
+        let arguments = self.arguments(suffix)?;
+        if arguments.closure.is_some() {
+            return None;
+        }
+        let mut min_length = match arguments.values[..] {
+            [] => None,
+            [(Some("minLength"), value)] => self.optional_number(value)?,
+            _ => return None,
+        };
+        if let Some(m) = min_length.filter(|m| !(0.0..=MAX_DIMENSION).contains(m)) {
+            self.diags.warning(
+                diag::INVALID_DIMENSION,
+                span,
+                format!("invalid 'minLength: {m}' (ignored)"),
+            );
+            min_length = None;
+        }
+        Some(NodeKind::Spacer { min_length })
+    }
+
+    fn shape(&mut self, name: &str, span: Span, suffix: Syntax) -> Option<NodeKind> {
+        let arguments = self.arguments(suffix)?;
+        if arguments.closure.is_some() {
+            return None;
+        }
+        let shape = match (name, &arguments.values[..]) {
+            ("Rectangle", []) => ShapeKind::Rectangle,
+            ("Circle", []) => ShapeKind::Circle,
+            ("Capsule", []) => ShapeKind::Capsule,
+            ("Capsule", &[(Some("style"), style)]) => {
+                self.corner_style(style, span)?;
+                ShapeKind::Capsule
+            }
+            ("RoundedRectangle", &[(Some("cornerRadius"), radius)]) => {
+                self.rounded_rectangle(radius, span)?
+            }
+            ("RoundedRectangle", &[(Some("cornerRadius"), radius), (Some("style"), style)]) => {
+                self.corner_style(style, span)?;
+                self.rounded_rectangle(radius, span)?
+            }
+            _ => return None,
+        };
+        Some(NodeKind::Shape { shape, fill: None })
+    }
+
+    fn rounded_rectangle(&mut self, radius: Syntax, span: Span) -> Option<ShapeKind> {
+        let mut radius = self.number(radius)?;
+        if radius.is_nan() || radius < 0.0 {
+            self.diags.warning(
+                diag::INVALID_DIMENSION,
+                span,
+                format!("invalid corner radius {radius} (using 0)"),
+            );
+            radius = 0.0;
+        }
+        Some(ShapeKind::RoundedRectangle { radius })
+    }
+
+    fn text_view(&mut self, span: Span, suffix: Syntax) -> Node {
         match self.string_argument(suffix) {
             Ok(content) => {
                 if looks_like_markdown(&content) {
@@ -412,6 +627,7 @@ impl<'a> Evaluator<'a> {
 mod tests {
     use super::*;
     use crate::diag::Diagnostic;
+    use crate::ir::{FrameDim, Insets, Modifier};
 
     fn eval(source: &str, wanted: Option<&str>) -> (Option<View>, Vec<Diagnostic>) {
         let tree = crate::parse::parse(source).unwrap();
@@ -485,8 +701,8 @@ mod tests {
     #[test]
     fn unsupported_views_become_placeholders() {
         for (body, name) in [
-            ("VStack { Text(\"a\") }", "VStack"),
-            ("Color.red", "Color.red"),
+            ("List { Text(\"a\") }", "List"),
+            ("Color.chartreuse", "Color.chartreuse"),
             ("Color.random()", "Color.random"),
             ("title", "title"),
             ("if true { Text(\"a\") }", "if"),
@@ -505,8 +721,208 @@ mod tests {
         assert_eq!(kind, text("a"));
         assert_eq!(diags, [("OI2002", 4, 3), ("OI2002", 5, 3)]);
         let (kind, diags) = eval_body("Color.red.opacity(0.5)");
-        assert_eq!(kind, boxed("Color.red"));
-        assert_eq!(diags.len(), 2);
+        assert_eq!(kind, NodeKind::Color(Color::named("red").unwrap()));
+        assert_eq!(diags, [("OI2002", 3, 10)]);
+    }
+
+    /// The modifier of a node evaluated without diagnostics.
+    fn modifier(body: &str) -> Modifier {
+        let (kind, diags) = eval_body(body);
+        assert!(diags.is_empty(), "{body}: {diags:?}");
+        let NodeKind::Modified { modifier, .. } = kind else {
+            panic!("{body}: {kind:?}");
+        };
+        modifier
+    }
+
+    fn insets(top: f32, leading: f32, bottom: f32, trailing: f32) -> Modifier {
+        Modifier::Padding(Insets {
+            top,
+            leading,
+            bottom,
+            trailing,
+        })
+    }
+
+    #[test]
+    fn evaluates_every_padding_form() {
+        for (arguments, expected) in [
+            ("", insets(16.0, 16.0, 16.0, 16.0)),
+            ("8", insets(8.0, 8.0, 8.0, 8.0)),
+            ("-4.5", insets(-4.5, -4.5, -4.5, -4.5)),
+            (".horizontal", insets(0.0, 16.0, 0.0, 16.0)),
+            ("Edge.Set.vertical, 3", insets(3.0, 0.0, 3.0, 0.0)),
+            ("[.top, .trailing], 5", insets(5.0, 0.0, 0.0, 5.0)),
+            (".bottom, nil", insets(0.0, 0.0, 16.0, 0.0)),
+            (
+                "EdgeInsets(top: 1, leading: 2, bottom: 3, trailing: 4)",
+                insets(1.0, 2.0, 3.0, 4.0),
+            ),
+        ] {
+            let body = format!("Text(\"a\").padding({arguments})");
+            assert_eq!(modifier(&body), expected, "{body}");
+        }
+        let (_, diags) = eval_body("Circle().padding(.infinity)");
+        assert_eq!(diags, [("OI3003", 3, 9)]);
+    }
+
+    #[test]
+    fn evaluates_frames_and_sanitizes_them() {
+        assert_eq!(
+            modifier("Circle().frame(width: 10, alignment: .top)"),
+            Modifier::Frame {
+                width: FrameDim::Fixed(10.0),
+                height: FrameDim::UNSET,
+                alignment: Alignment { x: 0.5, y: 0.0 },
+            }
+        );
+        let unbounded = Modifier::Frame {
+            width: FrameDim::Flexible {
+                min: None,
+                ideal: None,
+                max: Some(f32::INFINITY),
+            },
+            height: FrameDim::UNSET,
+            alignment: Alignment::CENTER,
+        };
+        for body in [
+            "Circle().frame(width: .infinity)",
+            "Circle().frame(maxWidth: .infinity, minHeight: -1)",
+            "Circle().frame(maxWidth: .infinity, idealHeight: .infinity)",
+            "Circle().frame(maxWidth: .infinity, maxHeight: .nan)",
+        ] {
+            let (kind, diags) = eval_body(body);
+            assert_eq!(diags, [("OI3003", 3, 9)], "{body}");
+            let NodeKind::Modified { modifier, .. } = kind else {
+                panic!("{body}");
+            };
+            assert_eq!(modifier, unbounded, "{body}");
+        }
+        let (_, diags) = eval_body("Circle().frame(minWidth: 9, maxWidth: 1)");
+        assert_eq!(diags, [("OI3003", 3, 9)]);
+    }
+
+    #[test]
+    fn unsupported_modifier_arguments_are_ignored_with_a_warning() {
+        for modifier in [
+            ".padding(gap)",
+            ".padding(.horizontal, gap)",
+            ".frame()",
+            ".frame(width: w)",
+            ".frame(width: 1, maxHeight: 2)",
+            ".frame(depth: 1)",
+            ".background(.thinMaterial)",
+            ".background(.blue, in: Circle())",
+            ".overlay { x in Circle() }",
+            ".foregroundColor(theme)",
+            ".foregroundStyle(.red, .blue)",
+            ".fill(gradient)",
+        ] {
+            let (kind, diags) = eval_body(&format!("Circle()\n{modifier}"));
+            assert!(matches!(kind, NodeKind::Shape { .. }), "{modifier}");
+            assert_eq!(diags, [("OI2003", 4, 1)], "{modifier}");
+        }
+    }
+
+    #[test]
+    fn evaluates_shapes_and_fill() {
+        let (kind, diags) = eval_body("Circle().fill(Color(red: 1, green: 0.5, blue: -1))");
+        assert!(diags.is_empty());
+        let expected = NodeKind::Shape {
+            shape: ShapeKind::Circle,
+            fill: Some(Color::rgb(255, 128, 0)),
+        };
+        assert_eq!(kind, expected);
+        let rounded = |radius| NodeKind::Shape {
+            shape: ShapeKind::RoundedRectangle { radius },
+            fill: None,
+        };
+        assert_eq!(
+            eval_body("RoundedRectangle(cornerRadius: 9, style: .circular)"),
+            (rounded(9.0), vec![])
+        );
+        assert_eq!(
+            eval_body("RoundedRectangle(cornerRadius: 9, style: .continuous)"),
+            (rounded(9.0), vec![("OI2003", 3, 1)])
+        );
+        assert_eq!(
+            eval_body("RoundedRectangle(cornerRadius: -1)"),
+            (rounded(0.0), vec![("OI3003", 3, 1)])
+        );
+        for body in ["Text(\"a\").fill(.red)", "Circle().padding().fill(.red)"] {
+            assert_eq!(eval_body(body).1[0].0, "OI2002", "{body}");
+        }
+    }
+
+    #[test]
+    fn only_a_color_argument_without_alignment_bleeds() {
+        for (suffix, expected) in [
+            (".background(.red)", true),
+            (".background(Color.red)", true),
+            (".overlay(Color(red: 0, green: 0, blue: 0))", true),
+            (".background(.red, alignment: .top)", false),
+            (".background { Color.red }", false),
+            (".background(Circle())", false),
+        ] {
+            let (Modifier::Background(d) | Modifier::Overlay(d)) =
+                modifier(&format!("Text(\"a\"){suffix}"))
+            else {
+                panic!("{suffix}");
+            };
+            assert_eq!(d.bleeds, expected, "{suffix}");
+        }
+        let Modifier::Overlay(d) =
+            modifier("Text(\"a\").overlay(alignment: .top) { Circle()\n Capsule() }")
+        else {
+            panic!("expected an overlay");
+        };
+        assert!(matches!(d.view.kind, NodeKind::ZStack { .. }));
+        assert_eq!(d.alignment, Alignment { x: 0.5, y: 0.0 });
+    }
+
+    #[test]
+    fn unsupported_content_inside_containers_is_diagnosed() {
+        let (kind, diags) =
+            eval_body("VStack {\nImage(\"a\")\nText(\"b\").bold()\nif x { Circle() }\n}");
+        let NodeKind::Stack { children, .. } = kind else {
+            panic!("expected a stack");
+        };
+        assert_eq!(children.len(), 3);
+        assert_eq!(
+            diags,
+            [("OI2001", 4, 1), ("OI2002", 5, 10), ("OI2001", 6, 1)]
+        );
+        let (_, diags) = eval_body("Circle().overlay(Image(\"a\"))");
+        assert_eq!(diags[0].0, "OI2001");
+    }
+
+    #[test]
+    fn stack_arguments_are_checked() {
+        let (kind, diags) = eval_body("HStack(alignment: .firstTextBaseline, spacing: 3) { }");
+        assert!(matches!(
+            kind,
+            NodeKind::Stack {
+                axis: Axis::Horizontal,
+                spacing: Some(s),
+                alignment: Alignment::CENTER,
+                ..
+            } if s == 3.0
+        ));
+        assert_eq!(diags, [("OI2003", 3, 1)]);
+        for body in [
+            "VStack(alignment: .top) { }",
+            "VStack(spacing: gap) { }",
+            "ZStack(spacing: 1) { }",
+            "VStack()",
+            "Spacer(width: 1)",
+            "Circle(size: 1)",
+            "RoundedRectangle()",
+            "Color(\"brand\")",
+        ] {
+            let (kind, diags) = eval_body(body);
+            assert!(matches!(kind, NodeKind::Placeholder { .. }), "{body}");
+            assert_eq!(diags, [("OI2003", 3, 1)], "{body}");
+        }
     }
 
     #[test]
