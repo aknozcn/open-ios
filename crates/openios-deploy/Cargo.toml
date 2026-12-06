@@ -8,6 +8,7 @@ description = "Signing and device install for OpenIOS (offline signing and check
 [dependencies]
 apple-codesign = { workspace = true }
 idevice = { workspace = true }
+tokio = { workspace = true }
 thiserror = { workspace = true }
 plist = { workspace = true }
 sha2 = { workspace = true }
