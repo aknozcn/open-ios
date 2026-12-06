@@ -150,7 +150,7 @@ mod tests {
     fn maps_plain_boolean_and_list_keys() {
         let out = run(&[
             ("NSCameraUsageDescription", "Camera for scanning"),
-            ("CFBundleDisplayName", "Cue"),
+            ("CFBundleDisplayName", "Sample"),
             ("ITSAppUsesNonExemptEncryption", "NO"),
             ("UIApplicationSupportsIndirectInputEvents", "YES"),
             (
@@ -171,7 +171,7 @@ mod tests {
             text("NSCameraUsageDescription").as_deref(),
             Some("Camera for scanning")
         );
-        assert_eq!(text("CFBundleDisplayName").as_deref(), Some("Cue"));
+        assert_eq!(text("CFBundleDisplayName").as_deref(), Some("Sample"));
         assert_eq!(
             text("UIStatusBarStyle").as_deref(),
             Some("UIStatusBarStyleLightContent")
