@@ -44,15 +44,15 @@ OpeniOS ships no Apple software. You provide Apple's SDK yourself, from your own
 
 | Command | What it does |
 |---|---|
-| `openios build` | Compiles SwiftUI sources, a SwiftPM package or an Xcode project into an iPhone arm64 executable, `.app` or `.ipa`. |
-| `openios run` | Builds, signs, installs and starts an app on a USB-connected iPhone in one step. |
-| `openios sign` | Signs an app with an Apple development certificate, creating or reusing the certificate, App ID and provisioning profile through the App Store Connect API. |
-| `openios install` | Installs a signed `.ipa` on a USB-connected iPhone. |
-| `openios devices` | Lists connected iPhones (read-only). |
-| `openios live` | Opens a window that follows a project folder: an instant preview on every save and, with `--run`, the real app running in the simulator. |
-| `openios preview` | Renders a SwiftUI file to an **approximate** PNG, with an optional layout dump and watch mode. |
-| `openios mcp` | Runs a stdio MCP server so AI agents can render previews and read a running simulator session. |
-| `openios doctor` | Checks the local installation. |
+| <code>openios&nbsp;build</code> | Compiles SwiftUI sources, a SwiftPM package or an Xcode project into an iPhone arm64 executable, `.app` or `.ipa`. |
+| <code>openios&nbsp;run</code> | Builds, signs, installs and starts an app on a USB-connected iPhone in one step. |
+| <code>openios&nbsp;sign</code> | Signs an app with an Apple development certificate, creating or reusing the certificate, App ID and provisioning profile through the App Store Connect API. |
+| <code>openios&nbsp;install</code> | Installs a signed `.ipa` on a USB-connected iPhone. |
+| <code>openios&nbsp;devices</code> | Lists connected iPhones (read-only). |
+| <code>openios&nbsp;live</code> | Runs your app in the simulator (`--run`), or shows an instant preview, in a window that refreshes on every save. |
+| <code>openios&nbsp;preview</code> | Renders a SwiftUI file to an **approximate** PNG, with an optional layout dump and watch mode. |
+| <code>openios&nbsp;mcp</code> | Runs a stdio MCP server so AI agents can render previews and read a running simulator session. |
+| <code>openios&nbsp;doctor</code> | Checks the local installation. |
 
 Highlights:
 
