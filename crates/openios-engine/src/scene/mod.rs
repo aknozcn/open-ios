@@ -237,7 +237,79 @@ pub enum Kind {
     /// The pill of a `Stepper` with its minus and plus glyphs, 94 x 32 points.
     /// Children: none.
     Stepper,
+    /// One section of a `List` or `Form`: the engine draws the header and
+    /// footer text slots, the card (or full-width rows), and a hairline between
+    /// the rows. `style` is a [`list_style`]. A child that is a button takes
+    /// its whole row as its tap target. Children: `[header?, footer?, rows...]`.
+    ListSection {
+        style: u8,
+        header: bool,
+        footer: bool,
+        dark: bool,
+    },
+    /// A segmented control (`Picker` with `.segmented`): the track and the
+    /// thumb under segment `selected`; the segments are equally wide. Children:
+    /// one button per segment, wrapping its label.
+    Segmented { selected: u32, dark: bool },
+    /// A popup menu (a menu-style `Picker` or a `Menu`) over the whole screen,
+    /// anchored to the node `anchor` (a node of `base`). The card is placed
+    /// under the anchor, or above it when there is no room; a tap outside it
+    /// hits the node itself (to close the menu). Children: `[base, items...]`,
+    /// the items being buttons.
+    MenuPopup { anchor: NodeId, dark: bool },
+    /// A `TextField`, `SecureField` or `TextEditor`: the text (or the
+    /// placeholder while it is empty), and the caret when `focused`. `caret`
+    /// is the caret position in characters. `bordered` draws the
+    /// `.roundedBorder` look. Children: none; wrap it in a button to take taps.
+    TextInput {
+        text: String,
+        placeholder: String,
+        caret: u32,
+        focused: bool,
+        secure: bool,
+        multiline: bool,
+        bordered: bool,
+    },
+    /// The on-screen keyboard stand-in (an approximation, not Apple's): the
+    /// content above, shrunk by the keyboard's height, and the keyboard
+    /// drawn at the bottom of the screen. Children: `[content, keys...]`;
+    /// the keys are buttons wrapping [`Kind::KeyCap`], in this order: three
+    /// rows of 10, 9 and 7 character keys, shift, delete, then the mode key,
+    /// space and return ([`KEYBOARD_KEYS`] in all).
+    Keyboard { dark: bool },
+    /// One key of the keyboard: a character, or a special key
+    /// ([`key_special`]). `active` marks shift while it is on. Wrap it in a
+    /// button. Children: none.
+    KeyCap {
+        label: String,
+        special: u8,
+        active: bool,
+        dark: bool,
+    },
 }
+
+/// Values of `Kind::ListSection::style`.
+pub mod list_style {
+    /// `.plain`: full-width white rows.
+    pub const PLAIN: u8 = 0;
+    /// `.insetGrouped` (the default of `List` and `Form`): rounded cards.
+    pub const INSET_GROUPED: u8 = 1;
+    /// `.grouped`: full-width cards on the gray page.
+    pub const GROUPED: u8 = 2;
+}
+
+/// Values of `Kind::KeyCap::special`.
+pub mod key_special {
+    pub const CHARACTER: u8 = 0;
+    pub const SHIFT: u8 = 1;
+    pub const DELETE: u8 = 2;
+    pub const MODE: u8 = 3;
+    pub const SPACE: u8 = 4;
+    pub const RETURN: u8 = 5;
+}
+
+/// How many keys a `Kind::Keyboard` has as children after its content.
+pub const KEYBOARD_KEYS: usize = 31;
 
 /// Values of `Kind::Symbol::mode`.
 pub mod symbol_mode {
@@ -271,8 +343,13 @@ impl Kind {
                 leading, trailing, ..
             } => Some(1 + usize::from(*leading) + usize::from(*trailing)),
             Kind::Modal { .. } => Some(2),
-            Kind::TabView { .. } | Kind::Dialog { .. } => None,
-            Kind::NavBack { .. } | Kind::TabItem { .. } => Some(0),
+            Kind::TabView { .. }
+            | Kind::Dialog { .. }
+            | Kind::ListSection { .. }
+            | Kind::Segmented { .. }
+            | Kind::MenuPopup { .. }
+            | Kind::Keyboard { .. } => None,
+            Kind::NavBack { .. } | Kind::TabItem { .. } | Kind::KeyCap { .. } => Some(0),
             Kind::Modified(Modifier::Background { .. } | Modifier::Overlay { .. }) => Some(2),
             Kind::Modified(_) => Some(1),
             Kind::Text { .. }
@@ -285,6 +362,7 @@ impl Kind {
             | Kind::Switch { .. }
             | Kind::Slider { .. }
             | Kind::Progress { .. }
+            | Kind::TextInput { .. }
             | Kind::Stepper => Some(0),
         }
     }

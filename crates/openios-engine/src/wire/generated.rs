@@ -562,6 +562,44 @@ pub fn encode_kind(w: &mut Writer, v: &crate::scene::Kind) -> Result<(), WireErr
             w.bool(*f_message);
             w.bool(*f_cancel_last);
         }
+        crate::scene::Kind::ListSection { style: f_style, header: f_header, footer: f_footer, dark: f_dark } => {
+            w.u8(60);
+            w.u8(*f_style);
+            w.bool(*f_header);
+            w.bool(*f_footer);
+            w.bool(*f_dark);
+        }
+        crate::scene::Kind::Segmented { selected: f_selected, dark: f_dark } => {
+            w.u8(61);
+            w.u32(*f_selected);
+            w.bool(*f_dark);
+        }
+        crate::scene::Kind::MenuPopup { anchor: f_anchor, dark: f_dark } => {
+            w.u8(62);
+            w.u64(*f_anchor);
+            w.bool(*f_dark);
+        }
+        crate::scene::Kind::TextInput { text: f_text, placeholder: f_placeholder, caret: f_caret, focused: f_focused, secure: f_secure, multiline: f_multiline, bordered: f_bordered } => {
+            w.u8(63);
+            w.string(f_text)?;
+            w.string(f_placeholder)?;
+            w.u32(*f_caret);
+            w.bool(*f_focused);
+            w.bool(*f_secure);
+            w.bool(*f_multiline);
+            w.bool(*f_bordered);
+        }
+        crate::scene::Kind::Keyboard { dark: f_dark } => {
+            w.u8(64);
+            w.bool(*f_dark);
+        }
+        crate::scene::Kind::KeyCap { label: f_label, special: f_special, active: f_active, dark: f_dark } => {
+            w.u8(65);
+            w.string(f_label)?;
+            w.u8(*f_special);
+            w.bool(*f_active);
+            w.bool(*f_dark);
+        }
     }
     Ok(())
 }
@@ -595,6 +633,12 @@ pub fn decode_kind(r: &mut Reader) -> Result<crate::scene::Kind, WireError> {
         53 => crate::scene::Kind::TabItem { title: r.string()?, icon: if r.bool()? { Some(r.string()?) } else { None }, selected: r.bool()? },
         54 => crate::scene::Kind::Modal { style: decode_modal_style(r)?, detent: r.f32()?, dismiss: r.bool()? },
         55 => crate::scene::Kind::Dialog { action_sheet: r.bool()?, title: r.bool()?, message: r.bool()?, cancel_last: r.bool()? },
+        60 => crate::scene::Kind::ListSection { style: r.u8()?, header: r.bool()?, footer: r.bool()?, dark: r.bool()? },
+        61 => crate::scene::Kind::Segmented { selected: r.u32()?, dark: r.bool()? },
+        62 => crate::scene::Kind::MenuPopup { anchor: r.u64()?, dark: r.bool()? },
+        63 => crate::scene::Kind::TextInput { text: r.string()?, placeholder: r.string()?, caret: r.u32()?, focused: r.bool()?, secure: r.bool()?, multiline: r.bool()?, bordered: r.bool()? },
+        64 => crate::scene::Kind::Keyboard { dark: r.bool()? },
+        65 => crate::scene::Kind::KeyCap { label: r.string()?, special: r.u8()?, active: r.bool()?, dark: r.bool()? },
         tag => return Err(WireError::UnknownTag { ty: "Kind", tag }),
     })
 }

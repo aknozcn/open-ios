@@ -568,3 +568,62 @@ fn chrome_kinds_round_trip_with_their_wire_tags() {
         assert_eq!(kind_tag(kind.clone()), 50 + i as u8);
     }
 }
+
+#[test]
+fn form_kinds_round_trip_with_tags_60_to_65() {
+    let kinds = [
+        Kind::ListSection {
+            style: 1,
+            header: true,
+            footer: false,
+            dark: true,
+        },
+        Kind::Segmented {
+            selected: 2,
+            dark: false,
+        },
+        Kind::MenuPopup {
+            anchor: 77,
+            dark: true,
+        },
+        Kind::TextInput {
+            text: "h\u{e9}llo".into(),
+            placeholder: "Name".into(),
+            caret: 3,
+            focused: true,
+            secure: false,
+            multiline: true,
+            bordered: true,
+        },
+        Kind::Keyboard { dark: false },
+        Kind::KeyCap {
+            label: "q".into(),
+            special: 0,
+            active: true,
+            dark: false,
+        },
+    ];
+    let ops: Vec<Op> = kinds
+        .iter()
+        .enumerate()
+        .map(|(i, kind)| Op::Create(node(i as u64 + 1, kind.clone(), &[])))
+        .collect();
+    let original = Transaction { ops };
+    assert_eq!(decode(&encode(&original).unwrap()).unwrap(), original);
+    // The wire version did not change: the tags are additive.
+    assert_eq!(encode(&original).unwrap()[4..8], 1u32.to_le_bytes());
+    let kind_tag = |kind: Kind| {
+        encode(&Transaction {
+            ops: vec![Op::SetProps {
+                id: 1,
+                kind,
+                span: SPAN,
+                view_name: None,
+            }],
+        })
+        .unwrap()[12 + 1 + 8]
+    };
+    for (i, kind) in kinds.iter().enumerate() {
+        assert_eq!(kind_tag(kind.clone()), 60 + i as u8);
+    }
+}

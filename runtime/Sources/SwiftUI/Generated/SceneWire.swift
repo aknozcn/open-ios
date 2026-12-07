@@ -127,6 +127,12 @@ enum WireKind: Equatable {
     case tabItem(title: String, icon: String?, selected: Bool)
     case modal(style: WireModalStyle, detent: Float, dismiss: Bool)
     case dialog(actionSheet: Bool, title: Bool, message: Bool, cancelLast: Bool)
+    case listSection(style: UInt8, header: Bool, footer: Bool, dark: Bool)
+    case segmented(selected: UInt32, dark: Bool)
+    case menuPopup(anchor: UInt64, dark: Bool)
+    case textInput(text: String, placeholder: String, caret: UInt32, focused: Bool, secure: Bool, multiline: Bool, bordered: Bool)
+    case keyboard(dark: Bool)
+    case keyCap(label: String, special: UInt8, active: Bool, dark: Bool)
 }
 
 struct WireSceneNode: Equatable {
@@ -569,6 +575,38 @@ bytes.append(contentsOf: utf8)
             putBool(f_title)
             putBool(f_message)
             putBool(f_cancel_last)
+        case .listSection(let f_style, let f_header, let f_footer, let f_dark):
+            putU8(60)
+            putU8(f_style)
+            putBool(f_header)
+            putBool(f_footer)
+            putBool(f_dark)
+        case .segmented(let f_selected, let f_dark):
+            putU8(61)
+            putU32(f_selected)
+            putBool(f_dark)
+        case .menuPopup(let f_anchor, let f_dark):
+            putU8(62)
+            putU64(f_anchor)
+            putBool(f_dark)
+        case .textInput(let f_text, let f_placeholder, let f_caret, let f_focused, let f_secure, let f_multiline, let f_bordered):
+            putU8(63)
+            putString(f_text)
+            putString(f_placeholder)
+            putU32(f_caret)
+            putBool(f_focused)
+            putBool(f_secure)
+            putBool(f_multiline)
+            putBool(f_bordered)
+        case .keyboard(let f_dark):
+            putU8(64)
+            putBool(f_dark)
+        case .keyCap(let f_label, let f_special, let f_active, let f_dark):
+            putU8(65)
+            putString(f_label)
+            putU8(f_special)
+            putBool(f_active)
+            putBool(f_dark)
         }
     }
 
