@@ -226,6 +226,9 @@ enum _OIScene {
             // A modal that a tap outside dismisses takes taps like a button.
             if n.action != nil { buttons[id] = n }
             n.frameId = id
+            if let tint = n.chromeTint {
+                return emit(key + "/c", .modified(.environment(.foreground(.fixed(wire(tint))))), [id])
+            }
             return id
         case .alignmentGuide(let vertical, let guideKey, let offset, let width, let height):
             let modifier = WireModifier.alignmentGuide(

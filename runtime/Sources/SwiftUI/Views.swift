@@ -127,6 +127,9 @@ final class Node {
     /// Tab bar title and icon (SF Symbol name) of a TabView child (set by `.tabItem`).
     var tabTitle: String?
     var tabIcon: String?
+    /// For chrome the engine paints in the foreground color (a selected tab, a back
+    /// button): the `.tint` of the environment, when one was set.
+    var chromeTint: RGBA?
     /// The role of a button, for dialogs that order and style their buttons.
     var buttonRole: ButtonRole?
     var lineLimit: Int?
