@@ -43,6 +43,7 @@ public struct TabView<SelectionValue: Hashable, Content: View>: View, _Primitive
         for (i, tab) in tabs.enumerated() {
             let value = tag(i)
             let label = Node(.chrome(.tabItem(title: tab.tabTitle ?? "", icon: tab.tabIcon, selected: i == chosen)))
+            label.chromeTint = env.tint
             let binding = selection
             kids.append(Node(.button, [label], action: {
                 if let binding {
