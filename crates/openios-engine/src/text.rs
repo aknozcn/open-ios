@@ -44,6 +44,11 @@ struct Line {
     /// The source paragraph and the byte offset in it where the line starts.
     paragraph: String,
     start: usize,
+    /// Index of the source paragraph in the text.
+    para: usize,
+    /// Width of the space the line broke at. It hangs after the visible text
+    /// but still counts toward the width of the block.
+    trail: f32,
 }
 
 /// How to shape a string.
@@ -212,6 +217,10 @@ impl TextSystem {
         let line_height = self.line_height(font)?;
         let max_width = options.max_width.filter(|w| w.is_finite());
         let (mut lines, mut missing) = self.shape(content, font, line_height, max_width);
+        if max_width.is_some() {
+            self.push_out(font, line_height, max_width, &mut lines);
+            self.hang_spaces(font, line_height, &mut lines);
+        }
         let limit = options.line_limit.map(|limit| limit.max(1));
         if let Some(limit) = limit.filter(|&limit| lines.len() > limit) {
             lines.truncate(limit);
@@ -227,10 +236,14 @@ impl TextSystem {
                 }
             }
         }
-        let width = lines.iter().map(|line| line.width).fold(0.0, f32::max);
+        let visible = lines.iter().map(|line| line.width).fold(0.0, f32::max);
         for line in &mut lines {
-            line.x = (width - line.width) * options.alignment;
+            line.x = (visible - line.width) * options.alignment;
         }
+        let width = lines
+            .iter()
+            .map(|line| line.width + line.trail)
+            .fold(0.0, f32::max);
         Ok(TextBlock {
             width,
             height: lines.len() as f32 * line_height,
@@ -254,11 +267,27 @@ impl TextSystem {
             .map(|(i, _)| i)
             .chain([rest.len()])
             .collect();
+        // The ellipsis is set after the text, not shaped with it: the device
+        // does not kern it against the last letter (iPhone16,1, iOS 27.2.1).
         let candidate = |system: &mut Self, end: usize| {
-            let mut text = rest[..end].trim_end().to_string();
-            text.push(ELLIPSIS);
-            let (lines, missing) = system.shape(&text, font, line_height, None);
-            (lines.into_iter().next().unwrap_or_default(), missing)
+            let text = rest[..end].trim_end();
+            let (lines, mut missing) = system.shape(text, font, line_height, None);
+            let mut line = lines.into_iter().next().unwrap_or_default();
+            let (dots, more) = system.shape(&ELLIPSIS.to_string(), font, line_height, None);
+            missing.extend(more);
+            if let Some(dots) = dots.into_iter().next() {
+                let shift = line.width;
+                line.glyphs.extend(dots.glyphs.into_iter().map(|mut glyph| {
+                    glyph.x += shift;
+                    glyph.start += text.len();
+                    glyph.end += text.len();
+                    glyph
+                }));
+                line.width += dots.width;
+            }
+            line.paragraph = format!("{text}{ELLIPSIS}");
+            line.start = 0;
+            (line, missing)
         };
         // Binary search for the longest prefix that fits; widths grow with
         // the length of the prefix.
@@ -273,6 +302,87 @@ impl TextSystem {
             }
         }
         candidate(self, ends[low])
+    }
+
+    /// Avoids a last line of a wrapped paragraph that is a single word: the
+    /// last word of the line before it moves down. Recorded on iPhone16,1,
+    /// iOS 27.2.1 (`07-frames`); the exact threshold is not known.
+    fn push_out(
+        &mut self,
+        font: Font,
+        line_height: f32,
+        max_width: Option<f32>,
+        lines: &mut [Line],
+    ) {
+        for i in 1..lines.len() {
+            let is_last = lines
+                .get(i + 1)
+                .is_none_or(|next| next.para != lines[i].para);
+            if !is_last || lines[i - 1].para != lines[i].para {
+                continue;
+            }
+            let paragraph = lines[i].paragraph.clone();
+            let (from, split) = (lines[i - 1].start, lines[i].start);
+            let (Some(before), Some(rest)) = (paragraph.get(from..split), paragraph.get(split..))
+            else {
+                continue;
+            };
+            let before = before.trim_end();
+            if rest.chars().any(char::is_whitespace) {
+                continue;
+            }
+            // The last word of the previous line and where it starts.
+            let Some(gap) = before.rfind(char::is_whitespace) else {
+                continue;
+            };
+            let word = from + gap + before[gap..].chars().next().map_or(1, char::len_utf8);
+            let Some(head) = paragraph.get(from..word).map(str::trim_end) else {
+                continue;
+            };
+            let (Some(tail), true) = (paragraph.get(word..), !head.is_empty()) else {
+                continue;
+            };
+            let (head_lines, _) = self.shape(head, font, line_height, max_width);
+            let (tail_lines, _) = self.shape(tail, font, line_height, max_width);
+            if head_lines.len() != 1 || tail_lines.len() != 1 {
+                continue;
+            }
+            for (slot, mut new, start) in [
+                (i - 1, head_lines.into_iter().next(), from),
+                (i, tail_lines.into_iter().next(), word),
+            ] {
+                if let Some(line) = new.as_mut() {
+                    line.baseline = lines[slot].baseline;
+                    line.paragraph = paragraph.clone();
+                    line.start = start;
+                    line.para = lines[slot].para;
+                    lines[slot] = new.unwrap_or_default();
+                }
+            }
+        }
+    }
+
+    /// Sets the `trail` of every line that broke at a space.
+    fn hang_spaces(&mut self, font: Font, line_height: f32, lines: &mut [Line]) {
+        let mut space = None;
+        for i in 0..lines.len().saturating_sub(1) {
+            let next = lines[i + 1].start;
+            let line = &lines[i];
+            if lines[i + 1].para != line.para {
+                continue;
+            }
+            let broke_at_space = line
+                .paragraph
+                .get(line.start..next)
+                .is_some_and(|text| text.ends_with(' '));
+            if broke_at_space {
+                let width = *space.get_or_insert_with(|| {
+                    let (shaped, _) = self.shape(" ", font, line_height, None);
+                    shaped.first().map_or(0.0, |l| l.width)
+                });
+                lines[i].trail = width;
+            }
+        }
     }
 
     /// The visual lines of `content` and the characters it could not draw.
@@ -312,6 +422,8 @@ impl TextSystem {
                 glyphs: run.glyphs.to_vec(),
                 paragraph: run.text.to_string(),
                 start: run.glyphs.iter().map(|g| g.start).min().unwrap_or(0),
+                para: run.line_i,
+                trail: 0.0,
             });
         }
         (lines, missing)
@@ -430,7 +542,13 @@ mod tests {
             .layout("Merhaba Merhaba", body(Some(one.width + 10.0)))
             .unwrap();
         assert_eq!(two.line_count(), 2);
-        assert!((two.width - one.width).abs() < 0.01);
+        // The first line keeps the space it broke at (device rule).
+        let space = system.layout(" ", body(None)).unwrap().width;
+        assert!(
+            (two.width - one.width - space).abs() < 0.01,
+            "{}",
+            two.width
+        );
         assert!((two.height - 2.0 * one.height).abs() < 0.01);
     }
 

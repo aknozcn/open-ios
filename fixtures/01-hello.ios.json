@@ -1,0 +1,35 @@
+{
+  "device" : {
+    "model" : "iPhone16,1",
+    "safe_area" : {
+      "bottom" : 34,
+      "left" : 0,
+      "right" : 0,
+      "top" : 59
+    },
+    "screen" : {
+      "height_pt" : 852,
+      "scale" : 3,
+      "width_pt" : 393
+    },
+    "system" : "iOS 27.2.1"
+  },
+  "dynamic_type" : "large",
+  "fixture" : "01-hello",
+  "fonts" : "Inter (bundled, fixed size)",
+  "format" : "openios-oracle\/1",
+  "probes" : [
+    {
+      "col" : 9,
+      "frame" : {
+        "h" : 20.667000000000002,
+        "w" : 71.667000000000002,
+        "x" : 160.667,
+        "y" : 428.16699999999997
+      },
+      "kind" : "Text",
+      "line" : 5,
+      "seq" : 0
+    }
+  ]
+}

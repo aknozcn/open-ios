@@ -84,9 +84,9 @@ enum _OIScene {
         return 0.5
     }
 
-    static func frameDim(_ fixed: Float?, _ max: Float?) -> WireFrameDim {
+    static func frameDim(_ fixed: Float?, _ min: Float?, _ ideal: Float?, _ max: Float?) -> WireFrameDim {
         if let fixed { return .fixed(fixed) }
-        return .flexible(min: nil, ideal: nil, max: max)
+        return .flexible(min: min, ideal: ideal, max: max)
     }
 
     static func placeholder(_ key: String, _ name: String, _ why: String) -> UInt64 {
@@ -161,9 +161,9 @@ enum _OIScene {
             }
             n.frameId = id
             return id
-        case .frame(let w, let h, let maxW, let maxH, let ax, let ay):
+        case .frame(let w, let h, let maxW, let maxH, let minW, let idealW, let minH, let idealH, let ax, let ay):
             let frame = WireModifier.frame(
-                width: frameDim(w, maxW), height: frameDim(h, maxH), alignment: WireAlignment(x: ax, y: frameAlign(ay)))
+                width: frameDim(w, minW, idealW, maxW), height: frameDim(h, minH, idealH, maxH), alignment: WireAlignment(x: ax, y: frameAlign(ay)))
             let id = emit(key, .modified(frame), [group(n.children, key + "/g")])
             n.frameId = id
             return id

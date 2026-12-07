@@ -1,0 +1,107 @@
+{
+  "device" : {
+    "model" : "iPhone16,1",
+    "safe_area" : {
+      "bottom" : 34,
+      "left" : 0,
+      "right" : 0,
+      "top" : 59
+    },
+    "screen" : {
+      "height_pt" : 852,
+      "scale" : 3,
+      "width_pt" : 393
+    },
+    "system" : "iOS 27.2.1"
+  },
+  "dynamic_type" : "large",
+  "fixture" : "22-text-truncation",
+  "fonts" : "Inter (bundled, fixed size)",
+  "format" : "openios-oracle\/1",
+  "probes" : [
+    {
+      "col" : 9,
+      "frame" : {
+        "h" : 138,
+        "w" : 180,
+        "x" : 106.5,
+        "y" : 369.5
+      },
+      "kind" : "VStack",
+      "line" : 5,
+      "seq" : 0
+    },
+    {
+      "col" : 17,
+      "frame" : {
+        "h" : 20.667000000000002,
+        "w" : 180,
+        "x" : 106.5,
+        "y" : 369.5
+      },
+      "kind" : "Frame",
+      "line" : 8,
+      "seq" : 1
+    },
+    {
+      "col" : 13,
+      "frame" : {
+        "h" : 20.667000000000002,
+        "w" : 171.333,
+        "x" : 110.833,
+        "y" : 369.5
+      },
+      "kind" : "Text",
+      "line" : 6,
+      "seq" : 2
+    },
+    {
+      "col" : 17,
+      "frame" : {
+        "h" : 41.332999999999998,
+        "w" : 180,
+        "x" : 106.5,
+        "y" : 406.16699999999997
+      },
+      "kind" : "Frame",
+      "line" : 11,
+      "seq" : 3
+    },
+    {
+      "col" : 13,
+      "frame" : {
+        "h" : 41.332999999999998,
+        "w" : 174.333,
+        "x" : 109.333,
+        "y" : 406.16699999999997
+      },
+      "kind" : "Text",
+      "line" : 9,
+      "seq" : 4
+    },
+    {
+      "col" : 17,
+      "frame" : {
+        "h" : 44,
+        "w" : 180,
+        "x" : 106.5,
+        "y" : 463.5
+      },
+      "kind" : "Frame",
+      "line" : 13,
+      "seq" : 5
+    },
+    {
+      "col" : 13,
+      "frame" : {
+        "h" : 41.332999999999998,
+        "w" : 176.333,
+        "x" : 108.333,
+        "y" : 464.83300000000003
+      },
+      "kind" : "Text",
+      "line" : 12,
+      "seq" : 6
+    }
+  ]
+}

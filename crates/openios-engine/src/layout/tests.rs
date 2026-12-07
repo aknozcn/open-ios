@@ -214,10 +214,7 @@ fn text_is_cut_to_the_proposed_height() {
     assert!(all > 2, "the text wraps onto {all} lines");
     // 44 pt hold two lines of the 17 pt body font (20.667 pt each), not three.
     assert_eq!(kept, 2);
-    assert_frame(
-        find(&cut, "Text")[0].frame,
-        (137.667, 418.0, 117.667, 41.333),
-    );
+    assert_frame(find(&cut, "Text")[0].frame, (136.667, 418.0, 120.0, 41.333));
     // Less than one line still shows one.
     let one = layout(&fixed(Some(120.0), Some(5.0), text(long)));
     assert_eq!(lines(&one), 1);
