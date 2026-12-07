@@ -218,6 +218,7 @@ impl TextSystem {
         let max_width = options.max_width.filter(|w| w.is_finite());
         let (mut lines, mut missing) = self.shape(content, font, line_height, max_width);
         if max_width.is_some() {
+            self.push_out(font, line_height, max_width, &mut lines);
             self.hang_spaces(font, line_height, &mut lines);
         }
         let limit = options.line_limit.map(|limit| limit.max(1));
@@ -285,6 +286,64 @@ impl TextSystem {
             }
         }
         candidate(self, ends[low])
+    }
+
+    /// Avoids a last line of a wrapped paragraph that is a single word: the
+    /// last word of the line before it moves down. Recorded on iPhone16,1,
+    /// iOS 27.2.1 (`07-frames`); the exact threshold is not known.
+    fn push_out(
+        &mut self,
+        font: Font,
+        line_height: f32,
+        max_width: Option<f32>,
+        lines: &mut [Line],
+    ) {
+        for i in 1..lines.len() {
+            let is_last = lines
+                .get(i + 1)
+                .is_none_or(|next| next.para != lines[i].para);
+            if !is_last || lines[i - 1].para != lines[i].para {
+                continue;
+            }
+            let paragraph = lines[i].paragraph.clone();
+            let (from, split) = (lines[i - 1].start, lines[i].start);
+            let (Some(before), Some(rest)) = (paragraph.get(from..split), paragraph.get(split..))
+            else {
+                continue;
+            };
+            let before = before.trim_end();
+            if rest.chars().any(char::is_whitespace) {
+                continue;
+            }
+            // The last word of the previous line and where it starts.
+            let Some(gap) = before.rfind(char::is_whitespace) else {
+                continue;
+            };
+            let word = from + gap + before[gap..].chars().next().map_or(1, char::len_utf8);
+            let Some(head) = paragraph.get(from..word).map(str::trim_end) else {
+                continue;
+            };
+            let (Some(tail), true) = (paragraph.get(word..), !head.is_empty()) else {
+                continue;
+            };
+            let (head_lines, _) = self.shape(head, font, line_height, max_width);
+            let (tail_lines, _) = self.shape(tail, font, line_height, max_width);
+            if head_lines.len() != 1 || tail_lines.len() != 1 {
+                continue;
+            }
+            for (slot, mut new, start) in [
+                (i - 1, head_lines.into_iter().next(), from),
+                (i, tail_lines.into_iter().next(), word),
+            ] {
+                if let Some(line) = new.as_mut() {
+                    line.baseline = lines[slot].baseline;
+                    line.paragraph = paragraph.clone();
+                    line.start = start;
+                    line.para = lines[slot].para;
+                    lines[slot] = new.unwrap_or_default();
+                }
+            }
+        }
     }
 
     /// Sets the `trail` of every line that broke at a space.
