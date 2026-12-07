@@ -267,11 +267,27 @@ impl TextSystem {
             .map(|(i, _)| i)
             .chain([rest.len()])
             .collect();
+        // The ellipsis is set after the text, not shaped with it: the device
+        // does not kern it against the last letter (iPhone16,1, iOS 27.2.1).
         let candidate = |system: &mut Self, end: usize| {
-            let mut text = rest[..end].trim_end().to_string();
-            text.push(ELLIPSIS);
-            let (lines, missing) = system.shape(&text, font, line_height, None);
-            (lines.into_iter().next().unwrap_or_default(), missing)
+            let text = rest[..end].trim_end();
+            let (lines, mut missing) = system.shape(text, font, line_height, None);
+            let mut line = lines.into_iter().next().unwrap_or_default();
+            let (dots, more) = system.shape(&ELLIPSIS.to_string(), font, line_height, None);
+            missing.extend(more);
+            if let Some(dots) = dots.into_iter().next() {
+                let shift = line.width;
+                line.glyphs.extend(dots.glyphs.into_iter().map(|mut glyph| {
+                    glyph.x += shift;
+                    glyph.start += text.len();
+                    glyph.end += text.len();
+                    glyph
+                }));
+                line.width += dots.width;
+            }
+            line.paragraph = format!("{text}{ELLIPSIS}");
+            line.start = 0;
+            (line, missing)
         };
         // Binary search for the longest prefix that fits; widths grow with
         // the length of the prefix.
