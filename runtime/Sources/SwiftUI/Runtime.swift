@@ -23,8 +23,6 @@ enum _OIRuntime {
     nonisolated(unsafe) static var trace = false
     /// True when the window belongs to an `openios live` process (frames go to it).
     nonisolated(unsafe) static var piped = false
-    /// Where typed text goes: set by a focused text field (none exists yet).
-    nonisolated(unsafe) static var textSink: ((String) -> Void)?
 
     @MainActor static func run<A: App>(_ type: A.Type) {
         let environment = ProcessInfo.processInfo.environment
@@ -92,6 +90,11 @@ enum _OIRuntime {
             let result = _OIState.save()
             _ = oi_host_report_state(host, 1, UInt32(result.saved), 0, UInt32(result.skipped))
         case 21: deliverText()
+        case 23:
+            // A key from the window: x is the character (see EVENT_KEY).
+            if !_OIFocus.typed(scalar: UInt32(max(0, x))) {
+                _OIContext.note("input", "a key was ignored: no text field has focus")
+            }
         case 22:
             // The window took the gesture back (a scroll will claim drags in a later
             // phase): the press in progress is no tap.
@@ -105,15 +108,13 @@ enum _OIRuntime {
         }
     }
 
-    /// Typed text from the control channel goes to the focused text field; no
-    /// field takes keyboard input yet, which is said instead of dropping it.
+    /// Typed text from the control channel goes to the focused text field; with no field
+    /// focused it is said instead of dropped.
     @MainActor static func deliverText() {
         let text = Self.text { oi_host_take_text(host, $0, $1) }
         guard !text.isEmpty else { return }
-        if let sink = textSink {
-            sink(text)
-        } else {
-            _OIContext.note("input", "typed text was ignored: no text field takes keyboard input yet")
+        if !_OIFocus.typed(text) {
+            _OIContext.note("input", "typed text was ignored: no text field has focus")
         }
     }
 
@@ -287,6 +288,32 @@ enum _OIRuntime {
                 let buttons = collectButtons(root)
                 if let i = Int(parts[1]), i < buttons.count {
                     if let f = frame(of: buttons[i]) { tap(f.x + f.w / 2, f.y + f.h / 2) }
+                }
+            case "type":
+                // "type:text": the text goes to the focused text field, as the host keyboard sends it.
+                if !_OIFocus.typed(parts[1]) { print("script: type: no text field has focus") }
+                update()
+            case "key":
+                // "key:name": delete, forward, return, left or right.
+                let scalars: [String: UInt32] = [
+                    "delete": 8, "forward": 127, "return": 13, "left": 0xF702, "right": 0xF703,
+                ]
+                if let scalar = scalars[parts[1]] {
+                    if !_OIFocus.typed(scalar: scalar) { print("script: key: no text field has focus") }
+                } else {
+                    print("script: key: unknown key \(parts[1])")
+                }
+                update()
+            case "tapkey":
+                // "tapkey:label": a key of the on-screen keyboard stand-in (a letter, "space", "return", ...).
+                let keys = collectButtons(root).filter {
+                    if case .chrome(.keyCap(let label, _, _, _)) = $0.children.first?.kind { return label == parts[1] }
+                    return false
+                }
+                if let f = keys.first.flatMap({ frame(of: $0) }) {
+                    tap(f.x + f.w / 2, f.y + f.h / 2)
+                } else {
+                    print("script: tapkey: no key \(parts[1])")
                 }
             case "swipe":
                 // "swipe:x0,y0,x1,y1,ms[,hold_ms]": press at the first point, move to the

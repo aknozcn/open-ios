@@ -204,6 +204,15 @@ enum _OIScene {
             let id = emit(key, .modified(.ignoresSafeArea(edges: edges)), [group(n.children, key + "/g")])
             n.frameId = id
             return id
+        case .chrome(.textInput(_, _, _, _, _, _, _, let size, let weight, let color, let tint)):
+            // Like text: the font, the foreground and the tint are environment.
+            guard case .chrome(let spec) = n.kind else { return 0 }
+            let leaf = emit(key, spec.wire)
+            n.frameId = leaf
+            let font = WireFont(size: size, weight: UInt16(max(1, min(1000, weight))))
+            let sized = emit(key + "/f", .modified(.environment(.font(font))), [leaf])
+            let tinted = emit(key + "/t", .modified(.environment(.tint(.fixed(wire(tint))))), [sized])
+            return emit(key + "/c", .modified(.environment(.foreground(.fixed(wire(color))))), [tinted])
         case .chrome(let spec):
             let id = emit(key, spec.wire, n.children.map(lower))
             // A modal that a tap outside dismisses takes taps like a button.

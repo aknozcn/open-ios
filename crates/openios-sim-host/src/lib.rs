@@ -35,8 +35,8 @@ pub use openios_engine::display::{rasterize, DisplayList, DisplayListError, Op};
 /// loop them back in-process).
 pub use openios_engine::pipe;
 pub use shared::{
-    EventFn, WindowOptions, EVENT_CANCEL, EVENT_CLOSE, EVENT_DOWN, EVENT_MOVE, EVENT_SAVE_STATE,
-    EVENT_SCROLL, EVENT_SCROLL_PIXELS, EVENT_TEXT, EVENT_UP,
+    EventFn, WindowOptions, EVENT_CANCEL, EVENT_CLOSE, EVENT_DOWN, EVENT_KEY, EVENT_MOVE,
+    EVENT_SAVE_STATE, EVENT_SCROLL, EVENT_SCROLL_PIXELS, EVENT_TEXT, EVENT_UP,
 };
 pub use surface::Surface;
 pub use text::{Shaped, TextEngine};

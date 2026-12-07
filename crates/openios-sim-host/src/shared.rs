@@ -30,6 +30,10 @@ pub const EVENT_TEXT: u32 = 21;
 /// Only from an `openios live` window process: the window took the gesture
 /// back (for example it became a scroll), so a press in progress is no tap.
 pub const EVENT_CANCEL: u32 = 22;
+/// A key typed in the window: `x` is the character (a Unicode scalar), or a
+/// control character for a named key (backspace 8, return 13, delete 127,
+/// left U+F702, right U+F703). `y` is 0.
+pub const EVENT_KEY: u32 = 23;
 
 pub type EventFn = extern "C" fn(kind: u32, x: f32, y: f32, ctx: *mut std::ffi::c_void);
 

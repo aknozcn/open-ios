@@ -6,13 +6,14 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::shared::{
-    parse_pos, EventFn, Shared, WindowOptions, EVENT_CLOSE, EVENT_DOWN, EVENT_MOVE, EVENT_SCROLL,
-    EVENT_SCROLL_PIXELS, EVENT_UP, SCROLL_LINE_POINTS,
+    parse_pos, EventFn, Shared, WindowOptions, EVENT_CLOSE, EVENT_DOWN, EVENT_KEY, EVENT_MOVE,
+    EVENT_SCROLL, EVENT_SCROLL_PIXELS, EVENT_UP, SCROLL_LINE_POINTS,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+use winit::keyboard::{Key, NamedKey};
 use winit::platform::windows::EventLoopBuilderExtWindows;
 use winit::window::{Window, WindowId};
 
@@ -202,6 +203,31 @@ impl ApplicationHandler<UserEvent> for App {
                 };
                 self.emit(EVENT_MOVE);
                 (self.callback)(kind, dx, dy, self.ctx.0);
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                // Named keys the editor knows become a control character; everything else is
+                // the text the key produced (control characters of other keys are dropped).
+                let named = match &event.logical_key {
+                    Key::Named(NamedKey::Backspace) => Some('\u{8}'),
+                    Key::Named(NamedKey::Delete) => Some('\u{7f}'),
+                    Key::Named(NamedKey::Enter) => Some('\r'),
+                    Key::Named(NamedKey::ArrowLeft) => Some('\u{F702}'),
+                    Key::Named(NamedKey::ArrowRight) => Some('\u{F703}'),
+                    _ => None,
+                };
+                let chars: Vec<char> = match named {
+                    Some(c) => vec![c],
+                    None => event
+                        .text
+                        .as_deref()
+                        .unwrap_or("")
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .collect(),
+                };
+                for c in chars {
+                    (self.callback)(EVENT_KEY, c as u32 as f32, 0.0, self.ctx.0);
+                }
             }
             WindowEvent::MouseInput {
                 state,

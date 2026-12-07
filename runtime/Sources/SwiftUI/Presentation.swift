@@ -10,6 +10,8 @@ import Foundation
 // to the topmost modal only. The flags (`isPresented`, `item`) are the state: a
 // button or a tap outside only writes them.
 //
+// A popup menu (`Picker`, `Menu`) is queued the same way and drawn as `Kind::MenuPopup`.
+//
 // Approximations: no animation, no swipe to dismiss (a tap on the dimmed area
 // dismisses a sheet instead), the view under a sheet is not scaled back, and
 // dialogs are drawn in the light scheme.
@@ -25,6 +27,8 @@ final class _Presentation {
     var detent: Float = 0
     var dismiss: (() -> Void)?
     var node: Node?
+    /// For a popup menu: the key of the node it hangs from (the style is then unused).
+    var menuAnchor: String?
     init(style: WireModalStyle, dismiss: (() -> Void)?) {
         self.style = style
         self.dismiss = dismiss
@@ -44,6 +48,11 @@ struct _OIPresentationHost: View, _Primitive {
         _PresentQueue.items = []
         for presentation in queued {
             guard let shown = presentation.node else { continue }
+            if let anchor = presentation.menuAnchor {
+                let dark = env.values.colorScheme == .dark
+                top = Node(.chrome(.menuPopup(anchorKey: anchor, dark: dark)), [top, shown], action: presentation.dismiss)
+                continue
+            }
             let dismiss = presentation.dismiss != nil && presentation.style != .alert && presentation.style != .cover
             let modal = Node(
                 .chrome(.modal(style: presentation.style, detent: presentation.detent, dismiss: dismiss)),
@@ -64,6 +73,17 @@ struct _OIPresentationHost: View, _Primitive {
     _PresentQueue.items.append(presentation)
     _PresentQueue.open.append(presentation)
     presentation.node = build(presentation)
+    _PresentQueue.open.removeLast()
+}
+
+/// Queues a popup menu that hangs from `anchor` (a node of the tree being resolved): `build` makes
+/// the card. A tap outside it runs `dismiss`.
+@MainActor func _oiPresentMenu(anchor: Node, dismiss: @escaping () -> Void, _ build: () -> Node) {
+    let presentation = _Presentation(style: .sheet, dismiss: dismiss)
+    presentation.menuAnchor = anchor.key
+    _PresentQueue.items.append(presentation)
+    _PresentQueue.open.append(presentation)
+    presentation.node = build()
     _PresentQueue.open.removeLast()
 }
 

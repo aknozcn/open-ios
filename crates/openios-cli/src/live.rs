@@ -300,6 +300,7 @@ fn is_input_event(kind: u32) -> bool {
             | openios_sim_host::EVENT_UP
             | openios_sim_host::EVENT_SCROLL
             | openios_sim_host::EVENT_SCROLL_PIXELS
+            | openios_sim_host::EVENT_KEY
     )
 }
 
@@ -326,6 +327,12 @@ impl Live {
                         ev.kind == openios_sim_host::EVENT_SCROLL_PIXELS,
                         ev.t_us,
                     );
+                }
+                // A typed key goes to the app as text (it decides what the focused field does).
+                openios_sim_host::EVENT_KEY => {
+                    if let Some(c) = char::from_u32(ev.x as u32) {
+                        input.text(&c.to_string());
+                    }
                 }
                 kind => {
                     let phase = match kind {

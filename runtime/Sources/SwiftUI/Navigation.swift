@@ -141,9 +141,6 @@ extension View {
 
 extension View {
     public func contextMenu<M: View>(@ViewBuilder menuItems: () -> M) -> some View { self }
-    public func swipeActions<T: View>(
-        edge: HorizontalEdge = .trailing, allowsFullSwipe: Bool = true, @ViewBuilder content: () -> T
-    ) -> some View { self }
 }
 
 // MARK: gestures, animation and other accepted-and-ignored modifiers
@@ -249,11 +246,12 @@ public struct ScrollBounceBehavior {
     public static let always = ScrollBounceBehavior()
     public static let basedOnSize = ScrollBounceBehavior()
 }
-public struct TextInputAutocapitalization {
-    public static let never = TextInputAutocapitalization()
-    public static let words = TextInputAutocapitalization()
-    public static let sentences = TextInputAutocapitalization()
-    public static let characters = TextInputAutocapitalization()
+public struct TextInputAutocapitalization: Equatable {
+    let raw: UInt8
+    public static let never = TextInputAutocapitalization(raw: 0)
+    public static let words = TextInputAutocapitalization(raw: 1)
+    public static let sentences = TextInputAutocapitalization(raw: 2)
+    public static let characters = TextInputAutocapitalization(raw: 3)
 }
 public enum AccessibilityAdjustmentDirection { case increment, decrement }
 public struct SubmitTriggers: OptionSet {
@@ -304,13 +302,15 @@ extension View {
     public func scrollDismissesKeyboard(_ mode: ScrollDismissesKeyboardMode) -> some View { self }
     public func scrollBounceBehavior(_ behavior: ScrollBounceBehavior, axes: Axis.Set = .vertical) -> some View { self }
     public func scrollContentBackground(_ visibility: Visibility) -> some View { self }
-    public func textInputAutocapitalization(_ autocapitalization: TextInputAutocapitalization?) -> some View { self }
+    public func textInputAutocapitalization(_ autocapitalization: TextInputAutocapitalization?) -> some View {
+        _Modified(content: self, apply: { env in
+            var env = env
+            env.autocapitalize = autocapitalization != .never && autocapitalization != nil
+            return env
+        }, wrap: nil)
+    }
     public func autocorrectionDisabled(_ disable: Bool = true) -> some View { self }
     public func submitLabel(_ label: SubmitLabel) -> some View { self }
-    public func listStyle<S>(_ style: S) -> some View { self }
-    public func listRowBackground<V: View>(_ view: V?) -> some View { self }
-    public func listRowInsets(_ insets: EdgeInsets?) -> some View { self }
-    public func listRowSeparator(_ visibility: Visibility) -> some View { self }
     public func refreshable(action: @escaping @Sendable () async -> Void) -> some View { self }
 
     public func accessibilityIdentifier(_ identifier: String) -> some View { self }
@@ -326,11 +326,6 @@ extension View {
         _ handler: @escaping (AccessibilityAdjustmentDirection) -> Void
     ) -> some View { self }
 
-    /// A text field cannot be edited in the simulator, so it never submits.
-    public func onSubmit(of triggers: SubmitTriggers = .text, _ action: @escaping () -> Void) -> some View {
-        _OIContext.note("submit", "onSubmit never fires: text fields cannot be edited in the simulator")
-        return self
-    }
     public func accessibilityHidden(_ hidden: Bool) -> some View { self }
     public func accessibilityElement(children: AccessibilityChildBehavior = .ignore) -> some View { self }
     public func accessibilityAddTraits(_ traits: AccessibilityTraits) -> some View { self }
