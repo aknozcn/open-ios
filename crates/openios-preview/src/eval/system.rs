@@ -31,7 +31,7 @@ impl Evaluator<'_> {
         self.unsupported_view(call, "Image")
     }
 
-    fn symbol(&self, span: Span, name: String) -> Node {
+    pub(super) fn symbol(&self, span: Span, name: String) -> Node {
         Node {
             kind: NodeKind::Symbol {
                 name,
@@ -43,7 +43,7 @@ impl Evaluator<'_> {
     }
 
     /// A string argument as a `Text` node, or a placeholder and a diagnostic.
-    fn title_node(&mut self, view: &str, span: Span, value: Syntax) -> Node {
+    pub(super) fn title_node(&mut self, view: &str, span: Span, value: Syntax) -> Node {
         match self.string(self.resolve(value)) {
             Ok(content) => self.text_node(span, content),
             Err(problem) => self.text_problem(view, span, problem),
@@ -129,7 +129,7 @@ impl Evaluator<'_> {
 
     /// The value of a binding argument: `$flag` of a literal `@State`,
     /// `.constant(literal)` or `Binding.constant(literal)`.
-    fn binding<'t>(&self, node: Syntax<'t>) -> Option<Syntax<'t>> {
+    pub(super) fn binding<'t>(&self, node: Syntax<'t>) -> Option<Syntax<'t>> {
         let text = self.text(node);
         if let Some(name) = text.strip_prefix('$') {
             return self.state_literal(name, node);

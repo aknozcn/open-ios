@@ -399,3 +399,28 @@ fn confirmation_dialog() {
 fn tabs_with_navigation() {
     snapshot_with("66-tabs-navigation", &["OI3064"]);
 }
+
+#[test]
+fn list_sections() {
+    snapshot("70-list");
+}
+
+#[test]
+fn list_plain() {
+    snapshot("71-list-plain");
+}
+
+#[test]
+fn form_fields() {
+    snapshot("72-form-fields");
+}
+
+#[test]
+fn picker_styles() {
+    snapshot("73-picker-styles");
+}
+
+#[test]
+fn text_field_bordered() {
+    snapshot("74-text-field-bordered");
+}

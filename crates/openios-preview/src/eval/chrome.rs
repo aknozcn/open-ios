@@ -20,7 +20,7 @@ pub(super) struct Pending {
     title: Option<String>,
     large: Option<bool>,
     /// `.tag(x)` by the span of the tagged view.
-    tags: HashMap<(u32, u32), String>,
+    pub(super) tags: HashMap<(u32, u32), String>,
     /// Spans of the cancel buttons seen while evaluating dialog actions.
     pub(super) cancel: Vec<Span>,
     /// Whether the actions of an alert or dialog are being evaluated.
@@ -222,7 +222,7 @@ impl Evaluator<'_> {
     }
 
     /// The literal a `@State` reference or a literal stands for, as source text.
-    fn state_text(&self, value: Syntax) -> Option<String> {
+    pub(super) fn state_text(&self, value: Syntax) -> Option<String> {
         let text = self.text(value).trim();
         let name = text.strip_prefix('$').unwrap_or(text);
         match self.state_source(name) {
@@ -280,6 +280,17 @@ impl Evaluator<'_> {
             }
             // What the preview cannot push is not drawn: nothing to report.
             "navigationDestination" | "navigationBarBackButtonHidden" => Ok(base),
+            // Styles are read where the view is built (see `forms.rs`); the rest only matters
+            // while the view is used.
+            "pickerStyle"
+            | "listStyle"
+            | "textFieldStyle"
+            | "focused"
+            | "onSubmit"
+            | "submitLabel"
+            | "autocorrectionDisabled"
+            | "textInputAutocapitalization"
+            | "keyboardType" => Ok(base),
             "tag" => {
                 if let Some(&[(None, value)]) =
                     self.arguments(suffix).as_ref().map(|a| &a.values[..])
