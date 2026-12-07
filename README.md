@@ -19,12 +19,8 @@ developer account and installs them on a USB-connected iPhone. Its simulator run
 window on the PC and rebuilds it on every save, and AI agents can see and drive it over MCP.
 
 <p align="center">
-  <img alt="An AI agent edits a SwiftUI app while openios live rebuilds it in the simulator" src=".github/assets/openios-live-demo.gif" width="100%">
+  <img alt="An AI agent edits a real SwiftUI app (86 files) while openios live rebuilds it on every save, about 2 seconds from save to new pixels on a desktop PC. Typing is sped up; the frames and timings are real simulator output, which is an approximation of iOS." src=".github/assets/openios-live-demo.gif" width="100%">
 </p>
-
-<p align="center"><sub>An AI agent edits a real SwiftUI app (86 files) while <code>openios live</code> rebuilds
-it on every save, about 2 seconds from save to new pixels on a desktop PC. Typing is sped up; the
-frames and timings are real simulator output, which is an approximation of iOS.</sub></p>
 
 > [!WARNING]
 > Early, experimental software. Building, signing and installing have been verified end to end on
