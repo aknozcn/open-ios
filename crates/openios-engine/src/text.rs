@@ -544,7 +544,11 @@ mod tests {
         assert_eq!(two.line_count(), 2);
         // The first line keeps the space it broke at (device rule).
         let space = system.layout(" ", body(None)).unwrap().width;
-        assert!((two.width - one.width - space).abs() < 0.01, "{}", two.width);
+        assert!(
+            (two.width - one.width - space).abs() < 0.01,
+            "{}",
+            two.width
+        );
         assert!((two.height - 2.0 * one.height).abs() < 0.01);
     }
 
