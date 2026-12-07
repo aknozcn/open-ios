@@ -1,5 +1,6 @@
 //! Syntax tree → [`Node`] tree, evaluating literals only (spec §5).
 
+mod chrome;
 mod controls;
 mod geometry;
 mod guide_expr;
@@ -56,6 +57,7 @@ pub(crate) fn eval_file_with(
         source,
         diags,
         state: State::default(),
+        chrome: chrome::Pending::default(),
         proxies,
         scope: Vec::new(),
         layout_types: Vec::new(),
@@ -176,6 +178,9 @@ struct Evaluator<'a> {
     diags: &'a mut Diagnostics,
     /// `@State` properties of the view being evaluated.
     state: State<'a>,
+    /// What a `NavigationStack` or `TabView` reads from the modifiers of the
+    /// views inside it.
+    chrome: chrome::Pending,
     /// The proxy of each `GeometryReader` (see `geometry.rs`).
     proxies: &'a Proxies,
     /// The parameters of the `GeometryReader` closures being evaluated.
@@ -550,6 +555,11 @@ impl<'a> Evaluator<'a> {
                     None => self.bad_arguments(name, span),
                 }
             }
+            "NavigationStack" | "NavigationView" => {
+                return self.navigation_stack(name, span, suffix)
+            }
+            "NavigationLink" => return self.navigation_link(span, suffix),
+            "TabView" => return self.tab_view(span, suffix),
             "LazyVStack" | "LazyHStack" => self.lazy_stack(name, span, suffix),
             "LazyVGrid" | "LazyHGrid" => self.grid(name, span, suffix),
             _ => return self.unsupported_view(call, name),

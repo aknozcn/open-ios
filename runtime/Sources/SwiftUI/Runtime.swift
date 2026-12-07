@@ -373,6 +373,7 @@ enum _OIRuntime {
             case .lazyStack(let v, _, _): kind = v ? "lazyvstack" : "lazyhstack"
             case .grid(let v, _, _, _): kind = v ? "lazyvgrid" : "lazyhgrid"
             case .alignmentGuide: kind = "guide"
+            case .chrome(let spec): (kind, text) = spec.dump
             case .geometryReader: kind = "geometryreader"
             case .customLayout: kind = "customlayout"
             case .symbol(let name, _, _, _, _, _): kind = "symbol"; text = name

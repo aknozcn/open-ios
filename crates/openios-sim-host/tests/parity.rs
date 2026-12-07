@@ -35,6 +35,12 @@ const KNOWN: &[(&str, &str, &str, &str)] = &[
         "class (b): the interpreter cannot evaluate `@State` holding an `@Observable` model and shows a placeholder",
     ),
     (
+        "sim/07-graph/navpath",
+        "node 0 (the root text)",
+        "A Placeholder 40.3x30.3 vs B Text 64.0x20.7",
+        "class (b): the interpreter cannot evaluate `@State` holding a `NavigationPath` (`path.count`) and shows a placeholder",
+    ),
+    (
         "47-custom-layout",
         "node 0 (the EqualRow container)",
         "A Placeholder (a labelled box) vs B three Color views placed by the Swift layout",

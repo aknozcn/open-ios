@@ -59,7 +59,7 @@ impl Evaluator<'_> {
         let Some(arguments) = self.all_arguments(suffix) else {
             return self.unsupported_button(span);
         };
-        let label = match label_of(&arguments) {
+        let mut label = match label_of(&arguments) {
             Some(Label::Title(title)) => match self.string(title) {
                 Ok(content) => self.text_node(span, content),
                 Err(problem @ (StringProblem::Interpolation | StringProblem::Escape)) => {
@@ -83,16 +83,18 @@ impl Evaluator<'_> {
             },
             None => return self.unsupported_button(span),
         };
-        if arguments
+        if let Some(&(_, role)) = arguments
             .values
             .iter()
-            .any(|&(name, _)| name == Some("role"))
+            .find(|&&(name, _)| name == Some("role"))
         {
-            self.diags.warning(
-                diag::UNSUPPORTED_ARGUMENT,
-                span,
-                "button roles are unsupported (drawn as a default button)",
-            );
+            if !self.button_role(role, &mut label, span) {
+                self.diags.warning(
+                    diag::UNSUPPORTED_ARGUMENT,
+                    span,
+                    "unsupported button role (drawn as a default button)",
+                );
+            }
         }
         Node {
             kind: NodeKind::Button {

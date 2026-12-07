@@ -34,8 +34,9 @@ struct _OISimulatedRoot<Content: View>: View {
 
 /// The app's root view, with the banner over it when a scenario is loaded.
 func _oiSimulatedRoot(_ content: any View) -> any View {
-    guard OpenIOSScenario.isLoaded else { return content }
+    // Sheets and alerts are stacked over the whole app, banner included.
+    guard OpenIOSScenario.isLoaded else { return _OIPresentationHost(content: content) }
     _oiInstallScenarioHook()
     func wrap<V: View>(_ view: V) -> any View { _OISimulatedRoot(content: view) }
-    return wrap(content)
+    return _OIPresentationHost(content: wrap(content))
 }

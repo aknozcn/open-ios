@@ -100,6 +100,13 @@ union GridSize rust=crate::scene::GridSize {
 
 struct GridTrack rust=crate::scene::GridTrack { size: GridSize, spacing: f32?, alignment: Alignment? }
 
+union ModalStyle rust=crate::scene::ModalStyle {
+  0 Sheet
+  1 Cover
+  2 Alert
+  3 ActionSheet
+}
+
 union Kind rust=crate::scene::Kind {
   0 Text { content: string }
   1 Stack { axis: Axis, spacing: f32?, alignment: Alignment }
@@ -132,6 +139,19 @@ union Kind rust=crate::scene::Kind {
   42 Slider { fraction: f32 }
   43 Progress { fraction: f32? }
   44 Stepper
+  # Tags 45 to 49 are free. Navigation and presentation chrome starts at 50.
+  # Children: [content, leading?, trailing?]; the flags say which bar items exist.
+  50 NavPage { title: string?, large: bool, leading: bool, trailing: bool }
+  # The back button's chevron and label; wrap it in a Button. Children: none.
+  51 NavBack { label: string? }
+  # Children: [content, tab button 0, tab button 1, ...]; selected is the index of the shown tab.
+  52 TabView { selected: u32 }
+  # One tab bar entry, drawn by the engine; wrap it in a Button. Children: none.
+  53 TabItem { title: string, icon: string?, selected: bool }
+  # Children: [base, presented]. detent: sheet height as a fraction of the screen (0 = full).
+  54 Modal { style: ModalStyle, detent: f32, dismiss: bool }
+  # An alert or confirmation dialog body. Children: [title?, message?, buttons...].
+  55 Dialog { action_sheet: bool, title: bool, message: bool, cancel_last: bool }
 }
 
 struct SceneNode rust=crate::scene::SceneNode {

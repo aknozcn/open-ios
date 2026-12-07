@@ -204,6 +204,12 @@ enum _OIScene {
             let id = emit(key, .modified(.ignoresSafeArea(edges: edges)), [group(n.children, key + "/g")])
             n.frameId = id
             return id
+        case .chrome(let spec):
+            let id = emit(key, spec.wire, n.children.map(lower))
+            // A modal that a tap outside dismisses takes taps like a button.
+            if n.action != nil { buttons[id] = n }
+            n.frameId = id
+            return id
         case .alignmentGuide(let vertical, let guideKey, let offset, let width, let height):
             let modifier = WireModifier.alignmentGuide(
                 axis: vertical ? .vertical : .horizontal, key: guideKey, offset: offset, width: width, height: height)

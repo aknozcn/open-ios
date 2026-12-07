@@ -216,9 +216,7 @@ fn login_screen_on_iphone_se() {
 fn unsupported_controls_stay_visible() {
     snapshot_with(
         "19-unsupported-controls",
-        &[
-            "OI2001", "OI2001", "OI2002", "OI2002", "OI2003", "OI2003", "OI2003",
-        ],
+        &["OI2001", "OI2001", "OI2002", "OI2002", "OI2003", "OI2003"],
     );
 }
 
@@ -365,4 +363,39 @@ fn sliders_and_progress() {
 #[test]
 fn steppers() {
     snapshot("54-stepper");
+}
+
+#[test]
+fn navigation_large_title() {
+    snapshot_with("60-navigation", &["OI3064"]);
+}
+
+#[test]
+fn navigation_inline_title() {
+    snapshot("61-navigation-inline");
+}
+
+#[test]
+fn tab_view() {
+    snapshot("62-tabview");
+}
+
+#[test]
+fn sheet() {
+    snapshot("63-sheet");
+}
+
+#[test]
+fn alert() {
+    snapshot("64-alert");
+}
+
+#[test]
+fn confirmation_dialog() {
+    snapshot("65-confirmation-dialog");
+}
+
+#[test]
+fn tabs_with_navigation() {
+    snapshot_with("66-tabs-navigation", &["OI3064"]);
 }

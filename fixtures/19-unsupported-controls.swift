@@ -14,7 +14,7 @@ struct ContentView: View {
                 .shadow(radius: 4)
             Button("Bordered style is ignored") { }
                 .buttonStyle(.borderedProminent)
-            Button("Role is ignored", role: .destructive) { }
+            Button("Destructive role is red", role: .destructive) { }
             Text("Light and rounded are approximated")
                 .font(.system(size: 17, weight: .light, design: .rounded))
         }

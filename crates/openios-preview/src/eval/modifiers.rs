@@ -66,6 +66,10 @@ impl Evaluator<'_> {
     pub(super) fn modify(&mut self, base: Node, member: Syntax, suffix: Option<Syntax>) -> Node {
         let span = self.span(member);
         let name = self.member_name(member);
+        let base = match self.chrome_modifier(base, name, span, suffix) {
+            Ok(node) => return node,
+            Err(base) => base,
+        };
         let is_shape = matches!(base.kind, NodeKind::Shape { fill: None, .. });
         let known = SUPPORTED.contains(&name) || (name == "fill" && is_shape);
         let Some(suffix) = suffix.filter(|_| known) else {

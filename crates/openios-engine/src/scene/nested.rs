@@ -148,6 +148,13 @@ pub enum NodeKind {
         epoch: u64,
         children: Vec<Node>,
     },
+    /// A navigation or presentation node (`Kind::NavPage`, `Kind::TabView`,
+    /// `Kind::Modal`, ...) with its children in scene order. `kind` must be one
+    /// of those kinds; its child count is checked when the scene is committed.
+    Chrome {
+        kind: Kind,
+        children: Vec<Node>,
+    },
     /// `Image(systemName:)`; see `Kind::Symbol`.
     Symbol {
         name: String,
@@ -305,6 +312,7 @@ impl Node {
                 },
                 children.iter().collect(),
             ),
+            NodeKind::Chrome { kind, children } => (kind.clone(), children.iter().collect()),
             NodeKind::GeometryReader { children } => {
                 (Kind::GeometryReader, children.iter().collect())
             }
