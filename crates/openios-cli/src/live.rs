@@ -987,6 +987,12 @@ fn watch(
     sender: Sender<Vec<PathBuf>>,
 ) -> anyhow::Result<RecommendedWatcher> {
     let state_dir = state_dir.to_path_buf();
+    // Events carry absolute paths; only what is below the watched folder says whether a file
+    // is hidden (the folder itself may live under a dot folder such as `.claude`).
+    let roots = [
+        root.to_path_buf(),
+        root.canonicalize().unwrap_or_else(|_| root.to_path_buf()),
+    ];
     let handler = move |event: notify::Result<Event>| match event {
         Ok(event) => {
             if matches!(event.kind, EventKind::Access(_)) {
@@ -999,7 +1005,9 @@ fn watch(
                 event
                     .paths
                     .into_iter()
-                    .filter(|p| is_swift(p) && !p.starts_with(&state_dir) && !hidden(p))
+                    .filter(|p| {
+                        is_swift(p) && !p.starts_with(&state_dir) && !hidden(below_root(&roots, p))
+                    })
                     .collect()
             };
             if !paths.is_empty() {
@@ -1016,6 +1024,15 @@ fn watch(
 fn is_swift(path: &Path) -> bool {
     path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("swift"))
+}
+
+/// The part of `path` under the watched folder (any spelling of it); the whole path if it is
+/// not under it.
+fn below_root<'p>(roots: &[PathBuf], path: &'p Path) -> &'p Path {
+    roots
+        .iter()
+        .find_map(|root| path.strip_prefix(root).ok())
+        .unwrap_or(path)
 }
 
 /// Anything under a dot folder (`.git`, `.build`, ...) is not source.
@@ -1603,6 +1620,18 @@ mod tests {
         assert!(hidden(Path::new("app/.build/x.swift")));
         assert!(!hidden(Path::new("app/Sources/x.swift")));
         assert!(!hidden(Path::new("../app/Sources/x.swift")));
+    }
+
+    #[test]
+    fn a_watched_folder_under_a_dot_folder_is_not_hidden() {
+        let roots = [PathBuf::from("/repo/.claude/worktrees/w/app")];
+        let file = Path::new("/repo/.claude/worktrees/w/app/Sources/x.swift");
+        assert!(!hidden(below_root(&roots, file)));
+        // A dot folder inside the watched one still hides its files.
+        let inner = Path::new("/repo/.claude/worktrees/w/app/.build/x.swift");
+        assert!(hidden(below_root(&roots, inner)));
+        // A path outside the folder keeps the old, whole-path check.
+        assert!(hidden(below_root(&roots, Path::new("/repo/.git/x.swift"))));
     }
 
     #[test]
