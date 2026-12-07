@@ -1,2 +1,4 @@
 /target
 .build/
+# Apple SDK extracted by the user (never tracked or redistributed)
+/open-ios-sdk/
