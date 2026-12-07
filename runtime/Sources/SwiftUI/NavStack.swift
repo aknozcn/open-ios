@@ -221,6 +221,7 @@ public struct NavigationStack<Root: View>: View, _Primitive {
         if index > 0 && !meta.backHidden {
             let previous = titles.count >= 2 ? titles[titles.count - 2] : nil
             let label = Node(.chrome(.navBack(label: previous ?? "Back")))
+            label.chromeTint = env.tint
             let depth = index
             leading.append(Node(.button, [label], action: { ctx.pop(toLength: depth - 1) }))
         }
