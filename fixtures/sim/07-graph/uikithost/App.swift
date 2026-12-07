@@ -7,10 +7,14 @@ struct NoteView: UIViewRepresentable {
         let view = UITextView()
         view.backgroundColor = .clear
         view.textContainerInset = UIEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
-        let text = NSMutableAttributedString(
-            string: "First paragraph\nSecond paragraph",
-            attributes: [.font: UIFont.systemFont(ofSize: 20), .foregroundColor: UIColor.black])
-        text.addAttribute(.font, value: UIFont.systemFont(ofSize: 30), range: NSRange(location: 16, length: 16))
+        let text = NSMutableAttributedString(string: "")
+        let small: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 20), .foregroundColor: UIColor.black]
+        let large: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 30), .foregroundColor: UIColor.black]
+        text.append(NSAttributedString(string: "First paragraph\n", attributes: small))
+        text.append(NSAttributedString(string: "Second paragraph\n", attributes: large))
+        text.append(NSAttributedString(
+            string: "A long paragraph that wraps over many lines because it keeps going and going and going and going and going and going and going and going and going and going and going and going and going",
+            attributes: small))
         view.attributedText = text
         return view
     }
@@ -40,7 +44,7 @@ struct HostApp: App {
         WindowGroup {
             VStack(spacing: 0) {
                 Text("Top")
-                NoteView()
+                NoteView().frame(height: 100)
                 BadgeView().frame(height: 40)
                 PlainView()
             }

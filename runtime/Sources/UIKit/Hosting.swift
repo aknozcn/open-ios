@@ -65,6 +65,9 @@ struct _OIHostedText: View {
                 paragraph(paragraphs[i])
             }
         }
+        // A text view scrolls: its text keeps its own height instead of being squeezed
+        // (and cut with an ellipsis) into the height the view was given.
+        .fixedSize(horizontal: false, vertical: true)
         .padding(.top, insets.top)
         .padding(.leading, insets.left)
         .padding(.trailing, insets.right)

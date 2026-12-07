@@ -174,6 +174,13 @@ fn hosted_uikit_views_draw_text_and_fill_the_space() {
     // The inset of the text view moves the text away from the left edge.
     assert!(first.frame[0] >= 12.0, "left inset kept: {}", first.frame[0]);
     assert!(frame_of(dump, "text", "Label text").is_some(), "{out}");
+    // Text taller than the 100 pt the view was given keeps its height (the view
+    // scrolls); it is not squeezed into a line cut with an ellipsis.
+    let long = dump
+        .iter()
+        .find(|n| n.kind == "text" && n.text.starts_with("A long paragraph"))
+        .expect("long paragraph");
+    assert!(long.frame[3] > 100.0, "long text keeps its height: {out}");
 
     // A view with no text becomes a labelled placeholder and is no longer a
     // one-line text hugging the top left corner: it takes the free height.
