@@ -216,7 +216,7 @@ fn text_is_cut_to_the_proposed_height() {
     assert_eq!(kept, 2);
     assert_frame(
         find(&cut, "Text")[0].frame,
-        (137.667, 418.0, 117.667, 41.333),
+        (136.667, 418.0, 120.0, 41.333),
     );
     // Less than one line still shows one.
     let one = layout(&fixed(Some(120.0), Some(5.0), text(long)));

@@ -44,6 +44,11 @@ struct Line {
     /// The source paragraph and the byte offset in it where the line starts.
     paragraph: String,
     start: usize,
+    /// Index of the source paragraph in the text.
+    para: usize,
+    /// Width of the space the line broke at. It hangs after the visible text
+    /// but still counts toward the width of the block.
+    trail: f32,
 }
 
 /// How to shape a string.
@@ -212,6 +217,9 @@ impl TextSystem {
         let line_height = self.line_height(font)?;
         let max_width = options.max_width.filter(|w| w.is_finite());
         let (mut lines, mut missing) = self.shape(content, font, line_height, max_width);
+        if max_width.is_some() {
+            self.hang_spaces(font, line_height, &mut lines);
+        }
         let limit = options.line_limit.map(|limit| limit.max(1));
         if let Some(limit) = limit.filter(|&limit| lines.len() > limit) {
             lines.truncate(limit);
@@ -227,10 +235,14 @@ impl TextSystem {
                 }
             }
         }
-        let width = lines.iter().map(|line| line.width).fold(0.0, f32::max);
+        let visible = lines.iter().map(|line| line.width).fold(0.0, f32::max);
         for line in &mut lines {
-            line.x = (width - line.width) * options.alignment;
+            line.x = (visible - line.width) * options.alignment;
         }
+        let width = lines
+            .iter()
+            .map(|line| line.width + line.trail)
+            .fold(0.0, f32::max);
         Ok(TextBlock {
             width,
             height: lines.len() as f32 * line_height,
@@ -275,6 +287,29 @@ impl TextSystem {
         candidate(self, ends[low])
     }
 
+    /// Sets the `trail` of every line that broke at a space.
+    fn hang_spaces(&mut self, font: Font, line_height: f32, lines: &mut [Line]) {
+        let mut space = None;
+        for i in 0..lines.len().saturating_sub(1) {
+            let next = lines[i + 1].start;
+            let line = &lines[i];
+            if lines[i + 1].para != line.para {
+                continue;
+            }
+            let broke_at_space = line
+                .paragraph
+                .get(line.start..next)
+                .is_some_and(|text| text.ends_with(' '));
+            if broke_at_space {
+                let width = *space.get_or_insert_with(|| {
+                    let (shaped, _) = self.shape(" ", font, line_height, None);
+                    shaped.first().map_or(0.0, |l| l.width)
+                });
+                lines[i].trail = width;
+            }
+        }
+    }
+
     /// The visual lines of `content` and the characters it could not draw.
     fn shape(
         &mut self,
@@ -312,6 +347,8 @@ impl TextSystem {
                 glyphs: run.glyphs.to_vec(),
                 paragraph: run.text.to_string(),
                 start: run.glyphs.iter().map(|g| g.start).min().unwrap_or(0),
+                para: run.line_i,
+                trail: 0.0,
             });
         }
         (lines, missing)
@@ -430,7 +467,9 @@ mod tests {
             .layout("Merhaba Merhaba", body(Some(one.width + 10.0)))
             .unwrap();
         assert_eq!(two.line_count(), 2);
-        assert!((two.width - one.width).abs() < 0.01);
+        // The first line keeps the space it broke at (device rule).
+        let space = system.layout(" ", body(None)).unwrap().width;
+        assert!((two.width - one.width - space).abs() < 0.01, "{}", two.width);
         assert!((two.height - 2.0 * one.height).abs() < 0.01);
     }
 
