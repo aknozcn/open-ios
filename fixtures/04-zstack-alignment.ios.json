@@ -1,0 +1,227 @@
+{
+  "device" : {
+    "model" : "iPhone16,1",
+    "safe_area" : {
+      "bottom" : 34,
+      "left" : 0,
+      "right" : 0,
+      "top" : 59
+    },
+    "screen" : {
+      "height_pt" : 852,
+      "scale" : 3,
+      "width_pt" : 393
+    },
+    "system" : "iOS 27.2.1"
+  },
+  "dynamic_type" : "large",
+  "fixture" : "04-zstack-alignment",
+  "fonts" : "Inter (bundled, fixed size)",
+  "format" : "openios-oracle\/1",
+  "probes" : [
+    {
+      "col" : 9,
+      "frame" : {
+        "h" : 479,
+        "w" : 200,
+        "x" : 96.5,
+        "y" : 199
+      },
+      "kind" : "VStack",
+      "line" : 5,
+      "seq" : 0
+    },
+    {
+      "col" : 13,
+      "frame" : {
+        "h" : 159,
+        "w" : 193,
+        "x" : 100,
+        "y" : 199
+      },
+      "kind" : "ZStack",
+      "line" : 6,
+      "seq" : 1
+    },
+    {
+      "col" : 26,
+      "frame" : {
+        "h" : 159,
+        "w" : 193,
+        "x" : 100,
+        "y" : 199
+      },
+      "kind" : "Frame",
+      "line" : 7,
+      "seq" : 2
+    },
+    {
+      "col" : 17,
+      "frame" : {
+        "h" : 159,
+        "w" : 193,
+        "x" : 100,
+        "y" : 199
+      },
+      "kind" : "Color",
+      "line" : 7,
+      "seq" : 3
+    },
+    {
+      "col" : 27,
+      "frame" : {
+        "h" : 50,
+        "w" : 50,
+        "x" : 243,
+        "y" : 308
+      },
+      "kind" : "Frame",
+      "line" : 8,
+      "seq" : 4
+    },
+    {
+      "col" : 17,
+      "frame" : {
+        "h" : 50,
+        "w" : 50,
+        "x" : 243,
+        "y" : 308
+      },
+      "kind" : "Color",
+      "line" : 8,
+      "seq" : 5
+    },
+    {
+      "col" : 13,
+      "frame" : {
+        "h" : 120,
+        "w" : 200,
+        "x" : 96.5,
+        "y" : 388
+      },
+      "kind" : "ZStack",
+      "line" : 10,
+      "seq" : 6
+    },
+    {
+      "col" : 21,
+      "frame" : {
+        "h" : 120,
+        "w" : 200,
+        "x" : 96.5,
+        "y" : 388
+      },
+      "kind" : "Frame",
+      "line" : 13,
+      "seq" : 7
+    },
+    {
+      "col" : 17,
+      "frame" : {
+        "h" : 120,
+        "w" : 200,
+        "x" : 96.5,
+        "y" : 388
+      },
+      "kind" : "RoundedRectangle",
+      "line" : 11,
+      "seq" : 8
+    },
+    {
+      "col" : 21,
+      "frame" : {
+        "h" : 44.667000000000002,
+        "w" : 118,
+        "x" : 96.5,
+        "y" : 388
+      },
+      "kind" : "Padding",
+      "line" : 15,
+      "seq" : 9
+    },
+    {
+      "col" : 17,
+      "frame" : {
+        "h" : 20.667000000000002,
+        "w" : 94,
+        "x" : 108.5,
+        "y" : 400
+      },
+      "kind" : "Text",
+      "line" : 14,
+      "seq" : 10
+    },
+    {
+      "col" : 13,
+      "frame" : {
+        "h" : 140,
+        "w" : 140,
+        "x" : 126.5,
+        "y" : 538
+      },
+      "kind" : "Frame",
+      "line" : 22,
+      "seq" : 11
+    },
+    {
+      "col" : 13,
+      "frame" : {
+        "h" : 140,
+        "w" : 140,
+        "x" : 126.5,
+        "y" : 538
+      },
+      "kind" : "ZStack",
+      "line" : 17,
+      "seq" : 12
+    },
+    {
+      "col" : 17,
+      "frame" : {
+        "h" : 140,
+        "w" : 140,
+        "x" : 126.5,
+        "y" : 538
+      },
+      "kind" : "Circle",
+      "line" : 18,
+      "seq" : 13
+    },
+    {
+      "col" : 38,
+      "frame" : {
+        "h" : 140,
+        "w" : 140,
+        "x" : 126.5,
+        "y" : 538
+      },
+      "kind" : "Padding",
+      "line" : 19,
+      "seq" : 14
+    },
+    {
+      "col" : 17,
+      "frame" : {
+        "h" : 100,
+        "w" : 100,
+        "x" : 146.5,
+        "y" : 558
+      },
+      "kind" : "Circle",
+      "line" : 19,
+      "seq" : 15
+    },
+    {
+      "col" : 17,
+      "frame" : {
+        "h" : 20.667000000000002,
+        "w" : 56,
+        "x" : 168.5,
+        "y" : 597.66700000000003
+      },
+      "kind" : "Text",
+      "line" : 20,
+      "seq" : 16
+    }
+  ]
+}
