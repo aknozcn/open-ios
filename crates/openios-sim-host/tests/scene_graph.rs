@@ -608,3 +608,182 @@ fn the_picture_at_a_fixed_tick_is_the_same_every_run() {
         "a fling in progress is not at rest"
     );
 }
+
+/// Left and right edge (points) of the red pixels on the row at `y` points of a
+/// headless shot, and the colour of the middle one.
+fn red_run(path: &str, y: f32) -> Option<(f32, f32, (u8, u8, u8))> {
+    let bytes = std::fs::read(path).expect("shot");
+    let pixmap = tiny_skia::Pixmap::decode_png(&bytes).expect("png");
+    let row = (y * 3.0) as u32;
+    let red: Vec<u32> = (0..pixmap.width())
+        .filter(|&x| {
+            let p = pixmap.pixel(x, row).expect("inside");
+            p.red() >= 200
+                && p.red().saturating_sub(p.green()) > 50
+                && p.red().saturating_sub(p.blue()) > 50
+        })
+        .collect();
+    let (first, last) = (*red.first()?, *red.last()?);
+    let mid = pixmap.pixel((first + last) / 2, row).expect("inside");
+    Some((
+        first as f32 / 3.0,
+        (last + 1) as f32 / 3.0,
+        (mid.red(), mid.green(), mid.blue()),
+    ))
+}
+
+#[test]
+fn a_tap_in_with_animation_moves_the_square_between_the_two_states() {
+    // The button toggles `moved` in `withAnimation(.linear(duration: 1))`: the
+    // square goes 200 pt right, fades to 0.4 and shrinks to half. Nothing shows
+    // of it before the first tick (the headless clock starts at the commit),
+    // the ticks move the clock, and the end is the end state.
+    let script = "shot:{shot}.0.png;tapbutton:0;shot:{shot}.1.png;tick:500;shot:{shot}.2.png;\
+                  tick:600;shot:{shot}.3.png;wait:50";
+    let Some(out) = run("anim", script) else {
+        return;
+    };
+    let shots = shot_frames(&out);
+    assert_eq!(shots.len(), 4, "{out}");
+    assert_eq!(
+        ticks(&out),
+        vec![(500, 1), (1100, 0)],
+        "animating, then idle: {out}"
+    );
+    let square = |n: usize| {
+        let row = shots[n]
+            .1
+            .iter()
+            .find(|row| row[0] == "fill" && (number(&row[3]) - 80.0).abs() < 0.1)
+            .unwrap_or_else(|| panic!("no square in {:?}", shots[n].1));
+        (number(&row[1]), number(&row[2]), number(&row[4]))
+    };
+    // The layout is the committed state: at the start, then the end, for good.
+    let (x0, y0, h0) = square(0);
+    let (x1, _, _) = square(1);
+    assert!((x1 - x0 - 200.0).abs() < 0.5, "{x0} -> {x1}");
+    let y = y0 + h0 / 2.0;
+    let run_of = |n: usize| red_run(&shots[n].0, y).unwrap_or_else(|| panic!("no red in shot {n}"));
+    let (l0, r0, c0) = run_of(0);
+    let (l1, r1, c1) = run_of(1);
+    let (l2, r2, c2) = run_of(2);
+    let (l3, r3, c3) = run_of(3);
+    // Start: 80 wide, solid. End (and before the first tick): 40 wide at 200 more, 0.4 opaque.
+    assert!(
+        (r0 - l0 - 80.0).abs() < 1.0 && c0 == (255, 59, 48),
+        "{l0} {r0} {c0:?}"
+    );
+    for (l, r, c) in [(l1, r1, c1), (l3, r3, c3)] {
+        assert!((r - l - 40.0).abs() < 1.0, "{l} {r}");
+        assert!(
+            ((l + r) / 2.0 - ((l0 + r0) / 2.0 + 200.0)).abs() < 1.0,
+            "{l} {r}"
+        );
+        assert!(c.1 > 130, "faded to 0.4: {c:?}");
+    }
+    assert_eq!((l1, r1), (l3, r3), "the end state is the same picture");
+    // Half way (linear, 500 ms): 100 pt on, 60 wide, 0.7 opaque.
+    let centre = |l: f32, r: f32| (l + r) / 2.0;
+    assert!(
+        (centre(l2, r2) - centre(l0, r0) - 100.0).abs() < 1.5,
+        "{l2} {r2}"
+    );
+    assert!((r2 - l2 - 60.0).abs() < 1.5, "{l2} {r2}");
+    assert!((i32::from(c2.1) - 118).abs() < 8, "0.7 opaque, got {c2:?}");
+}
+
+#[test]
+fn transitions_and_animation_with_a_value_play_by_tick() {
+    // A view that is inserted moves in from the leading edge and fades in; the
+    // same view going away reverses it. `.animation(_, value:)` fades the green
+    // square when its value changes, with no `withAnimation`.
+    let script = "tapbutton:0;tick:200;shot:{shot}.0.png;tick:900;shot:{shot}.1.png;\
+                  tapbutton:0;tick:300;shot:{shot}.2.png;tick:800;shot:{shot}.3.png;\
+                  tapbutton:1;tick:500;shot:{shot}.4.png;tick:600;shot:{shot}.5.png;wait:50";
+    let Some(out) = run("animtransition", script) else {
+        return;
+    };
+    let shots = shot_frames(&out);
+    assert_eq!(shots.len(), 6, "{out}");
+    let blue = |n: usize| {
+        let (l, r, c) = blue_run(&shots[n].0)?;
+        Some((l, r, c))
+    };
+    // 200 ms into a 1 s ease-in-out: barely started, mostly transparent.
+    let early = blue(0).expect("blue 0");
+    let done = blue(1).expect("blue 1");
+    assert!(
+        early.0 < done.0 - 60.0,
+        "still off to the left: {early:?} {done:?}"
+    );
+    assert!(early.2 .0 > 200, "faint: {:?}", early.2);
+    assert!(
+        done.2 .2 > 240 && done.2 .0 < 20,
+        "solid blue: {:?}",
+        done.2
+    );
+    // On the way out, the view is still there (a ghost) and then gone.
+    assert!(blue(2).is_some(), "removal in progress");
+    assert!(blue(3).is_none(), "removed");
+    // `.animation(value:)`: half faded at 500 ms of a linear second, then 0.2.
+    let green_at = |n: usize| green_run(&shots[n].0).expect("green").2;
+    let (half, end) = (green_at(4), green_at(5));
+    assert!(
+        (half.1 as i32 - 215).abs() < 12,
+        "0.6 opaque green, got {half:?}"
+    );
+    assert!(end.0 > 180, "0.2 opaque green, got {end:?}");
+}
+
+/// The blue square: left edge, right edge and middle pixel on the row of its centre.
+fn blue_run(path: &str) -> Option<(f32, f32, (u8, u8, u8))> {
+    colour_run(path, |p| {
+        p.blue() > 200 && p.blue().saturating_sub(p.red()) > 8
+    })
+}
+
+fn green_run(path: &str) -> Option<(f32, f32, (u8, u8, u8))> {
+    colour_run(path, |p| {
+        let (r, g, b) = (
+            i32::from(p.red()),
+            i32::from(p.green()),
+            i32::from(p.blue()),
+        );
+        g > r + 20 && g > b + 20 && g > 100
+    })
+}
+
+/// The widest run of pixels matching `is` over every row of the shot (points); runs
+/// narrower than 20 points are text, not the square.
+fn colour_run(
+    path: &str,
+    is: impl Fn(tiny_skia::PremultipliedColorU8) -> bool,
+) -> Option<(f32, f32, (u8, u8, u8))> {
+    let bytes = std::fs::read(path).expect("shot");
+    let pixmap = tiny_skia::Pixmap::decode_png(&bytes).expect("png");
+    let (w, h) = (pixmap.width(), pixmap.height());
+    let mut best: Option<(u32, u32, u32)> = None;
+    for y in (0..h).step_by(3) {
+        let mut x = 0;
+        while x < w {
+            if is(pixmap.pixel(x, y).expect("inside")) {
+                let start = x;
+                while x < w && is(pixmap.pixel(x, y).expect("inside")) {
+                    x += 1;
+                }
+                if x - start >= 60 && best.is_none_or(|b| x - start > b.1 - b.0) {
+                    best = Some((start, x, y));
+                }
+            } else {
+                x += 1;
+            }
+        }
+    }
+    let (l, r, y) = best?;
+    let mid = pixmap.pixel((l + r) / 2, y).expect("inside");
+    Some((
+        l as f32 / 3.0,
+        r as f32 / 3.0,
+        (mid.red(), mid.green(), mid.blue()),
+    ))
+}

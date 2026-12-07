@@ -7,7 +7,7 @@
 //! Version 1 is what the Swift runtime writes today: op 1 (`FillRRect`) and
 //! op 2 (`Text`). Version 2 adds the other ops. Version 3 adds the scroll
 //! region ops 13 and 14. Version 4 adds op 20 (`FillPath`, icons and the
-//! spinner). [`DisplayList::encode`] writes the lowest version
+//! spinner). Version 5 adds the transform ops 17 and 18. [`DisplayList::encode`] writes the lowest version
 //! that can express every op, so lists from the old format survive a
 //! parse/encode round trip unchanged.
 //!
@@ -27,7 +27,9 @@
 //! | 12 StrokeRRect | f32 x, y, w, h, radius, line width; rgba |
 //! | 13 PushScroll (v3) | u64 region (the scene node id of the scroll view) |
 //! | 14 PopScroll (v3) | |
-//! | 15 to 18 | reserved (PushLayer, PopLayer, PushTransform, PopTransform); not implemented |
+//! | 15, 16 | reserved (PushLayer, PopLayer); not implemented |
+//! | 17 PushTransform (v5) | f32 sx, ky, kx, sy, tx, ty (`x' = sx*x + kx*y + tx`) |
+//! | 18 PopTransform (v5) | |
 //! | 20 FillPath (v4) | u32 segment count; per segment u8 verb (0 move 1 line 2 quad 3 cubic 4 close) and 1, 1, 2, 3 or 0 points of two f32 (points); rgba; always the winding fill rule |
 //!
 //! `PushScroll`/`PopScroll` wrap content drawn in content coordinates. The
@@ -169,6 +171,14 @@ pub enum Op {
         path: tiny_skia::Path,
         rgba: [u8; 4],
     },
+    /// Starts a group that is drawn through the matrix `[sx, ky, kx, sy, tx,
+    /// ty]` (`x' = sx*x + kx*y + tx`, `y' = ky*x + sy*y + ty`), in the
+    /// coordinates the group's ops use. The group is composited as a picture,
+    /// so text in it is resampled, not shaped again.
+    PushTransform {
+        matrix: [f32; 6],
+    },
+    PopTransform,
 }
 
 impl Op {
@@ -180,6 +190,11 @@ impl Op {
     /// Whether the op needs version 4.
     fn is_v4(&self) -> bool {
         matches!(self, Op::FillPath { .. })
+    }
+
+    /// Whether the op needs version 5.
+    fn is_v5(&self) -> bool {
+        matches!(self, Op::PushTransform { .. } | Op::PopTransform)
     }
 
     /// Whether version 1 can express the op.
@@ -283,7 +298,9 @@ impl<'a> Reader<'a> {
 impl DisplayList {
     /// The wire format; version 1 if every op fits in it, else version 2.
     pub fn encode(&self) -> Vec<u8> {
-        let version = if self.ops.iter().any(Op::is_v4) {
+        let version = if self.ops.iter().any(Op::is_v5) {
+            5
+        } else if self.ops.iter().any(Op::is_v4) {
             4
         } else if self.ops.iter().any(Op::is_v3) {
             3
@@ -387,6 +404,11 @@ impl DisplayList {
                     w.u64(*region);
                 }
                 Op::PopScroll => w.u8(14),
+                Op::PushTransform { matrix } => {
+                    w.u8(17);
+                    w.f32s(matrix);
+                }
+                Op::PopTransform => w.u8(18),
                 Op::FillPath { path, rgba } => {
                     use tiny_skia::PathSegment;
                     w.u8(20);
@@ -419,14 +441,14 @@ impl DisplayList {
         w.0
     }
 
-    /// Parses version 1 to 4 lists. Never panics on bad input.
+    /// Parses version 1 to 5 lists. Never panics on bad input.
     pub fn parse(bytes: &[u8]) -> Result<Self, DisplayListError> {
         let mut r = Reader(bytes);
         if r.take(4)? != MAGIC {
             return Err(DisplayListError::BadHeader);
         }
         let version = r.u32()?;
-        if !(1..=4).contains(&version) {
+        if !(1..=5).contains(&version) {
             return Err(DisplayListError::BadHeader);
         }
         let width = r.f32()?;
@@ -436,7 +458,11 @@ impl DisplayList {
         while !r.0.is_empty() {
             let code = r.u8()?;
             // Version 1 knows only ops 1 and 2.
-            if version == 1 && code > 2 || version == 2 && code > 12 || version == 3 && code > 14 {
+            if version == 1 && code > 2
+                || version == 2 && code > 12
+                || version == 3 && code > 14
+                || version == 4 && (code == 17 || code == 18)
+            {
                 return Err(DisplayListError::UnknownOp(code));
             }
             ops.push(match code {
@@ -521,6 +547,14 @@ impl DisplayList {
                 },
                 13 => Op::PushScroll { region: r.u64()? },
                 14 => Op::PopScroll,
+                17 => {
+                    let mut matrix = [0.0; 6];
+                    for v in &mut matrix {
+                        *v = r.f32()?;
+                    }
+                    Op::PushTransform { matrix }
+                }
+                18 => Op::PopTransform,
                 20 => {
                     let count = r.u32()? as usize;
                     let mut builder = tiny_skia::PathBuilder::new();
@@ -575,11 +609,17 @@ impl DisplayList {
                 Op::PushOpacity(_) => open.push(6),
                 Op::PushTranslate { .. } => open.push(8),
                 Op::PushScroll { .. } => open.push(13),
-                Op::PopClip | Op::PopOpacity | Op::PopTranslate | Op::PopScroll => {
+                Op::PushTransform { .. } => open.push(17),
+                Op::PopClip
+                | Op::PopOpacity
+                | Op::PopTranslate
+                | Op::PopScroll
+                | Op::PopTransform => {
                     let want = match op {
                         Op::PopClip => 4,
                         Op::PopOpacity => 6,
                         Op::PopScroll => 13,
+                        Op::PopTransform => 17,
                         _ => 8,
                     };
                     if open.pop() != Some(want) {
@@ -726,6 +766,68 @@ mod tests {
         }
         let all = list(v1_ops().into_iter().chain(v2_ops()).collect());
         assert_eq!(DisplayList::parse(&all.encode()).unwrap(), all);
+    }
+
+    #[test]
+    fn transforms_need_version_5_and_must_balance() {
+        let original = list(vec![
+            Op::PushTransform {
+                matrix: [2.0, 0.5, -0.5, 2.0, 10.0, -3.0],
+            },
+            Op::PushOpacity(0.5),
+            Op::PopOpacity,
+            Op::PopTransform,
+        ]);
+        let bytes = original.encode();
+        assert_eq!(version(&bytes), 5);
+        assert_eq!(DisplayList::parse(&bytes).unwrap(), original);
+        // A list without one keeps its old version.
+        assert_eq!(version(&list(v1_ops()).encode()), 1);
+        // A version 4 reader has no op 17: the same bytes under version 4 are rejected.
+        let mut old = bytes.clone();
+        old[4..8].copy_from_slice(&4u32.to_le_bytes());
+        assert!(DisplayList::parse(&old).is_err());
+        // Crossed or unclosed transforms are rejected.
+        let crossed = list(vec![
+            Op::PushTransform {
+                matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            },
+            Op::PopClip,
+        ]);
+        assert_eq!(
+            DisplayList::parse(&crossed.encode()),
+            Err(DisplayListError::Unbalanced)
+        );
+    }
+
+    #[test]
+    fn a_transform_scales_and_rotates_what_it_holds() {
+        let square = Op::FillShape {
+            rect: [0.0, 0.0, 10.0, 10.0],
+            shape: Shape::Rectangle,
+            rgba: [0, 0, 0, 255],
+        };
+        let red = |ops: Vec<Op>, x: u32, y: u32| {
+            let mut text = TextSystem::new().unwrap();
+            let pixmap = rasterize(&list(ops), 1.0, &mut text).unwrap();
+            pixmap.pixel(x, y).unwrap().red()
+        };
+        let with = |matrix: [f32; 6]| {
+            vec![
+                Op::PushTransform { matrix },
+                square.clone(),
+                Op::PopTransform,
+            ]
+        };
+        // Scaled by 2: the square reaches 20, and not 22.
+        let scaled = with([2.0, 0.0, 0.0, 2.0, 0.0, 0.0]);
+        assert_eq!(red(scaled.clone(), 15, 15), 0);
+        assert_eq!(red(scaled, 22, 22), 255);
+        // A quarter turn about the origin, moved right by 20: the square now
+        // covers x 10..20, y 0..10 (x' = -y + 20, y' = x).
+        let turned = with([0.0, 1.0, -1.0, 0.0, 20.0, 0.0]);
+        assert_eq!(red(turned.clone(), 15, 5), 0);
+        assert_eq!(red(turned, 5, 5), 255);
     }
 
     #[test]

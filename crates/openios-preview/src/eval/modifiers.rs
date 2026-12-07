@@ -71,6 +71,14 @@ impl Evaluator<'_> {
             Err(base) => base,
         };
         let is_shape = matches!(base.kind, NodeKind::Shape { fill: None, .. });
+        if matches!(name, "animation" | "transition" | "matchedGeometryEffect") {
+            self.diags.warning(
+                diag::ANIMATION_NOT_PLAYED,
+                span,
+                format!("'.{name}' is not played in the preview: it shows the end state (ignored)"),
+            );
+            return base;
+        }
         let known = SUPPORTED.contains(&name) || (name == "fill" && is_shape);
         let Some(suffix) = suffix.filter(|_| known) else {
             let message = if name == "fill" && !is_shape {

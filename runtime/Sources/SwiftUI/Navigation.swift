@@ -180,39 +180,134 @@ extension View {
     public func coordinateSpace(name: some Hashable) -> some View { self }
 }
 
-public struct Animation {
-    public static let `default` = Animation()
-    public static func easeIn(duration: Double = 0.35) -> Animation { Animation() }
-    public static func easeOut(duration: Double = 0.35) -> Animation { Animation() }
-    public static func easeInOut(duration: Double = 0.35) -> Animation { Animation() }
-    public static func linear(duration: Double = 0.35) -> Animation { Animation() }
-    public static var easeIn: Animation { Animation() }
-    public static var easeOut: Animation { Animation() }
-    public static var easeInOut: Animation { Animation() }
-    public static var linear: Animation { Animation() }
-    public static func spring(duration: Double = 0.5, bounce: Double = 0, blendDuration: Double = 0) -> Animation { Animation() }
-    public static func spring(response: Double, dampingFraction: Double, blendDuration: Double = 0) -> Animation { Animation() }
-    public static var spring: Animation { Animation() }
-    public func repeatForever(autoreverses: Bool = true) -> Animation { self }
-    public func repeatCount(_ count: Int, autoreverses: Bool = true) -> Animation { self }
-    public func delay(_ delay: Double) -> Animation { self }
-    public func speed(_ speed: Double) -> Animation { self }
+/// How a change moves (see `Animation` of SwiftUI). The engine runs it between
+/// the scene states, so the view is not resolved again while it plays.
+public struct Animation: Equatable {
+    var spec: WireAnimSpec
+
+    init(_ curve: WireCurve) {
+        spec = WireAnimSpec(curve: curve, delay: 0, repeatCount: 1, forever: false, autoreverses: false, speed: 1)
+    }
+
+    /// Spring with the damping ratio that `bounce` means (0 critical, 1 undamped).
+    static func bounceSpring(_ duration: Double, _ bounce: Double) -> Animation {
+        let b = max(-0.99, min(1, bounce))
+        let damping = b >= 0 ? 1 - b : 1 / (1 + b)
+        return Animation(.spring(response: Float(max(duration, 0.001)), damping: Float(damping)))
+    }
+
+    /// The animation of `withAnimation { }`: a smooth spring.
+    public static let `default` = Animation.bounceSpring(0.5, 0)
+    public static func easeIn(duration: Double = 0.35) -> Animation { Animation(.easeIn(duration: Float(duration))) }
+    public static func easeOut(duration: Double = 0.35) -> Animation { Animation(.easeOut(duration: Float(duration))) }
+    public static func easeInOut(duration: Double = 0.35) -> Animation { Animation(.easeInOut(duration: Float(duration))) }
+    public static func linear(duration: Double = 0.35) -> Animation { Animation(.linear(duration: Float(duration))) }
+    public static var easeIn: Animation { easeIn() }
+    public static var easeOut: Animation { easeOut() }
+    public static var easeInOut: Animation { easeInOut() }
+    public static var linear: Animation { linear() }
+    public static func spring(duration: Double = 0.5, bounce: Double = 0, blendDuration: Double = 0) -> Animation {
+        bounceSpring(duration, bounce)
+    }
+    public static func spring(response: Double, dampingFraction: Double, blendDuration: Double = 0) -> Animation {
+        Animation(.spring(response: Float(max(response, 0.001)), damping: Float(max(dampingFraction, 0))))
+    }
+    public static var spring: Animation { spring() }
+    public static func smooth(duration: Double = 0.5, extraBounce: Double = 0) -> Animation { bounceSpring(duration, extraBounce) }
+    public static var smooth: Animation { smooth() }
+    public static func snappy(duration: Double = 0.5, extraBounce: Double = 0) -> Animation { bounceSpring(duration, 0.15 + extraBounce) }
+    public static var snappy: Animation { snappy() }
+    public static func bouncy(duration: Double = 0.5, extraBounce: Double = 0) -> Animation { bounceSpring(duration, 0.3 + extraBounce) }
+    public static var bouncy: Animation { bouncy() }
+    /// The engine solves the spring in closed form: the end is where it is within a thousandth.
+    public static func interpolatingSpring(mass: Double = 1, stiffness: Double, damping: Double, initialVelocity: Double = 0) -> Animation {
+        Animation(.interpolatingSpring(mass: Float(mass), stiffness: Float(stiffness), damping: Float(damping)))
+    }
+    public static func interpolatingSpring(duration: Double = 0.5, bounce: Double = 0, initialVelocity: Double = 0) -> Animation {
+        bounceSpring(duration, bounce)
+    }
+    public func repeatForever(autoreverses: Bool = true) -> Animation {
+        var a = self
+        a.spec.forever = true
+        a.spec.autoreverses = autoreverses
+        return a
+    }
+    public func repeatCount(_ count: Int, autoreverses: Bool = true) -> Animation {
+        var a = self
+        a.spec.repeatCount = UInt32(max(count, 1))
+        a.spec.autoreverses = autoreverses
+        return a
+    }
+    public func delay(_ delay: Double) -> Animation {
+        var a = self
+        a.spec.delay += Float(max(delay, 0))
+        return a
+    }
+    public func speed(_ speed: Double) -> Animation {
+        var a = self
+        a.spec.speed *= Float(speed)
+        return a
+    }
+
+    /// `.animation(nil)` and `withAnimation(nil)`: the change happens at once.
+    static let none = Animation(.none)
 }
 
+/// Runs `body`; the state changes it makes are shown with `animation`.
 @MainActor public func withAnimation<R>(_ animation: Animation? = .default, _ body: () throws -> R) rethrows -> R {
-    try body()
+    let saved = _OIRuntime.transaction
+    _OIRuntime.transaction = (animation ?? Animation.none).spec
+    defer { _OIRuntime.transaction = saved }
+    return try body()
 }
 
+/// What a view does while it is inserted or removed: the engine's
+/// `TransitionEffect` for each (see `.transition`).
 public struct AnyTransition {
-    public static let opacity = AnyTransition()
-    public static let slide = AnyTransition()
-    public static let scale = AnyTransition()
-    public static let identity = AnyTransition()
-    public static func move(edge: Edge) -> AnyTransition { AnyTransition() }
-    public static func scale(scale: CGFloat) -> AnyTransition { AnyTransition() }
-    public static func offset(x: CGFloat = 0, y: CGFloat = 0) -> AnyTransition { AnyTransition() }
-    public static func asymmetric(insertion: AnyTransition, removal: AnyTransition) -> AnyTransition { AnyTransition() }
-    public func combined(with other: AnyTransition) -> AnyTransition { self }
+    var insertion: WireTransitionEffect
+    var removal: WireTransitionEffect
+
+    static let none = WireTransitionEffect(opacity: false, edge: 0, scale: 1, offsetX: 0, offsetY: 0)
+    init(_ both: WireTransitionEffect) { insertion = both; removal = both }
+    init(insertion: WireTransitionEffect, removal: WireTransitionEffect) { self.insertion = insertion; self.removal = removal }
+
+    public static let opacity = AnyTransition(WireTransitionEffect(opacity: true, edge: 0, scale: 1, offsetX: 0, offsetY: 0))
+    public static let scale = scale(scale: 0)
+    public static let identity = AnyTransition(none)
+    public static let slide = AnyTransition(
+        insertion: WireTransitionEffect(opacity: false, edge: 2, scale: 1, offsetX: 0, offsetY: 0),
+        removal: WireTransitionEffect(opacity: false, edge: 4, scale: 1, offsetX: 0, offsetY: 0))
+    public static func move(edge: Edge) -> AnyTransition {
+        let code: UInt8
+        switch edge {
+        case .top: code = 1
+        case .leading: code = 2
+        case .bottom: code = 3
+        case .trailing: code = 4
+        }
+        return AnyTransition(WireTransitionEffect(opacity: false, edge: code, scale: 1, offsetX: 0, offsetY: 0))
+    }
+    public static func scale(scale: CGFloat) -> AnyTransition {
+        AnyTransition(WireTransitionEffect(opacity: false, edge: 0, scale: max(Float(scale), 0.001), offsetX: 0, offsetY: 0))
+    }
+    public static func scale(scale: CGFloat, anchor: UnitPoint) -> AnyTransition { self.scale(scale: scale) }
+    public static func offset(x: CGFloat = 0, y: CGFloat = 0) -> AnyTransition {
+        AnyTransition(WireTransitionEffect(opacity: false, edge: 0, scale: 1, offsetX: Float(x), offsetY: Float(y)))
+    }
+    public static func offset(_ offset: CGSize) -> AnyTransition { self.offset(x: offset.width, y: offset.height) }
+    public static func asymmetric(insertion: AnyTransition, removal: AnyTransition) -> AnyTransition {
+        AnyTransition(insertion: insertion.insertion, removal: removal.removal)
+    }
+    /// Both at once: fades combine, scales multiply, shifts add; with two edges the later wins.
+    public func combined(with other: AnyTransition) -> AnyTransition {
+        func merge(_ a: WireTransitionEffect, _ b: WireTransitionEffect) -> WireTransitionEffect {
+            WireTransitionEffect(
+                opacity: a.opacity || b.opacity, edge: b.edge != 0 ? b.edge : a.edge, scale: a.scale * b.scale,
+                offsetX: a.offsetX + b.offsetX, offsetY: a.offsetY + b.offsetY)
+        }
+        return AnyTransition(insertion: merge(insertion, other.insertion), removal: merge(removal, other.removal))
+    }
+    /// The animation of a transition on its own is not supported: the transaction's applies.
     public func animation(_ animation: Animation?) -> AnyTransition { self }
 }
 
@@ -278,12 +373,51 @@ extension Text {
 }
 
 extension View {
-    public func animation<V: Equatable>(_ animation: Animation?, value: V) -> some View { self }
-    public func animation(_ animation: Animation?) -> some View { self }
-    public func transition(_ t: AnyTransition) -> some View { self }
-    public func scaleEffect(_ s: CGFloat, anchor: UnitPoint = .center) -> some View { self }
-    public func scaleEffect(x: CGFloat = 1, y: CGFloat = 1, anchor: UnitPoint = .center) -> some View { self }
-    public func rotationEffect(_ angle: Angle, anchor: UnitPoint = .center) -> some View { self }
+    /// While `value` changes, the changes of the view animate with `animation`.
+    public func animation<V: Equatable>(_ animation: Animation?, value: V) -> some View {
+        _EnvModified(content: self, apply: { $0 }, wrap: { nodes, _ in
+            let key = _OIContext.path + "#anim"
+            let changed = (_OIContext.memory[key] as? V).map { $0 != value } ?? false
+            _OIContext.memory[key] = value
+            if changed { for node in nodes { node.animate = (animation ?? Animation.none).spec } }
+            return nodes
+        })
+    }
+    /// The old form without a value: every change below it animates.
+    public func animation(_ animation: Animation?) -> some View {
+        _Modified(content: self, apply: { $0 }, wrap: { nodes in
+            for node in nodes { node.animate = (animation ?? Animation.none).spec }
+            return nodes
+        })
+    }
+    public func transition(_ t: AnyTransition) -> some View {
+        _Modified(content: self, apply: { $0 }, wrap: { nodes in
+            [Node(.transition(insertion: t.insertion, removal: t.removal), nodes)]
+        })
+    }
+    public func scaleEffect(_ s: CGFloat, anchor: UnitPoint = .center) -> some View {
+        scaleEffect(x: s, y: s, anchor: anchor)
+    }
+    public func scaleEffect(x: CGFloat = 1, y: CGFloat = 1, anchor: UnitPoint = .center) -> some View {
+        _Modified(content: self, apply: { $0 }, wrap: { nodes in
+            [Node(.scale(x: Float(x), y: Float(y), ax: Float(anchor.x), ay: Float(anchor.y)), nodes)]
+        })
+    }
+    public func rotationEffect(_ angle: Angle, anchor: UnitPoint = .center) -> some View {
+        _Modified(content: self, apply: { $0 }, wrap: { nodes in
+            [Node(.rotation(degrees: Float(angle.radians * 180 / .pi), ax: Float(anchor.x), ay: Float(anchor.y)), nodes)]
+        })
+    }
+    /// Not run: the view just stays where it is, and the preview says so.
+    public func matchedGeometryEffect<ID: Hashable>(
+        id: ID, in namespace: Namespace.ID, properties: MatchedGeometryProperties = .frame,
+        anchor: UnitPoint = .center, isSource: Bool = true
+    ) -> some View {
+        _EnvModified(content: self, apply: { $0 }, wrap: { nodes, _ in
+            _OIContext.note("unsupported-animation", "matchedGeometryEffect is not animated: the view jumps to its new place")
+            return nodes
+        })
+    }
     public func blur(radius: CGFloat) -> some View { self }
     public func shadow(color: Color = Color(red: 0, green: 0, blue: 0, opacity: 0.25), radius: CGFloat, x: CGFloat = 0, y: CGFloat = 0) -> some View { self }
     public func zIndex(_ value: Double) -> some View { self }
@@ -382,4 +516,19 @@ public struct _OIPlaceholderView: View, _Primitive {
         let box = Node(.frame(w: nil, h: nil, maxW: .infinity, maxH: .infinity, ax: 0.5, ay: 0.5), [text])
         return [Node(.layer(back: true), [box, Node(.fill(RGBA(r: 128, g: 128, b: 128, a: 60), radius: 8))])]
     }
+}
+
+/// `@Namespace`: the id `matchedGeometryEffect` groups views by.
+@propertyWrapper public struct Namespace: DynamicProperty {
+    public struct ID: Hashable { public init() {} }
+    public var wrappedValue: ID { ID() }
+    public init() {}
+}
+
+public struct MatchedGeometryProperties: OptionSet {
+    public let rawValue: Int
+    public init(rawValue: Int) { self.rawValue = rawValue }
+    public static let position = MatchedGeometryProperties(rawValue: 1)
+    public static let size = MatchedGeometryProperties(rawValue: 2)
+    public static let frame = MatchedGeometryProperties(rawValue: 3)
 }

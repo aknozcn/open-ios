@@ -346,3 +346,28 @@ fn other_state_and_properties_are_diagnosed_where_used() {
         eval_struct(members, "Text(\"a\").padding(name).foregroundStyle(name)");
     }
 }
+
+#[test]
+fn animation_is_reported_not_dropped_silently() {
+    // The interpreter draws the end state: each animation modifier says so.
+    for text in [
+        ".animation(.easeIn, value: x)",
+        ".transition(.opacity)",
+        ".matchedGeometryEffect(id: 1, in: ns)",
+    ] {
+        let (node, diags) = eval(&format!("Text(\"a\"){text}"));
+        assert_eq!(diags, ["OI3070"], "{text}");
+        assert!(matches!(node.kind, NodeKind::Text { .. }), "{text}");
+    }
+    // `withAnimation` sits in an action the preview never runs; it is still found.
+    let (_, diags) = eval_struct(
+        "@State var on = false",
+        "Button(\"Go\") { withAnimation(.spring()) { on.toggle() } }",
+    );
+    assert_eq!(
+        diags.iter().map(|d| d.0).collect::<Vec<_>>(),
+        ["OI3070"],
+        "{diags:?}"
+    );
+    assert!(diags[0].1.contains("withAnimation"), "{diags:?}");
+}

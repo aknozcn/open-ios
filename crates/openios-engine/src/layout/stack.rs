@@ -91,6 +91,9 @@ impl Layout<'_> {
                 | Modifier::Clip(_)
                 | Modifier::Opacity(_)
                 | Modifier::Offset { .. }
+                | Modifier::ScaleEffect { .. }
+                | Modifier::RotationEffect { .. }
+                | Modifier::Transition { .. }
                 | Modifier::Environment(_)
                 | Modifier::LayoutPriority(_)
                 | Modifier::AlignmentGuide { .. },

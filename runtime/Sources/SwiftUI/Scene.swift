@@ -29,6 +29,8 @@ enum _OIScene {
     nonisolated(unsafe) static var readers: [UInt64: String] = [:]
     nonisolated(unsafe) static var layouts: [UInt64: Node] = [:]
     nonisolated(unsafe) static var commits = 0
+    /// `.animation(_:value:)` of the pass in progress: scene id and animation.
+    nonisolated(unsafe) static var animates: [(UInt64, WireAnimSpec)] = []
 
     static let span = WireSpan(line: 1, col: 1)
     static let center = WireAlignment(x: 0.5, y: 0.5)
@@ -101,6 +103,12 @@ enum _OIScene {
     /// Lowers `n` (and its children); returns the id of its outermost scene node.
     @discardableResult
     static func lower(_ n: Node) -> UInt64 {
+        let id = lowerNode(n)
+        if let spec = n.animate { animates.append((id, spec)) }
+        return id
+    }
+
+    static func lowerNode(_ n: Node) -> UInt64 {
         let key = n.key
         if let name = n.placeholder {
             let id = placeholder(key, name, "no engine equivalent")
@@ -287,6 +295,18 @@ enum _OIScene {
             let id = emit(key, .modified(.offset(x: x, y: y)), [group(n.children, key + "/g")])
             n.frameId = id
             return id
+        case .scale(let x, let y, let ax, let ay):
+            let id = emit(key, .modified(.scaleEffect(x: x, y: y, anchor: WireAlignment(x: ax, y: ay))), [group(n.children, key + "/g")])
+            n.frameId = id
+            return id
+        case .rotation(let degrees, let ax, let ay):
+            let id = emit(key, .modified(.rotationEffect(degrees: degrees, anchor: WireAlignment(x: ax, y: ay))), [group(n.children, key + "/g")])
+            n.frameId = id
+            return id
+        case .transition(let insertion, let removal):
+            let id = emit(key, .modified(.transition(insertion: insertion, removal: removal)), [group(n.children, key + "/g")])
+            n.frameId = id
+            return id
         case .opacity(let value):
             let id = emit(key, .modified(.opacity(value)), [group(n.children, key + "/g")])
             n.frameId = id
@@ -325,6 +345,7 @@ enum _OIScene {
     static func diff(_ top: Node) -> [WireOp] {
         current = [:]
         order = []
+        animates = []
         buttons = [:]
         readers = [:]
         layouts = [:]

@@ -894,12 +894,12 @@ impl Compositor {
                     }
                 }
                 _ => {
-                    if let Op::PushTranslate { .. } = op {
+                    if let Op::PushTranslate { .. } | Op::PushTransform { .. } = op {
                         if let Some(top) = open.last_mut() {
                             top.shifted += 1;
                         }
                     }
-                    if let Op::PopTranslate = op {
+                    if let Op::PopTranslate | Op::PopTransform = op {
                         if let Some(top) = open.last_mut() {
                             top.shifted = top.shifted.saturating_sub(1);
                         }

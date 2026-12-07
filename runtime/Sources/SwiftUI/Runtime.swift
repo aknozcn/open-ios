@@ -23,6 +23,10 @@ enum _OIRuntime {
     nonisolated(unsafe) static var trace = false
     /// True when the window belongs to an `openios live` process (frames go to it).
     nonisolated(unsafe) static var piped = false
+    /// The animation of the `withAnimation` that is running, and the one its
+    /// state change left for the next update (the update runs later).
+    nonisolated(unsafe) static var transaction: WireAnimSpec?
+    nonisolated(unsafe) static var transactionForUpdate: WireAnimSpec?
 
     @MainActor static func run<A: App>(_ type: A.Type) {
         let environment = ProcessInfo.processInfo.environment
@@ -60,6 +64,7 @@ enum _OIRuntime {
     }
 
     static func invalidate() {
+        if let transaction { transactionForUpdate = transaction }
         guard live, !pending else { return }
         pending = true
         DispatchQueue.main.async { MainActor.assumeIsolated { update() } }
@@ -151,6 +156,8 @@ enum _OIRuntime {
     @MainActor static func update(_ depth: Int = 0) {
         pending = false
         guard let app else { return }
+        let animation = transactionForUpdate
+        transactionForUpdate = nil
         let started = DispatchTime.now()
         var nodes: [Node] = []
         _OIContext.path = ""
@@ -163,7 +170,13 @@ enum _OIRuntime {
         let top = nodes.count == 1 ? nodes[0] : Node(.stack(vertical: true, spacing: 0, cross: 0.5), nodes)
         root = top
         let resolved = micros(started)
-        let ops = _OIScene.diff(top)
+        var ops = _OIScene.diff(top)
+        // The animations that apply to this commit: the whole scene's, then the views' own
+        // (the innermost wins in the engine).
+        if !ops.isEmpty {
+            if let animation { ops.append(.animate(id: _OIScene.pendingRoot, spec: animation)) }
+            for (id, spec) in _OIScene.animates { ops.append(.animate(id: id, spec: spec)) }
+        }
         let lowered = micros(started) - resolved
         var bytes = 0
         var committed: UInt64 = 0
@@ -442,6 +455,9 @@ enum _OIRuntime {
             case .clip: kind = "clip"
             case .opacity: kind = "opacity"
             case .offset: kind = "offset"
+            case .scale: kind = "scale"
+            case .rotation: kind = "rotation"
+            case .transition: kind = "transition"
             case .layoutPriority: kind = "priority"
             case .fixedSize: kind = "fixedsize"
             case .ignoresSafeArea: kind = "safearea"

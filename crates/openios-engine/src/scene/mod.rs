@@ -11,12 +11,14 @@ use std::collections::{HashMap, HashSet};
 
 use crate::style::{ColorValue, EnvValue};
 
+mod anim;
 mod chrome;
 mod grid;
 pub mod nested;
 mod props;
 mod scroll;
 
+pub use anim::{AnimSpec, Curve, TransitionEffect};
 pub use chrome::ModalStyle;
 pub use grid::{GridSize, GridTrack};
 pub use props::{Alignment, Axis, FrameDim, Insets, ShapeKind, Span};
@@ -75,6 +77,19 @@ pub enum Modifier {
         offset: f32,
         width: f32,
         height: f32,
+    },
+    /// `.scaleEffect`: draws the view scaled about `anchor` (factors of its
+    /// frame) without changing its layout. Children: `[child]`.
+    ScaleEffect { x: f32, y: f32, anchor: Alignment },
+    /// `.rotationEffect`: draws the view turned clockwise by `degrees` about
+    /// `anchor` without changing its layout. Children: `[child]`.
+    RotationEffect { degrees: f32, anchor: Alignment },
+    /// `.transition`: what the view does when it is inserted into the tree
+    /// (`insertion`) or removed from it (`removal`) in an animated transaction.
+    /// Children: `[child]`.
+    Transition {
+        insertion: TransitionEffect,
+        removal: TransitionEffect,
     },
 }
 
@@ -397,6 +412,10 @@ pub enum Op {
     Remove(NodeId),
     /// Makes a node the root.
     SetRoot(NodeId),
+    /// The changes of this transaction animate with `spec`: for `id` and all
+    /// the nodes below it (the innermost `Animate` wins). It does not change
+    /// the scene; the engine's animator reads it (`Scene::animations`).
+    Animate { id: NodeId, spec: AnimSpec },
 }
 
 /// Operations applied together or not at all.
@@ -436,6 +455,8 @@ pub struct Scene {
     /// Nodes the engine makes from the tree (the "more items" row of a lazy
     /// container), by id with [`ENGINE_ID_BIT`].
     derived: HashMap<NodeId, SceneNode>,
+    /// The `Animate` operations of the last commit.
+    animations: Vec<(NodeId, AnimSpec)>,
 }
 
 impl Scene {
@@ -460,6 +481,12 @@ impl Scene {
         self.nodes.is_empty()
     }
 
+    /// What the last commit asked to animate: the node and how. Empty when the
+    /// last commit had no `Op::Animate`.
+    pub fn animations(&self) -> &[(NodeId, AnimSpec)] {
+        &self.animations
+    }
+
     /// Counts successful commits.
     pub fn version(&self) -> u64 {
         self.version
@@ -472,8 +499,10 @@ impl Scene {
     pub fn commit(&mut self, tx: Transaction) -> Result<(), SceneError> {
         let mut nodes = self.nodes.clone();
         let mut root = self.root;
+        let mut animations = Vec::new();
         for op in tx.ops {
             match op {
+                Op::Animate { id, spec } => animations.push((id, spec)),
                 Op::Create(node) => {
                     if node.id == 0 || node.id & ENGINE_ID_BIT != 0 {
                         return Err(SceneError::ReservedId);
@@ -518,7 +547,11 @@ impl Scene {
             }
         }
         validate(&nodes)?;
+        if let Some(&(id, _)) = animations.iter().find(|(id, _)| !nodes.contains_key(id)) {
+            return Err(SceneError::UnknownNode(id));
+        }
         self.nodes = nodes;
+        self.animations = animations;
         self.root = root;
         self.version += 1;
         self.refresh_derived();

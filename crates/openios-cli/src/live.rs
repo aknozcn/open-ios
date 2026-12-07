@@ -201,6 +201,7 @@ fn run_loop(args: &LiveArgs, stop: &AtomicBool) -> anyhow::Result<()> {
         quit: false,
         raw: raw_rx,
         pointer: (0.0, 0.0),
+        ticker: live_run::Ticker::default(),
     };
     let mut pending: Vec<PathBuf> = Vec::new();
     let mut detected = Instant::now();
@@ -281,6 +282,8 @@ struct Live {
     raw: Receiver<RawInput>,
     /// Where the pointer was last (a wheel turn has no position of its own).
     pointer: (f32, f32),
+    /// When the app is asked for the next step of an animation.
+    ticker: live_run::Ticker,
 }
 
 /// One pointer or wheel event of the window thread (`EVENT_*` kinds; for the
@@ -467,15 +470,20 @@ impl Live {
             }
         }
         events.extend(runner.launcher().poll());
-        let mut frame: Option<(Vec<u8>, Option<Vec<u8>>)> = None;
+        let mut frame: Option<(Vec<u8>, Option<Vec<u8>>, bool)> = None;
         for event in events {
             match event {
                 LaunchEvent::Ready { pid } => {
                     self.session.app_ready(pid);
                     self.session.run.surface.new_app();
+                    self.ticker.reset();
                     changed = true;
                 }
-                LaunchEvent::Frame { list, scroll } => frame = Some((list, scroll)),
+                LaunchEvent::Frame {
+                    list,
+                    scroll,
+                    wants_ticks,
+                } => frame = Some((list, scroll, wants_ticks)),
                 LaunchEvent::Notes(lines) => self.session.run.add_notes(lines),
                 LaunchEvent::Restored(counts) => {
                     self.session.run.restored = Some(counts);
@@ -502,10 +510,17 @@ impl Live {
         }
         // Only the newest frame is drawn: the others are already out of date.
         let mut frame_shown = false;
-        if let Some((list, scroll)) = frame {
+        if let Some((list, scroll, wants_ticks)) = frame {
+            self.ticker.frame(wants_ticks);
             match self.session.apply_frame(&list, scroll.as_deref()) {
                 Ok(()) => frame_shown = self.session.run.prefers_app_frame(),
                 Err(why) => self.session.run.add_notes(vec![why]),
+            }
+        }
+        // An animating app is asked for its next step; the answer is a frame.
+        if let Some(runner) = &mut self.runner {
+            if let Some(time) = self.ticker.due(live_run::window_time_us()) {
+                runner.launcher().input().tick(time);
             }
         }
         // The window's own redraw timer: the app's frame moves between two of

@@ -82,8 +82,30 @@ pub(crate) fn eval_file_with(
         return None;
     };
     eval.state = eval.state_of(declaration, body);
+    eval.report_with_animation(declaration);
     let root = eval.body(body);
     Some(View { name, root })
+}
+
+impl Evaluator<'_> {
+    /// `withAnimation { }` changes state, which the preview never runs, so it
+    /// is said once per call instead of dropped without a word.
+    fn report_with_animation(&mut self, node: Syntax) {
+        if node.kind() == "call_expression" {
+            let callee = node.named_child(0).map(|c| &self.source[c.byte_range()]);
+            if callee == Some("withAnimation") {
+                let span = self.span(node);
+                self.diags.warning(
+                    diag::ANIMATION_NOT_PLAYED,
+                    span,
+                    "'withAnimation' is not played in the preview: it shows the end state (ignored)",
+                );
+            }
+        }
+        for child in children(node) {
+            self.report_with_animation(child);
+        }
+    }
 }
 
 fn children(node: Syntax<'_>) -> Vec<Syntax<'_>> {

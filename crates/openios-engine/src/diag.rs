@@ -30,6 +30,10 @@ pub const GEOMETRY_UNSETTLED: &str = "OI3062";
 /// A custom `Layout` could not run or broke a rule (no callbacks, bad size,
 /// a subview not placed or placed twice).
 pub const CUSTOM_LAYOUT: &str = "OI3063";
+/// `withAnimation`, `.animation`, `.transition` or `.matchedGeometryEffect` in
+/// the interpreter: only the end state is drawn, nothing moves (the compiled
+/// runtime plays it).
+pub const ANIMATION_NOT_PLAYED: &str = "OI3070";
 /// An `Image(systemName:)` without a stand-in icon (drawn as a placeholder).
 pub const UNKNOWN_SYMBOL: &str = "OI3060";
 /// `.symbolRenderingMode(.palette)` or `.multicolor`: drawn in one color.

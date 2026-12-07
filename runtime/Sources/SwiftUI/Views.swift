@@ -78,6 +78,12 @@ final class Node {
         case opacity(Float)
         /// Moves the child without changing its layout size.
         case offset(x: Float, y: Float)
+        /// `.scaleEffect`: drawn scaled about the anchor (a unit point); layout is unchanged.
+        case scale(x: Float, y: Float, ax: Float, ay: Float)
+        /// `.rotationEffect`: drawn rotated clockwise about the anchor.
+        case rotation(degrees: Float, ax: Float, ay: Float)
+        /// `.transition`: what the child does when it is inserted and when it is removed.
+        case transition(insertion: WireTransitionEffect, removal: WireTransitionEffect)
         /// `.layoutPriority`: read by the enclosing stack.
         case layoutPriority(Float)
         /// `.fixedSize`: ideal size on the fixed axes.
@@ -128,6 +134,8 @@ final class Node {
     var scrollIndicators = true
     var scrollDisabled = false
     var hitDisabled = false
+    /// `.animation(_:value:)`: the animation of the changes of this node and below, when its value changed.
+    var animate: WireAnimSpec?
     /// Identity across updates: the path of the view that made the node.
     let key: String
     /// A `Color` view (not a shape): it may extend into the safe area as a background.

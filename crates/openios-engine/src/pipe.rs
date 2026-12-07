@@ -4,7 +4,7 @@
 //! crate's `link` moves the bytes, and a headless host can loop the same
 //! messages back in-process through [`AppMsg::encode`] and [`AppMsg::read`].
 //!
-//! Framing (protocol [`PROTO`] 3): every message is an 8-byte header and a
+//! Framing (protocol [`PROTO`] 4): every message is an 8-byte header and a
 //! body. The header is `u32` body length, `u16` message type, `u16` reserved
 //! (must be zero), all little endian. The body fields follow, little endian:
 //! `u8`/`u16`/`u32`/`u64`, `f32`, and strings and byte blobs as `u32` length
@@ -35,7 +35,11 @@ pub const MAGIC: [u8; 4] = *b"OIPE";
 /// 3: a frame's display list keeps its scroll regions (`PushScroll`) and the
 /// `SCRL` section describes them, so the window process scrolls by itself; the
 /// window reports settled offsets with [`HostMsg::ScrollChanged`].
-pub const PROTO: u16 = 3;
+///
+/// 4: while the scene animates, a frame carries [`FLAG_WANTS_TICKS`] and the
+/// window answers with [`HostMsg::Tick`], which makes the app paint the next
+/// step of the animation (see `openios_engine::anim`).
+pub const PROTO: u16 = 4;
 /// Length of the header in front of every body.
 pub const HEADER_LEN: usize = 8;
 /// Largest body of one message (a display list of a busy screen is far
@@ -84,6 +88,7 @@ pub mod ty {
     pub const SAVE_STATE: u16 = 0x0105;
     pub const CLOSE: u16 = 0x0106;
     pub const SCROLL_CHANGED: u16 = 0x010a;
+    pub const TICK: u16 = 0x0109;
 }
 
 /// Type numbers kept for later phases (scroll and animation, P9). They are
@@ -97,11 +102,9 @@ pub mod reserved {
     pub const WHEEL: u16 = 0x0107;
     /// Window to app: a key.
     pub const KEY: u16 = 0x0108;
-    /// Window to app: a time step (`Tick{time_us}`).
-    pub const TICK: u16 = 0x0109;
 
     pub fn is_reserved(ty: u16) -> bool {
-        matches!(ty, SCROLL_TO | DIAGNOSTICS | WHEEL | KEY | TICK)
+        matches!(ty, SCROLL_TO | DIAGNOSTICS | WHEEL | KEY)
     }
 }
 
@@ -114,7 +117,7 @@ pub const TAG_ANIM: [u8; 4] = *b"ANIM";
 /// Reserved: rectangles where the app captures a drag.
 pub const TAG_HITS: [u8; 4] = *b"HITS";
 
-/// The app wants a `Tick` after this frame (reserved: nothing ticks yet).
+/// The app wants a [`HostMsg::Tick`] after this frame: something animates.
 pub const FLAG_WANTS_TICKS: u32 = 1;
 /// The frame replaces the old one without animating (the first frame after a
 /// restore).
@@ -275,6 +278,11 @@ impl Frame {
         self.section(TAG_SCRL)
     }
 
+    /// True if the app wants a [`HostMsg::Tick`] after this frame.
+    pub fn wants_ticks(&self) -> bool {
+        self.flags & FLAG_WANTS_TICKS != 0
+    }
+
     /// A frame with a display list and the scroll regions it refers to.
     pub fn with_scroll(seq: u64, time_us: u64, list: Vec<u8>, scroll: Vec<u8>) -> Self {
         let mut frame = Self::with_list(seq, time_us, list);
@@ -404,6 +412,12 @@ pub enum HostMsg {
         x: f32,
         y: f32,
         phase: ScrollPhase,
+    },
+    /// The window clock has reached `time_us` and the last frame asked for
+    /// ticks: the app paints the animation at that time and sends the frame.
+    /// The window sends the next one after that frame arrives (or after 100 ms).
+    Tick {
+        time_us: u64,
     },
     /// Keyboard text for the focused field.
     Text(String),
@@ -761,6 +775,11 @@ impl HostMsg {
                 });
                 o.finish()
             }
+            Self::Tick { time_us } => {
+                let mut o = Out::new(ty::TICK);
+                o.u64(*time_us);
+                o.finish()
+            }
             Self::Text(text) => {
                 if text.len() > MAX_TYPED {
                     return Err(PipeError::TooLarge(text.len()));
@@ -818,6 +837,7 @@ impl HostMsg {
                     phase,
                 }
             }
+            ty::TICK => Self::Tick { time_us: r.u64()? },
             ty::TEXT => Self::Text(r.string(MAX_TYPED)?),
             ty::REQUEST => {
                 let id = r.u32()?;
@@ -975,6 +995,7 @@ mod tests {
                 time_us: 123_456 + i as u64,
             });
         }
+        samples.push(HostMsg::Tick { time_us: 16_000 });
         samples
     }
 
@@ -1066,7 +1087,7 @@ mod tests {
             ty::SAVE_STATE,
             ty::CLOSE,
             ty::SCROLL_CHANGED,
-            reserved::TICK,
+            ty::TICK,
             0x7fff,
         ];
         for round in 0..30_000 {
@@ -1147,7 +1168,6 @@ mod tests {
             reserved::DIAGNOSTICS,
             reserved::WHEEL,
             reserved::KEY,
-            reserved::TICK,
         ] {
             assert!(reserved::is_reserved(t));
             assert_eq!(AppMsg::decode(t, &[]), Err(PipeError::Reserved(t)));

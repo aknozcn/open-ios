@@ -16,6 +16,13 @@
 //! contract), so it is compared through the Text frames, whose width and height
 //! come from measuring the string.
 //!
+//! Animation (fixtures/80-animation.swift): both lay out the END state, so the
+//! layouts agree. The known difference is not in the layout: B plays the
+//! change by interpolating that end state over time (`withAnimation`,
+//! `.animation(_:value:)`, `.transition`), A draws the end state only and
+//! reports each of them as OI3070. Layout is not re-run per frame in B either:
+//! text keeps its end-state wrapping and hit tests use the end state.
+//!
 //! Fixtures B cannot compile are listed as skipped with the compiler's first
 //! error. Differences that are understood are in `KNOWN` and are checked in
 //! both directions: a known difference that disappears fails the test too.

@@ -154,6 +154,67 @@ impl LayoutNode {
     }
 }
 
+/// A drawing effect on a group of views: `.scaleEffect`, `.rotationEffect`,
+/// and what the animator applies for a transition. The matrix turns the group
+/// about the anchor, then moves it by `(dx, dy)`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Effect {
+    pub dx: f32,
+    pub dy: f32,
+    pub sx: f32,
+    pub sy: f32,
+    /// Clockwise.
+    pub degrees: f32,
+    pub opacity: f32,
+    /// The point the group turns and scales about, as factors of the frame.
+    pub anchor: (f32, f32),
+}
+
+impl Effect {
+    pub const IDENTITY: Effect = Effect {
+        dx: 0.0,
+        dy: 0.0,
+        sx: 1.0,
+        sy: 1.0,
+        degrees: 0.0,
+        opacity: 1.0,
+        anchor: (0.5, 0.5),
+    };
+
+    pub fn is_identity(&self) -> bool {
+        self.is_untransformed() && self.opacity >= 1.0
+    }
+
+    /// True if the group is not moved, scaled or turned (it may be faded).
+    pub fn is_untransformed(&self) -> bool {
+        self.dx == 0.0 && self.dy == 0.0 && self.sx == 1.0 && self.sy == 1.0 && self.degrees == 0.0
+    }
+
+    /// True if the group is only moved (and maybe faded).
+    pub fn is_translation(&self) -> bool {
+        self.sx == 1.0 && self.sy == 1.0 && self.degrees == 0.0
+    }
+
+    /// The transform for a group whose frame is `frame`: `[sx, ky, kx, sy, tx,
+    /// ty]` (`x' = sx*x + kx*y + tx`).
+    pub fn matrix(&self, frame: Rect) -> [f32; 6] {
+        let (ax, ay) = (
+            frame.x + self.anchor.0 * frame.w,
+            frame.y + self.anchor.1 * frame.h,
+        );
+        let (sin, cos) = self.degrees.to_radians().sin_cos();
+        let (a, b, c, d) = (cos * self.sx, sin * self.sx, -sin * self.sy, cos * self.sy);
+        [
+            a,
+            b,
+            c,
+            d,
+            self.dx + ax - (a * ax + c * ay),
+            self.dy + ay - (b * ax + d * ay),
+        ]
+    }
+}
+
 /// What a node draws itself, before its children.
 #[doc(hidden)]
 #[derive(Debug, Clone)]
@@ -180,6 +241,9 @@ pub enum Content {
     Clip(ShapeKind),
     /// Children are composited as one group with this opacity.
     Opacity(f32),
+    /// Children are drawn as one group moved, scaled, turned and faded (see
+    /// [`Effect`]); layout is not affected.
+    Effect(Effect),
     /// A scroll view: children are in content coordinates (see `compose`).
     Scroll(ScrollInfo),
     /// Bars, cards and glyphs that navigation and presentation nodes draw
@@ -514,6 +578,9 @@ impl<'a> Layout<'a> {
                     | Modifier::Overlay { .. }
                     | Modifier::Clip(_)
                     | Modifier::Opacity(_)
+                    | Modifier::ScaleEffect { .. }
+                    | Modifier::RotationEffect { .. }
+                    | Modifier::Transition { .. }
                     | Modifier::Offset { .. } => self.size_that_fits(child, proposal, env)?,
                     Modifier::Environment(value) => {
                         self.size_that_fits(child, proposal, &env.with(*value))?
@@ -823,6 +890,31 @@ impl<'a> Layout<'a> {
                     Modifier::Opacity(opacity) => {
                         children.push(self.place(child, origin, proposal, env)?);
                         ("Opacity", Content::Opacity(*opacity))
+                    }
+                    Modifier::ScaleEffect { x, y, anchor } => {
+                        children.push(self.place(child, origin, proposal, env)?);
+                        let effect = Effect {
+                            sx: *x,
+                            sy: *y,
+                            anchor: (anchor.x, anchor.y),
+                            ..Effect::IDENTITY
+                        };
+                        ("ScaleEffect", Content::Effect(effect))
+                    }
+                    Modifier::RotationEffect { degrees, anchor } => {
+                        children.push(self.place(child, origin, proposal, env)?);
+                        let effect = Effect {
+                            degrees: *degrees,
+                            anchor: (anchor.x, anchor.y),
+                            ..Effect::IDENTITY
+                        };
+                        ("RotationEffect", Content::Effect(effect))
+                    }
+                    // What a transition does is read from the scene by the
+                    // animator; the node only marks where it sits.
+                    Modifier::Transition { .. } => {
+                        children.push(self.place(child, origin, proposal, env)?);
+                        ("Transition", Content::Nothing)
                     }
                     Modifier::Offset { x, y } => {
                         let moved = (origin.0 + x, origin.1 + y);

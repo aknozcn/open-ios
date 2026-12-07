@@ -20,6 +20,8 @@ const KAPPA: f32 = 0.552_284_8;
 enum Group {
     Clip(Rect, Shape),
     Opacity(f32),
+    /// The matrix and the translation in effect when the group started.
+    Transform([f32; 6], (f32, f32)),
 }
 
 enum Entry {
@@ -169,11 +171,15 @@ pub fn rasterize(
                 pixmap: canvas(w, h)?,
                 group: Group::Opacity(*opacity),
             }),
+            Op::PushTransform { matrix } => stack.push(Entry::Layer {
+                pixmap: canvas(w, h)?,
+                group: Group::Transform(*matrix, offset),
+            }),
             Op::PushTranslate { dx, dy } => {
                 stack.push(Entry::Translate(offset));
                 offset = (offset.0 + dx, offset.1 + dy);
             }
-            Op::PopClip | Op::PopOpacity => {
+            Op::PopClip | Op::PopOpacity | Op::PopTransform => {
                 let Some(Entry::Layer {
                     pixmap: layer,
                     group,
@@ -221,6 +227,20 @@ pub fn rasterize(
                             None,
                         );
                     }
+                    (Op::PopTransform, Group::Transform(matrix, at)) => {
+                        let paint = PixmapPaint {
+                            quality: tiny_skia::FilterQuality::Bilinear,
+                            ..PixmapPaint::default()
+                        };
+                        parent.draw_pixmap(
+                            0,
+                            0,
+                            layer.as_ref(),
+                            &paint,
+                            pixel_transform(matrix, at, scale),
+                            None,
+                        );
+                    }
                     _ => return Err(unbalanced()),
                 }
             }
@@ -242,6 +262,18 @@ pub fn rasterize(
     } else {
         Err(unbalanced())
     }
+}
+
+/// The matrix of a transform group in pixels. The group's ops were drawn at the
+/// translation `at`, in points, so the matrix is conjugated by it, and by the
+/// scale: `S * T(at) * M * T(-at) * S^-1`.
+fn pixel_transform(m: [f32; 6], at: (f32, f32), scale: f32) -> Transform {
+    let [a, b, c, d, e, f] = m;
+    // x' = a x + c y + e, y' = b x + d y + f, in the translated coordinates.
+    // Moving the origin to `at`: t = e + at - M at.
+    let tx = e + at.0 - (a * at.0 + c * at.1);
+    let ty = f + at.1 - (b * at.0 + d * at.1);
+    Transform::from_row(a, b, c, d, tx * scale, ty * scale)
 }
 
 /// A transparent pixmap.
