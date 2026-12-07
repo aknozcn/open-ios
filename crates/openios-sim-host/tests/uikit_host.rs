@@ -172,7 +172,11 @@ fn hosted_uikit_views_draw_text_and_fill_the_space() {
     );
     assert!(second.frame[1] > first.frame[1], "paragraphs stack");
     // The inset of the text view moves the text away from the left edge.
-    assert!(first.frame[0] >= 12.0, "left inset kept: {}", first.frame[0]);
+    assert!(
+        first.frame[0] >= 12.0,
+        "left inset kept: {}",
+        first.frame[0]
+    );
     assert!(frame_of(dump, "text", "Label text").is_some(), "{out}");
     // Text taller than the 100 pt the view was given keeps its height (the view
     // scrolls); it is not squeezed into a line cut with an ellipsis.

@@ -344,7 +344,11 @@ fn alert_presents_and_runs_the_chosen_action() {
 }
 
 /// Counts pixels of `png` in rows `rows` that satisfy `test`.
-fn count_pixels(png: &Path, rows: std::ops::Range<f32>, test: impl Fn(u8, u8, u8) -> bool) -> usize {
+fn count_pixels(
+    png: &Path,
+    rows: std::ops::Range<f32>,
+    test: impl Fn(u8, u8, u8) -> bool,
+) -> usize {
     let pixmap = tiny_skia::Pixmap::load_png(png).expect("png");
     let (w, h) = (pixmap.width() as usize, pixmap.height() as f32);
     let (from, to) = ((rows.start * h) as usize, (rows.end * h) as usize);
@@ -373,8 +377,22 @@ fn tint_reaches_the_tab_bar_and_the_back_button() {
     let png = Path::new(path.trim());
     let green = |r: u8, g: u8, b: u8| g > 140 && r < 90 && b < 110;
     let system_blue = |r: u8, g: u8, b: u8| r < 30 && (100..140).contains(&g) && b > 230;
-    assert!(count_pixels(png, 0.0..0.18, green) > 50, "back button is green: {out}");
-    assert!(count_pixels(png, 0.88..1.0, green) > 50, "selected tab is green: {out}");
-    assert_eq!(count_pixels(png, 0.0..0.18, system_blue), 0, "no system blue in the bar");
-    assert_eq!(count_pixels(png, 0.88..1.0, system_blue), 0, "no system blue in the tab bar");
+    assert!(
+        count_pixels(png, 0.0..0.18, green) > 50,
+        "back button is green: {out}"
+    );
+    assert!(
+        count_pixels(png, 0.88..1.0, green) > 50,
+        "selected tab is green: {out}"
+    );
+    assert_eq!(
+        count_pixels(png, 0.0..0.18, system_blue),
+        0,
+        "no system blue in the bar"
+    );
+    assert_eq!(
+        count_pixels(png, 0.88..1.0, system_blue),
+        0,
+        "no system blue in the tab bar"
+    );
 }
