@@ -261,8 +261,9 @@ fn evaluates_every_button_form_without_running_actions() {
 
 #[test]
 fn unsupported_buttons_are_diagnosed() {
+    // A destructive role is drawn (red), not diagnosed.
     let (node, diags) = eval("Button(\"Delete\", role: .destructive) { }");
-    assert_eq!(diags, ["OI2003"]);
+    assert!(diags.is_empty(), "{diags:?}");
     assert!(matches!(node.kind, NodeKind::Button { .. }));
     for body in [
         "Button(\"a\")",

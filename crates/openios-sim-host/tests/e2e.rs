@@ -154,7 +154,8 @@ fn counter_app_renders_and_reacts_to_a_tap() {
     let texts = |frames: &[Frame]| -> Vec<String> {
         frames
             .iter()
-            .filter(|f| f.kind == "text")
+            // A navigation title is drawn by the engine's bar, not as a Text node.
+            .filter(|f| f.kind == "text" || f.kind == "navpage")
             .map(|f| f.text.clone())
             .collect()
     };
@@ -182,7 +183,8 @@ fn counter_app_renders_and_reacts_to_a_tap() {
 fn texts_of(frames: &[Frame]) -> Vec<String> {
     frames
         .iter()
-        .filter(|f| f.kind == "text")
+        // A navigation title is drawn by the engine's bar, not as a Text node.
+        .filter(|f| f.kind == "text" || f.kind == "navpage")
         .map(|f| f.text.clone())
         .collect()
 }
