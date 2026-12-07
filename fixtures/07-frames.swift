@@ -21,7 +21,7 @@ struct ContentView: View {
             Color.pink
                 .frame(width: 93, height: 59)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                .background(.gray, alignment: .center)
+                .background(Color.gray, alignment: .center)
         }
     }
 }
