@@ -138,6 +138,16 @@ pub enum NodeKind {
         alignment: Alignment,
         children: Vec<Node>,
     },
+    /// `GeometryReader`; the children were built for one proxy value.
+    GeometryReader {
+        children: Vec<Node>,
+    },
+    /// A view with a front-end `Layout` (see `Kind::CustomLayout`).
+    CustomLayout {
+        name: String,
+        epoch: u64,
+        children: Vec<Node>,
+    },
     /// `Image(systemName:)`; see `Kind::Symbol`.
     Symbol {
         name: String,
@@ -292,6 +302,20 @@ impl Node {
                     tracks: tracks.clone(),
                     spacing: *spacing,
                     alignment: *alignment,
+                },
+                children.iter().collect(),
+            ),
+            NodeKind::GeometryReader { children } => {
+                (Kind::GeometryReader, children.iter().collect())
+            }
+            NodeKind::CustomLayout {
+                name,
+                epoch,
+                children,
+            } => (
+                Kind::CustomLayout {
+                    name: name.clone(),
+                    epoch: *epoch,
                 },
                 children.iter().collect(),
             ),

@@ -107,6 +107,8 @@ enum WireKind: Equatable {
     case scroll(horizontal: Bool, vertical: Bool, indicators: Bool, keyHash: UInt64)
     case lazyStack(axis: WireAxis, spacing: Float?, alignment: WireAlignment)
     case grid(axis: WireAxis, tracks: [WireGridTrack], spacing: Float?, alignment: WireAlignment)
+    case geometryReader
+    case customLayout(name: String, epoch: UInt64)
     case symbol(name: String, mode: UInt8, resizable: Bool)
     case `switch`(on: Bool)
     case slider(fraction: Float)
@@ -471,6 +473,12 @@ bytes.append(contentsOf: utf8)
                 putU8(0)
             }
             put(f_alignment)
+        case .geometryReader:
+            putU8(30)
+        case .customLayout(let f_name, let f_epoch):
+            putU8(31)
+            putString(f_name)
+            putU64(f_epoch)
         case .symbol(let f_name, let f_mode, let f_resizable):
             putU8(40)
             putString(f_name)

@@ -155,6 +155,19 @@ pub enum Kind {
         spacing: Option<f32>,
         alignment: Alignment,
     },
+    /// `GeometryReader`: takes the whole proposal and proposes it to every
+    /// child, which sit at its top leading corner (they overlap). What the
+    /// children draw depends on the size, so the front-end rebuilds them from
+    /// the proxy values the engine reports after layout (see
+    /// [`crate::geometry`]). Children: the views.
+    GeometryReader,
+    /// A view with a front-end `Layout`: the front-end measures and places
+    /// the children through callbacks (see `layout::LayoutCallbacks`). `name`
+    /// is the type of the layout, for diagnostics. `epoch` is changed by the
+    /// front-end whenever the layout value changed (the engine cannot compare
+    /// it), so a change shows up as a changed node. Children: the subviews,
+    /// in order.
+    CustomLayout { name: String, epoch: u64 },
     /// `Image(systemName:)`: a stand-in icon (see `icons`), a square as large
     /// as the font plus a little air, drawn in the foreground color. A name
     /// without a stand-in is drawn as a labelled placeholder and reported.
@@ -203,7 +216,9 @@ impl Kind {
             | Kind::ZStack { .. }
             | Kind::ViewThatFits { .. }
             | Kind::LazyStack { .. }
-            | Kind::Grid { .. } => None,
+            | Kind::Grid { .. }
+            | Kind::GeometryReader
+            | Kind::CustomLayout { .. } => None,
             Kind::Button | Kind::Scroll { .. } => Some(1),
             Kind::Modified(Modifier::Background { .. } | Modifier::Overlay { .. }) => Some(2),
             Kind::Modified(_) => Some(1),
