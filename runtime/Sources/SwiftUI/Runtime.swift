@@ -18,6 +18,10 @@ enum _OIRuntime {
     /// Windowed or headless: state changes schedule an update.
     nonisolated(unsafe) static var live = false
     nonisolated(unsafe) static var trace = false
+    /// True when the window belongs to an `openios live` process (frames go to it).
+    nonisolated(unsafe) static var piped = false
+    /// Where typed text goes: set by a focused text field (none exists yet).
+    nonisolated(unsafe) static var textSink: ((String) -> Void)?
 
     @MainActor static func run<A: App>(_ type: A.Type) {
         let environment = ProcessInfo.processInfo.environment
@@ -28,6 +32,7 @@ enum _OIRuntime {
         let scale = Float(environment["OPENIOS_SIM_SCALE"] ?? "") ?? (headless ? device.scale : 1)
         host = oi_host_create(scale)
         _OILayouts.install(host)
+        _OIState.load()
         if headless {
             live = true
             runScript(environment["OPENIOS_SIM_SCRIPT"] ?? "")
@@ -46,8 +51,10 @@ enum _OIRuntime {
             exit(1)
         }
         windowed = true
+        piped = oi_host_piped(host) == 1
         live = true
         update()
+        _OIState.reportRestore()
         RunLoop.main.run()
     }
 
@@ -61,18 +68,58 @@ enum _OIRuntime {
 
     @MainActor static func handle(_ kind: UInt32, _ x: Float, _ y: Float) {
         switch kind {
-        case 1: pressed = hitButton(x, y)
+        case 1:
+            pressed = hitButton(x, y)
+            drag(x)
         case 2:
             let target = hitButton(x, y)
             if let target, target == pressed { _OIScene.buttons[target]?.action?() }
             pressed = nil
         // The wheel: kind 3 reports where the pointer is, kind 4 how far the
         // content should move (x, y are deltas, in points; see EVENT_SCROLL).
-        case 3: pointer = (x, y)
+        case 3:
+            pointer = (x, y)
+            drag(x)
         case 4: wheel(x, y)
         case 9: exit(0)
+        case 20:
+            // The live loop is about to replace this process: keep the state. This
+            // process keeps running until the new one shows its first frame, so a
+            // new app that fails to start leaves the old one on screen.
+            let result = _OIState.save()
+            _ = oi_host_report_state(host, 1, UInt32(result.saved), 0, UInt32(result.skipped))
+        case 21: deliverText()
+        case 22:
+            // The window took the gesture back (a scroll will claim drags in a later
+            // phase): the press in progress is no tap.
+            pressed = nil
         default: break
         }
+        // Tells the window process this event is done. It is queued behind the
+        // update an action scheduled, so the frame it caused is already sent.
+        if piped && kind != 9 {
+            DispatchQueue.main.async { _ = oi_host_ack_input(host) }
+        }
+    }
+
+    /// Typed text from the control channel goes to the focused text field; no
+    /// field takes keyboard input yet, which is said instead of dropping it.
+    @MainActor static func deliverText() {
+        let text = Self.text { oi_host_take_text(host, $0, $1) }
+        guard !text.isEmpty else { return }
+        if let sink = textSink {
+            sink(text)
+        } else {
+            _OIContext.note("input", "typed text was ignored: no text field takes keyboard input yet")
+        }
+    }
+
+    /// While the pointer is down on a slider: sets its value from the pointer's x.
+    @MainActor static func drag(_ x: Float) {
+        guard let pressed, let node = _OIScene.buttons[pressed], let set = node.drag, let f = frame(of: node) else { return }
+        // The knob (28 points) stays inside the track: its centre travels from 14 to w - 14.
+        let travel = max(f.w - 28, 1)
+        set(max(0, min(1, (x - f.x - 14) / travel)))
     }
 
     /// Hands the wheel to the engine's compositor, which scrolls the innermost
@@ -197,6 +244,7 @@ enum _OIRuntime {
 
     @MainActor static func runScript(_ script: String) {
         update()
+        _OIState.reportRestore()
         for step in script.split(separator: ";") {
             let parts = step.split(separator: ":", maxSplits: 1).map(String.init)
             guard parts.count == 2 else { continue }
@@ -204,9 +252,34 @@ enum _OIRuntime {
             case "shot":
                 _ = Array(parts[1].utf8).withUnsafeBufferPointer { oi_host_screenshot(host, $0.baseAddress, $0.count) }
                 dumpFrames(parts[1])
+            case "save":
+                // The state snapshot an `openios live` restart keeps (needs OPENIOS_SIM_STATE_DIR).
+                let result = _OIState.save()
+                print("STATE saved=\(result.saved) skipped=\(result.skipped)")
             case "tap":
                 let xy = parts[1].split(separator: ",").compactMap { Float($0) }
                 if xy.count == 2 { tap(xy[0], xy[1]) }
+            case "drag":
+                // "drag:x0,y0,x1,y1": press at the first point, move to the second, release.
+                let v = parts[1].split(separator: ",").compactMap { Float($0) }
+                if v.count == 4 {
+                    handle(1, v[0], v[1])
+                    handle(3, v[2], v[3])
+                    handle(2, v[2], v[3])
+                    update()
+                }
+            case "dragbutton":
+                // "dragbutton:n,a,b": press button number n at a fraction a of its width,
+                // move to the fraction b, release (a slider drag).
+                let v = parts[1].split(separator: ",").compactMap { Float($0) }
+                let buttons = collectButtons(root)
+                if v.count == 3, Int(v[0]) < buttons.count, let f = frame(of: buttons[Int(v[0])]) {
+                    let y = f.y + f.h / 2
+                    handle(1, f.x + f.w * v[1], y)
+                    handle(3, f.x + f.w * v[2], y)
+                    handle(2, f.x + f.w * v[2], y)
+                    update()
+                }
             case "tapbutton":
                 let buttons = collectButtons(root)
                 if let i = Int(parts[1]), i < buttons.count {
@@ -302,6 +375,11 @@ enum _OIRuntime {
             case .alignmentGuide: kind = "guide"
             case .geometryReader: kind = "geometryreader"
             case .customLayout: kind = "customlayout"
+            case .symbol(let name, _, _, _, _, _): kind = "symbol"; text = name
+            case .toggleSwitch(let on, _): kind = "switch"; text = on ? "on" : "off"
+            case .slider(let fraction, _): kind = "slider"; text = "\(fraction)"
+            case .progress: kind = "progress"
+            case .stepper: kind = "stepper"
             }
             let f = frame(of: n) ?? (0, 0, 0, 0)
             out.append("FRAME|\(kind)|\(f.x)|\(f.y)|\(f.w)|\(f.h)|\(text)")

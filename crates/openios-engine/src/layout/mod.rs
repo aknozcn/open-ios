@@ -3,6 +3,9 @@
 //! Sizing runs on unrounded values; frames are snapped to device pixels only
 //! when a [`LayoutNode`] is emitted.
 
+pub(crate) mod controls;
+#[cfg(test)]
+mod controls_tests;
 mod custom;
 mod grid;
 mod guides;
@@ -164,6 +167,29 @@ pub enum Content {
     Opacity(f32),
     /// A scroll view: children are in content coordinates (see `compose`).
     Scroll(ScrollInfo),
+    /// A stand-in icon in the frame's largest centred square.
+    Symbol {
+        name: String,
+        weight: crate::icons::Weight,
+        color: Color,
+    },
+    Switch {
+        on: bool,
+        /// The color of the track.
+        track: Color,
+    },
+    Slider {
+        fraction: f32,
+        tint: Color,
+    },
+    /// `None` is the spinner.
+    Progress {
+        fraction: Option<f32>,
+        tint: Color,
+    },
+    Stepper {
+        color: Color,
+    },
 }
 
 /// Lays out the root view of `scene`, centered in the device's safe area. The
@@ -328,6 +354,11 @@ impl<'a> Layout<'a> {
                 Size { w: side, h: side }
             }
             Kind::Shape { .. } | Kind::Color(_) => greedy,
+            Kind::Symbol { .. }
+            | Kind::Switch { .. }
+            | Kind::Slider { .. }
+            | Kind::Progress { .. }
+            | Kind::Stepper => self.measure_control(&node.kind, proposal, env),
             Kind::Divider => {
                 let line = 1.0 / self.scale;
                 match env.stack_axis {
@@ -545,6 +576,11 @@ impl<'a> Layout<'a> {
                 ("Color", content)
             }
             Kind::Spacer { .. } => ("Spacer", Content::Nothing),
+            Kind::Symbol { .. }
+            | Kind::Switch { .. }
+            | Kind::Slider { .. }
+            | Kind::Progress { .. }
+            | Kind::Stepper => self.place_control(&node.kind, proposal, env, node.span)?,
             Kind::Divider => {
                 let content = Content::Shape {
                     shape: ShapeKind::Rectangle,

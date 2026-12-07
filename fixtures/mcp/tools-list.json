@@ -6,6 +6,36 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
+      "description": "Read what a running `openios live` session shows right now: its state.json (status, mode `run` or `preview`, run phase, build and edit-to-pixels times, compiler and preview diagnostics, notes of the running app, how much app state was kept across the last restart) and optionally the picture of its window. A `run` session is a real app on the OpenIOS simulator runtime, not real iOS; a `preview` one is an approximate SwiftUI preview, not real iOS. `age_ms` says how old the state is. Never writes files and never starts a session.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "image": {
+            "description": "Also return `screen.png`, the picture the live window shows (default: false).",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "state_dir": {
+            "description": "Folder `openios live` writes its state files to, relative to the server root or absolute inside it (default: `.openios-live`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "name": "live_state"
+    },
+    {
+      "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
       "description": "Check a SwiftUI file with OpenIOS and return only its diagnostics: parse errors and every view or modifier OpenIOS does not support or approximates. Not a Swift compiler: code that passes here may still fail in Xcode. The cheapest call; run it after each edit. Pass either `path` or `source`. Never writes files.",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

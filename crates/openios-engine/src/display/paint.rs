@@ -127,6 +127,13 @@ fn walk(node: &LayoutNode, ops: &mut Vec<Op>) {
         Content::Text { block, color } => {
             ops.extend(text_op(block, (frame.x, frame.y), *color));
         }
+        Content::Symbol { .. }
+        | Content::Switch { .. }
+        | Content::Slider { .. }
+        | Content::Progress { .. }
+        | Content::Stepper { .. } => {
+            super::controls::push(&node.content, frame, ops);
+        }
         Content::Placeholder { label } => {
             ops.push(Op::DashedBorder {
                 rect: rect(frame),

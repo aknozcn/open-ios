@@ -23,6 +23,43 @@ public struct NavigationPath {
     public mutating func removeLast(_ k: Int = 1) { items.removeLast(min(k, items.count)) }
 }
 
+/// A path whose elements are all `Codable` can be written and read back, which
+/// is how an `openios live` restart keeps a navigation path kept in `@State`.
+/// A path with an element that is not `Codable` fails to encode, so it is
+/// counted as not kept instead of coming back with a hole in it.
+extension NavigationPath: Codable {
+    struct Item: Codable {
+        var type: String
+        var json: String
+    }
+
+    public init(from decoder: Decoder) throws {
+        let stored = try decoder.singleValueContainer().decode([Item].self)
+        self.init()
+        for item in stored {
+            guard let type = _typeByName(item.type),
+                  let value = _oiDecodeJSON(type, item.json),
+                  let hashable = value as? any Hashable
+            else {
+                throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "unknown path element type"))
+            }
+            items.append(AnyHashable(hashable))
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var stored: [Item] = []
+        for item in items {
+            guard let json = _oiJSON(of: item.base) else {
+                throw EncodingError.invalidValue(item.base, .init(codingPath: encoder.codingPath, debugDescription: "path element is not Codable"))
+            }
+            stored.append(Item(type: _mangledTypeName(type(of: item.base)) ?? "", json: json))
+        }
+        var container = encoder.singleValueContainer()
+        try container.encode(stored)
+    }
+}
+
 public struct NavigationStack<Root: View>: View, _Primitive {
     let root: Root
     public init(@ViewBuilder root: () -> Root) { self.root = root() }

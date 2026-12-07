@@ -109,6 +109,11 @@ enum WireKind: Equatable {
     case grid(axis: WireAxis, tracks: [WireGridTrack], spacing: Float?, alignment: WireAlignment)
     case geometryReader
     case customLayout(name: String, epoch: UInt64)
+    case symbol(name: String, mode: UInt8, resizable: Bool)
+    case `switch`(on: Bool)
+    case slider(fraction: Float)
+    case progress(fraction: Float?)
+    case stepper
 }
 
 struct WireSceneNode: Equatable {
@@ -474,6 +479,27 @@ bytes.append(contentsOf: utf8)
             putU8(31)
             putString(f_name)
             putU64(f_epoch)
+        case .symbol(let f_name, let f_mode, let f_resizable):
+            putU8(40)
+            putString(f_name)
+            putU8(f_mode)
+            putBool(f_resizable)
+        case .`switch`(let f_on):
+            putU8(41)
+            putBool(f_on)
+        case .slider(let f_fraction):
+            putU8(42)
+            putF32(f_fraction)
+        case .progress(let f_fraction):
+            putU8(43)
+            if let o0 = f_fraction {
+                putU8(1)
+                putF32(o0)
+            } else {
+                putU8(0)
+            }
+        case .stepper:
+            putU8(44)
         }
     }
 

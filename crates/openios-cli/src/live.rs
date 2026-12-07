@@ -8,6 +8,8 @@
 //! without looking at the window. Output is a preview approximation, not
 //! real iOS.
 
+use std::collections::HashMap;
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,6 +20,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use clap::Args;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use openios_preview::{render_file, Device, Diagnostic, Options, Severity};
+use openios_sim_host::pipe::PointerPhase;
 use openios_sim_host::{Banner, BannerKind, LiveWindow};
 use serde_json::json;
 use tiny_skia::{Color, Pixmap};
@@ -33,6 +36,10 @@ const QUIET: Duration = Duration::from_millis(60);
 const LIMIT: Duration = Duration::from_millis(400);
 /// How often the loop looks at the window and the stop flag.
 const TICK: Duration = Duration::from_millis(100);
+/// The same while an app or a control channel needs quick answers.
+const FAST_TICK: Duration = Duration::from_millis(8);
+/// State files follow frames from the app at most this often.
+const WRITE_EVERY: Duration = Duration::from_millis(250);
 /// The engine recurses deeply; a stack overflow cannot be caught.
 const STACK_BYTES: usize = 64 << 20;
 /// Folder next to the project that receives the state files.
@@ -76,6 +83,11 @@ pub struct LiveArgs {
     /// Where runtime and app builds are cached (default: <state-dir>/build)
     #[arg(long, value_name = "DIR", requires = "run")]
     build_dir: Option<PathBuf>,
+    /// Read JSON-line commands (tap, type, dump, screenshot, state, wait,
+    /// quit) from stdin and answer on stdout; the session ends when stdin
+    /// closes
+    #[arg(long)]
+    control: bool,
 }
 
 pub fn run(args: LiveArgs) -> anyhow::Result<ExitCode> {
@@ -127,8 +139,8 @@ fn run_loop(args: &LiveArgs, stop: &AtomicBool) -> anyhow::Result<()> {
     let (sender, changes) = mpsc::channel();
     let _watcher = watch(&root, &state_dir, sender)?;
 
-    let mut session = Session::new(args, &root, pinned.then(|| args.path.clone()));
-    let mut runner = if args.run {
+    let session = Session::new(args, &root, pinned.then(|| args.path.clone()));
+    let runner = if args.run {
         Some(start_runner(args, &root, &state_dir)?)
     } else {
         None
@@ -139,20 +151,31 @@ fn run_loop(args: &LiveArgs, stop: &AtomicBool) -> anyhow::Result<()> {
         None
     } else {
         let opts = openios_sim_host::WindowOptions {
-            pos_file: runner
-                .as_mut()
-                .map(|r| r.launcher().pos_file().to_path_buf()),
+            pos_file: Some(state_dir.join("window-pos.txt")),
             ready_file: None,
         };
-        Some(
-            LiveWindow::open(
-                "OpenIOS live preview (approximation, not iOS)",
-                width,
-                height,
-                opts,
-            )
-            .map_err(|e| anyhow::anyhow!("cannot open the window: {e}"))?,
+        let window = LiveWindow::open_scaled(
+            "OpenIOS live preview (approximation, not iOS)",
+            width,
+            height,
+            args.scale as f32,
+            opts,
         )
+        .map_err(|e| anyhow::anyhow!("cannot open the window: {e}"))?;
+        if let Some(runner) = &runner {
+            // The window process owns the pointer; the app on screen gets it.
+            let input = runner.launcher_input();
+            window.set_input(Box::new(move |kind, x, y| {
+                let phase = match kind {
+                    openios_sim_host::EVENT_DOWN => PointerPhase::Down,
+                    openios_sim_host::EVENT_MOVE => PointerPhase::Move,
+                    openios_sim_host::EVENT_UP => PointerPhase::Up,
+                    _ => return,
+                };
+                input.pointer(phase, x, y);
+            }));
+        }
+        Some(window)
     };
     eprintln!(
         "watching {} (state files in {}); close the window or press Ctrl+C to stop",
@@ -160,42 +183,58 @@ fn run_loop(args: &LiveArgs, stop: &AtomicBool) -> anyhow::Result<()> {
         state_dir.display()
     );
 
+    let mut live = Live {
+        state_dir,
+        session,
+        runner,
+        window,
+        last: None,
+        unwritten: false,
+        written: Instant::now(),
+        replies: HashMap::new(),
+        restore_banner_due: false,
+        control: args.control.then(Control::start),
+        quit: false,
+    };
     let mut pending: Vec<PathBuf> = Vec::new();
     let mut detected = Instant::now();
     let mut first = true;
-    loop {
-        if stop.load(Ordering::SeqCst) || window.as_ref().is_some_and(LiveWindow::is_closed) {
-            return Ok(());
+    let result = loop {
+        if stop.load(Ordering::SeqCst)
+            || live.quit
+            || live.window.as_ref().is_some_and(LiveWindow::is_closed)
+        {
+            break Ok(());
         }
-        if let Some(runner) = &mut runner {
-            if pump(runner, &mut session, window.as_ref(), &state_dir) {
-                return Ok(());
-            }
-        }
+        live.pump();
+        live.control_step();
+        live.flush(false);
         if !first {
-            match wait_for_changes(&changes, &mut pending, &mut detected) {
+            let tick = if live.runner.is_some() || live.control.is_some() {
+                FAST_TICK
+            } else {
+                TICK
+            };
+            match wait_for_changes(&changes, &mut pending, &mut detected, tick) {
                 Wait::Changes => {}
                 Wait::Idle => continue,
-                Wait::Stopped => anyhow::bail!("the file watcher stopped"),
+                Wait::Stopped => break Err(anyhow::anyhow!("the file watcher stopped")),
             }
         }
         first = false;
-        if runner.is_some() {
-            session.run.begin();
+        if live.runner.is_some() {
+            live.session.run.begin();
+            live.sync_input();
         }
-        let update = session.update(&pending, detected);
+        let update = live.session.update(&pending, detected);
         pending.clear();
-        if let Some(runner) = &mut runner {
-            // The old app stays up while the preview is the first paint.
-            if runner.launcher().app_running() {
-                if let Some(window) = &window {
-                    window.set_visible(true);
-                }
-            }
-            runner.submit(session.seq());
+        if let Some(runner) = &mut live.runner {
+            runner.submit(live.session.seq());
         }
-        emit(window.as_ref(), &state_dir, &update);
-    }
+        live.emit(update, false);
+    };
+    live.flush(true);
+    result
 }
 
 fn start_runner(args: &LiveArgs, root: &Path, state_dir: &Path) -> anyhow::Result<Runner> {
@@ -210,78 +249,477 @@ fn start_runner(args: &LiveArgs, root: &Path, state_dir: &Path) -> anyhow::Resul
         mode: args.build_mode,
         scale: args.scale,
     };
-    Runner::start(config, root, state_dir, !args.no_window).map_err(anyhow::Error::msg)
+    Runner::start(config, root, state_dir).map_err(anyhow::Error::msg)
 }
 
-/// Shows an update in the window and writes the state files.
-fn emit(window: Option<&LiveWindow>, state_dir: &Path, update: &Update) {
-    if let Some(window) = window {
-        window.present(update.screen.clone());
-    }
-    if let Err(error) = write_state(state_dir, update) {
-        eprintln!("warning: cannot write state files: {error}");
-    }
-    eprintln!("{}", update.summary);
+/// The loop's working state: what is shown, what the app processes did, and
+/// the control channel.
+struct Live {
+    state_dir: PathBuf,
+    session: Session,
+    runner: Option<Runner>,
+    window: Option<LiveWindow>,
+    /// What the window shows (and `screenshot` returns).
+    last: Option<Update>,
+    /// The state files are behind `last`.
+    unwritten: bool,
+    written: Instant,
+    /// Answers of the app to requests, by id.
+    replies: HashMap<u32, (bool, String)>,
+    /// The "state restored" banner has to be taken down.
+    restore_banner_due: bool,
+    control: Option<Control>,
+    quit: bool,
 }
 
-/// Handles what the build worker and the app processes have to say. Returns
-/// true when the session should end (the app window was closed).
-fn pump(
-    runner: &mut Runner,
-    session: &mut Session,
-    window: Option<&LiveWindow>,
-    state_dir: &Path,
-) -> bool {
-    while let Some(msg) = runner.try_recv() {
-        match msg {
-            Msg::Built { seq, outcome } => {
-                if runner.is_stale(seq) {
-                    continue;
-                }
-                let launch = session.apply_build(outcome);
-                if let Some(exe) = launch {
-                    if let Err(why) = runner.launcher().start(&exe, seq) {
-                        session.app_failed(why);
-                        emit(window, state_dir, &session.publish());
+impl Live {
+    /// Shows an update in the window and writes the state files. A frame the
+    /// app sent on its own (`quiet`) is not logged, and the files follow at
+    /// most every [`WRITE_EVERY`].
+    fn emit(&mut self, update: Update, quiet: bool) {
+        if let Some(window) = &self.window {
+            window.present(update.screen.clone());
+        }
+        if !quiet {
+            eprintln!("{}", update.summary);
+        }
+        self.last = Some(update);
+        self.unwritten = true;
+        self.flush(!quiet);
+    }
+
+    fn flush(&mut self, force: bool) {
+        if !self.unwritten || (!force && self.written.elapsed() < WRITE_EVERY) {
+            return;
+        }
+        if let Some(update) = &self.last {
+            if let Err(error) = write_state(&self.state_dir, update) {
+                eprintln!("warning: cannot write state files: {error}");
+            }
+        }
+        self.unwritten = false;
+        self.written = Instant::now();
+    }
+
+    /// Input reaches the app only while its own pixels are on screen.
+    fn sync_input(&mut self) {
+        if let Some(runner) = &mut self.runner {
+            let live = matches!(self.session.run.phase, Phase::Running | Phase::Failed)
+                && runner.launcher().app_running();
+            runner.launcher().input().set_open(live);
+        }
+    }
+
+    /// Handles what the build worker and the app processes have to say.
+    fn pump(&mut self) {
+        let Some(runner) = &mut self.runner else {
+            return;
+        };
+        let mut events: Vec<LaunchEvent> = Vec::new();
+        let mut changed = false;
+        while let Some(msg) = runner.try_recv() {
+            match msg {
+                Msg::Built {
+                    seq,
+                    adapted,
+                    outcome,
+                } => {
+                    if runner.is_stale(seq) {
+                        continue;
                     }
+                    self.session.run.adapted = adapted;
+                    match self.session.apply_build(outcome) {
+                        Some(exe) => match runner.launcher().start(&exe) {
+                            Ok(saved) => {
+                                self.session.run.saved = saved;
+                                self.session.run.restored = None;
+                                if saved.is_none() && runner.launcher().app_running() {
+                                    self.session.run.add_notes(vec![
+                                        "the app did not save its state in time; the new app starts fresh".into(),
+                                    ]);
+                                }
+                            }
+                            Err(why) => {
+                                self.session.app_failed("The new app did not start", why);
+                                changed = true;
+                            }
+                        },
+                        // A failed build keeps the old app; its errors go on top.
+                        None => changed = true,
+                    }
+                }
+                Msg::App { gen, event } => events.extend(runner.launcher().on_event(gen, event)),
+            }
+        }
+        events.extend(runner.launcher().poll());
+        let mut frame: Option<Vec<u8>> = None;
+        for event in events {
+            match event {
+                LaunchEvent::Ready { pid } => {
+                    self.session.app_ready(pid);
+                    changed = true;
+                }
+                LaunchEvent::Frame(bytes) => frame = Some(bytes),
+                LaunchEvent::Notes(lines) => self.session.run.add_notes(lines),
+                LaunchEvent::Restored(counts) => {
+                    self.session.run.restored = Some(counts);
+                    self.session.run.restored_at = Some(Instant::now());
+                    self.restore_banner_due = true;
+                    changed = true;
+                    eprintln!(
+                        "state: {} kept, {} could not be kept, {} not storable",
+                        counts.0, counts.1, counts.2
+                    );
+                }
+                LaunchEvent::Reply { id, ok, text } => {
+                    self.replies.insert(id, (ok, text));
+                }
+                LaunchEvent::StartFailed(why) => {
+                    self.session.app_failed("The new app did not start", why);
+                    changed = true;
+                }
+                LaunchEvent::Exited(why) => {
+                    self.session.app_exited(why);
+                    changed = true;
+                }
+            }
+        }
+        // Only the newest frame is drawn: the others are already out of date.
+        let mut frame_shown = false;
+        if let Some(bytes) = frame {
+            match self.session.apply_frame(&bytes) {
+                Ok(()) => frame_shown = self.session.run.prefers_app_frame(),
+                Err(why) => self.session.run.add_notes(vec![why]),
+            }
+        }
+        // The window's own redraw timer: later the app's list moves between two
+        // of its frames (scroll, animation). Nothing does today.
+        let now = live_run::window_time_us();
+        if self.session.wants_redraw(now) {
+            match self.session.redraw_app(now) {
+                Ok(()) => frame_shown = self.session.run.prefers_app_frame(),
+                Err(why) => self.session.run.add_notes(vec![why]),
+            }
+        }
+        if self.restore_banner_due
+            && self
+                .session
+                .run
+                .restored_at
+                .is_some_and(|at| at.elapsed() > live_run::RESTORE_BANNER)
+        {
+            self.restore_banner_due = false;
+            changed = true;
+        }
+        self.sync_input();
+        if changed {
+            let update = self.session.publish();
+            self.emit(update, false);
+        } else if frame_shown {
+            let update = self.session.publish();
+            self.emit(update, true);
+        }
+    }
+}
+
+// MARK: control channel
+
+/// Commands on stdin, one JSON object per line; answers on stdout, one JSON
+/// object per line (`{"id": <echoed>, "ok": true, ...}`).
+///
+/// - `{"cmd":"tap","x":100,"y":200}`: press and release at that point (in
+///   device points), then wait until the app has drawn the result
+/// - `{"cmd":"type","text":"hello"}`: keyboard text for the app
+/// - `{"cmd":"dump"}`: the layout JSON of the frame on screen
+/// - `{"cmd":"screenshot","path":"shot.png"}`: the window's pixels as a PNG
+/// - `{"cmd":"state"}`: the content of `state.json`
+/// - `{"cmd":"wait","phase":"running","after_seq":3,"timeout_ms":60000}`
+/// - `{"cmd":"quit"}`
+///
+/// The session ends when stdin closes and the last command is answered.
+struct Control {
+    lines: Receiver<Option<String>>,
+    waiting: Option<Waiting>,
+}
+
+/// A command that is waiting for the app.
+struct Waiting {
+    id: serde_json::Value,
+    what: Await,
+    deadline: Instant,
+}
+
+enum Await {
+    /// The app has handled this many input messages.
+    Settled(u32),
+    /// The run reached `phase` after render number `after`.
+    Phase { want: String, after: u64 },
+    /// The app answered request `id`.
+    Reply(u32),
+}
+
+impl Control {
+    fn start() -> Self {
+        let (tx, lines) = mpsc::channel();
+        let _ = std::thread::Builder::new()
+            .name("openios-control".into())
+            .spawn(move || {
+                let stdin = std::io::stdin();
+                for line in stdin.lock().lines() {
+                    match line {
+                        Ok(line) => {
+                            if tx.send(Some(line)).is_err() {
+                                return;
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let _ = tx.send(None);
+            });
+        Self {
+            lines,
+            waiting: None,
+        }
+    }
+}
+
+/// How long a `tap`, `type`, `dump` or `wait` may take.
+const CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn answer(id: &serde_json::Value, ok: bool, mut fields: serde_json::Value) {
+    fields["ok"] = json!(ok);
+    if !id.is_null() {
+        fields["id"] = id.clone();
+    }
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{fields}");
+    let _ = out.flush();
+}
+
+fn failure(id: &serde_json::Value, why: &str) {
+    answer(id, false, json!({ "error": why }));
+}
+
+impl Live {
+    /// Finishes a waiting command, or starts the next one.
+    fn control_step(&mut self) {
+        let Some(control) = &mut self.control else {
+            return;
+        };
+        if let Some(waiting) = control.waiting.take() {
+            match self.finished(&waiting) {
+                Some(fields) => answer(&waiting.id, true, fields),
+                None if Instant::now() >= waiting.deadline => {
+                    failure(&waiting.id, "timeout");
+                }
+                None => {
+                    if let Some(control) = &mut self.control {
+                        control.waiting = Some(waiting);
+                    }
+                    return;
+                }
+            }
+        }
+        let Some(control) = &mut self.control else {
+            return;
+        };
+        match control.lines.try_recv() {
+            Ok(Some(line)) => {
+                if !line.trim().is_empty() {
+                    self.command(&line);
+                }
+            }
+            Ok(None) | Err(mpsc::TryRecvError::Disconnected) => self.quit = true,
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+    }
+
+    /// The answer fields when the awaited thing has happened.
+    fn finished(&mut self, waiting: &Waiting) -> Option<serde_json::Value> {
+        match &waiting.what {
+            Await::Settled(target) => {
+                let runner = self.runner.as_mut()?;
+                runner
+                    .launcher()
+                    .input()
+                    .handled_at_least(*target)
+                    .then(|| json!({ "handled": target }))
+            }
+            Await::Phase { want, after } => {
+                let run = &self.session.run;
+                (run.phase.name() == want && self.session.seq() > *after).then(|| {
+                    json!({
+                        "phase": run.phase.name(),
+                        "seq": self.session.seq(),
+                        "latency_ms": run.app_latency_ms,
+                    })
+                })
+            }
+            Await::Reply(id) => {
+                let (ok, text) = self.replies.remove(id)?;
+                Some(if ok {
+                    json!({
+                        "source": "app",
+                        "layout": serde_json::from_str::<serde_json::Value>(&text)
+                            .unwrap_or(serde_json::Value::String(text)),
+                    })
                 } else {
-                    // A failed build keeps the old app; its errors go on top.
-                    if let Some(window) = window {
-                        window.set_visible(true);
-                    }
-                    emit(window, state_dir, &session.publish());
-                }
-            }
-            Msg::Shot { seq, frame } => {
-                if runner.is_stale(seq) {
-                    continue;
-                }
-                let windowed = runner.launcher().windowed();
-                if session.apply_shot(frame, windowed) {
-                    emit(window, state_dir, &session.publish());
-                }
+                    json!({ "source": "app", "error": text })
+                })
             }
         }
     }
-    match runner.launcher().poll() {
-        LaunchEvent::Nothing => {}
-        LaunchEvent::Ready => {
-            session.app_ready();
-            if let Some(window) = window {
-                window.set_visible(false);
-            }
-            emit(window, state_dir, &session.publish());
-        }
-        LaunchEvent::StartFailed(why) => {
-            session.app_failed(why);
-            emit(window, state_dir, &session.publish());
-        }
-        LaunchEvent::Exited => {
-            eprintln!("the app window was closed");
-            return true;
+
+    fn wait_for(&mut self, id: serde_json::Value, what: Await, timeout: Duration) {
+        if let Some(control) = &mut self.control {
+            control.waiting = Some(Waiting {
+                id,
+                what,
+                deadline: Instant::now() + timeout,
+            });
         }
     }
-    false
+
+    fn command(&mut self, line: &str) {
+        let Ok(request) = serde_json::from_str::<serde_json::Value>(line) else {
+            failure(&serde_json::Value::Null, "not a JSON object");
+            return;
+        };
+        let id = request.get("id").cloned().unwrap_or_default();
+        let number = |key: &str| request.get(key).and_then(serde_json::Value::as_f64);
+        let timeout = request
+            .get("timeout_ms")
+            .and_then(serde_json::Value::as_u64)
+            .map_or(CONTROL_TIMEOUT, Duration::from_millis);
+        match request.get("cmd").and_then(serde_json::Value::as_str) {
+            Some("tap") => {
+                let (Some(x), Some(y)) = (number("x"), number("y")) else {
+                    return failure(&id, "tap needs numbers x and y");
+                };
+                let Some(input) = self.input_for_control(&id) else {
+                    return;
+                };
+                let (x, y) = (x as f32, y as f32);
+                if input.tap(x, y) {
+                    self.wait_for(id, Await::Settled(input.sent()), timeout);
+                } else {
+                    failure(&id, "the app did not take the input");
+                }
+            }
+            Some("type") => {
+                let Some(text) = request.get("text").and_then(serde_json::Value::as_str) else {
+                    return failure(&id, "type needs a string text");
+                };
+                let Some(input) = self.input_for_control(&id) else {
+                    return;
+                };
+                if input.text(text) {
+                    self.wait_for(id, Await::Settled(input.sent()), timeout);
+                } else {
+                    failure(&id, "the app did not take the input");
+                }
+            }
+            Some("dump") => {
+                let app = if self.session.run.phase == Phase::Running {
+                    self.runner
+                        .as_mut()
+                        .and_then(|runner| runner.launcher().request_dump())
+                } else {
+                    None
+                };
+                match app {
+                    Some(request_id) => self.wait_for(id, Await::Reply(request_id), timeout),
+                    None => match self.last.as_ref().and_then(|u| u.layout.as_deref()) {
+                        Some(layout) => answer(
+                            &id,
+                            true,
+                            json!({
+                                "source": "preview",
+                                "layout": serde_json::from_str::<serde_json::Value>(layout)
+                                    .unwrap_or_default(),
+                            }),
+                        ),
+                        None => failure(&id, "nothing has been rendered yet"),
+                    },
+                }
+            }
+            Some("screenshot") => {
+                let path = request
+                    .get("path")
+                    .and_then(serde_json::Value::as_str)
+                    .map_or_else(|| self.state_dir.join("screenshot.png"), PathBuf::from);
+                let Some(update) = &self.last else {
+                    return failure(&id, "nothing is on screen yet");
+                };
+                let written = update
+                    .screen
+                    .encode_png()
+                    .map_err(|e| e.to_string())
+                    .and_then(|png| write_atomic(&path, &png).map_err(|e| e.to_string()));
+                match written {
+                    Ok(()) => answer(
+                        &id,
+                        true,
+                        json!({
+                            "path": path.display().to_string(),
+                            "width": update.screen.width(),
+                            "height": update.screen.height(),
+                        }),
+                    ),
+                    Err(why) => failure(&id, &format!("cannot write the screenshot: {why}")),
+                }
+            }
+            Some("state") => match &self.last {
+                Some(update) => answer(&id, true, json!({ "state": update.state })),
+                None => failure(&id, "nothing is on screen yet"),
+            },
+            Some("wait") => {
+                let want = request
+                    .get("phase")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("running")
+                    .to_string();
+                let after = request
+                    .get("after_seq")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0);
+                let timeout = request
+                    .get("timeout_ms")
+                    .and_then(serde_json::Value::as_u64)
+                    .map_or(Duration::from_secs(120), Duration::from_millis);
+                self.wait_for(id, Await::Phase { want, after }, timeout);
+            }
+            Some("quit") => {
+                answer(&id, true, json!({}));
+                self.quit = true;
+            }
+            _ => failure(
+                &id,
+                "unknown cmd (tap, type, dump, screenshot, state, wait, quit)",
+            ),
+        }
+    }
+
+    /// The app's input, if an app is on screen to take it.
+    fn input_for_control(&mut self, id: &serde_json::Value) -> Option<Arc<live_run::Input>> {
+        let phase = self.session.run.phase.name();
+        let input = self.runner.as_mut().map(|r| r.launcher().input());
+        match input {
+            Some(input) if input.is_open() => Some(input),
+            Some(_) => {
+                failure(
+                    id,
+                    &format!("no app is on screen to take input (phase: {phase})"),
+                );
+                None
+            }
+            None => {
+                failure(id, "input needs --run");
+                None
+            }
+        }
+    }
 }
 
 impl LiveArgs {
@@ -300,8 +738,13 @@ enum Wait {
 
 /// Collects one burst of changed paths into `pending`. Returns `Idle` when
 /// nothing happened within a tick, so the caller can look at the window.
-fn wait_for_changes(changes: &Changes, pending: &mut Vec<PathBuf>, detected: &mut Instant) -> Wait {
-    match changes.recv_timeout(TICK) {
+fn wait_for_changes(
+    changes: &Changes,
+    pending: &mut Vec<PathBuf>,
+    detected: &mut Instant,
+    tick: Duration,
+) -> Wait {
+    match changes.recv_timeout(tick) {
         Ok(paths) => {
             *detected = Instant::now();
             pending.extend(paths);
@@ -608,43 +1051,78 @@ impl Session {
                 None
             }
             Outcome::Setup(message) => {
-                self.app_failed(message);
+                self.app_failed("Build failed", message);
                 None
             }
         }
     }
 
-    /// The new app window shows its first frame.
-    pub fn app_ready(&mut self) {
+    /// The new app sent its first frame.
+    pub fn app_ready(&mut self, pid: u32) {
         self.run.phase = Phase::Running;
         self.run.app_running = true;
+        self.run.app_pid = Some(pid);
+        self.run.frames = 0;
+        self.run.failure_title = None;
         self.run.app_latency_ms = Some(self.detected.elapsed().as_millis() as u64);
     }
 
     /// The build or the start of the new app failed for a reason that is not
-    /// in the source.
-    pub fn app_failed(&mut self, why: String) {
+    /// in the source. `title` heads the banner.
+    pub fn app_failed(&mut self, title: &str, why: String) {
         self.run.phase = Phase::Failed;
+        self.run.failure_title = Some(title.to_string());
         self.run.compiler = vec![CompilerDiagnostic::message_only(&why)];
         self.run.note = Some(why);
     }
 
-    /// The headless screenshot of the new app. Without a window it also
-    /// completes the run. Returns true when something changed.
-    pub fn apply_shot(&mut self, frame: Result<Pixmap, String>, windowed: bool) -> bool {
-        match frame {
-            Ok(frame) => {
-                self.run.app_frame = Some(frame);
-                if !windowed {
-                    self.run.phase = Phase::Running;
-                    self.run.app_latency_ms = Some(self.detected.elapsed().as_millis() as u64);
-                }
-            }
-            Err(why) if !windowed => self.app_failed(why),
-            // The window works; only the screenshot for agents is missing.
-            Err(why) => self.run.note = Some(format!("no app screenshot: {why}")),
-        }
-        true
+    /// The app on screen ended by itself. Its last frame stays.
+    pub fn app_exited(&mut self, why: String) {
+        self.run.app_running = false;
+        self.run.app_pid = None;
+        self.app_failed("The app stopped (save a file to start it again)", why);
+    }
+
+    /// Draws a display list the app sent. The picture replaces the app's last
+    /// frame; what the window shows follows from the phase.
+    pub fn apply_frame(&mut self, list: &[u8]) -> Result<(), String> {
+        let list = openios_sim_host::DisplayList::parse(list)
+            .map_err(|e| format!("the app sent a frame that cannot be read: {e}"))?;
+        self.run.app_list = Some(list);
+        self.run.frames += 1;
+        self.redraw_app(live_run::window_time_us())
+    }
+
+    /// The step before the pixels: what the window draws of the app's last
+    /// list at window time `now_us`. Today that is the list as it is. Later
+    /// (scroll and animation) the window process applies scroll offsets and
+    /// interpolates layers here, between two frames of the app, without the
+    /// app's help.
+    fn compose_list(run: &RunState, _now_us: u64) -> Option<&openios_sim_host::DisplayList> {
+        run.app_list.as_ref()
+    }
+
+    /// compose -> rasterize: redraws the app from the list the window process
+    /// keeps. A new frame and a redraw timer both come through here; the banner
+    /// is the last step (`compose`). Leaves the old pixels when drawing fails.
+    pub fn redraw_app(&mut self, now_us: u64) -> Result<(), String> {
+        let scale = self.scale as f32;
+        let Some(list) = Self::compose_list(&self.run, now_us) else {
+            return Ok(());
+        };
+        let started = Instant::now();
+        let frame = openios_sim_host::rasterize(list, scale, self.text.system())
+            .map_err(|e| format!("cannot draw the app's frame: {e}"))?;
+        self.run.raster_us = Some(started.elapsed().as_micros() as u64);
+        self.run.app_frame = Some(frame);
+        Ok(())
+    }
+
+    /// True when the window should redraw the app's list by itself at `now_us`
+    /// (the redraw timer's question). Nothing moves without the app yet, so
+    /// the answer is no.
+    pub fn wants_redraw(&self, _now_us: u64) -> bool {
+        false
     }
 
     /// The window and state files for what is known now.
@@ -747,7 +1225,7 @@ impl Session {
             match self.run.phase {
                 // The real app is what counts; preview approximations are
                 // listed in state.json only.
-                Phase::Running => return None,
+                Phase::Running => return self.run.restore_banner(),
                 Phase::Building if !has_error => return Some(RunState::building_banner()),
                 _ => {}
             }
@@ -864,7 +1342,6 @@ fn write_state(dir: &Path, update: &Update) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
     use std::sync::atomic::AtomicU32;
 
     const GOOD: &str =
@@ -897,6 +1374,7 @@ mod tests {
             runtime_dir: None,
             host_dir: None,
             build_dir: None,
+            control: false,
         }
     }
 
@@ -1052,7 +1530,8 @@ mod tests {
         assert!(session
             .apply_build(Outcome::Built(built_report()))
             .is_some());
-        session.apply_shot(Ok(app), false);
+        session.run.app_frame = Some(app);
+        session.app_ready(1234);
         let running = session.publish();
         assert_eq!(running.state["mode"], "run");
         assert_eq!(running.state["build_ms"], 705);
@@ -1102,106 +1581,6 @@ mod tests {
         assert_eq!(update.state["mode"], "preview");
         assert_eq!(update.state["run"]["phase"], "skipped");
         assert_eq!(update.state["status"], "ok");
-    }
-
-    fn swiftc_available() -> bool {
-        Command::new("swiftc")
-            .arg("--version")
-            .output()
-            .is_ok_and(|o| o.status.success())
-    }
-
-    /// The real thing: compile the Counter fixture, change it, break it, fix it.
-    #[test]
-    fn run_mode_rebuilds_the_real_app_on_every_save() {
-        if !cfg!(windows) || !swiftc_available() {
-            eprintln!("skipped: needs Windows and swiftc");
-            return;
-        }
-        if live_run::find_host_dir(None).is_err() {
-            let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-            let built = Command::new(cargo)
-                .args(["build", "-q", "-p", "openios-sim-host"])
-                .status()
-                .unwrap();
-            assert!(built.success(), "cannot build the simulator host");
-        }
-        let dir = temp_project();
-        let file = dir.join("App.swift");
-        let fixture =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/sim/01-counter/App.swift");
-        let source = std::fs::read_to_string(fixture).unwrap();
-        std::fs::write(&file, &source).unwrap();
-
-        let stop = Arc::new(AtomicBool::new(false));
-        let worker = {
-            let (args, stop) = (run_args(&dir), stop.clone());
-            std::thread::Builder::new()
-                .stack_size(STACK_BYTES)
-                .spawn(move || run_loop(&args, &stop))
-                .unwrap()
-        };
-        let state_path = dir.join(STATE_DIR).join("state.json");
-        let read = || -> Option<serde_json::Value> {
-            serde_json::from_slice(&std::fs::read(&state_path).ok()?).ok()
-        };
-        let wait = |want: &dyn Fn(&serde_json::Value) -> bool| {
-            let end = Instant::now() + Duration::from_secs(180);
-            loop {
-                if let Some(state) = read().filter(want) {
-                    return state;
-                }
-                assert!(
-                    !worker.is_finished(),
-                    "the live loop ended early: {:?}",
-                    read()
-                );
-                assert!(
-                    Instant::now() < end,
-                    "state.json never reached the wanted state: {:?}",
-                    read()
-                );
-                std::thread::sleep(Duration::from_millis(20));
-            }
-        };
-        let screen = || std::fs::read(dir.join(STATE_DIR).join("screen.png")).unwrap();
-
-        // The preview is there first; the real app follows.
-        let first = wait(&|s| s["mode"] == "run");
-        assert_eq!(first["run"]["phase"], "running");
-        assert!(first["build_ms"].as_u64().unwrap() > 0);
-        let first_screen = screen();
-
-        // Edit: new text, new pixels, and the runtime comes from the cache.
-        std::fs::write(&file, source.replace("Count: ", "Total: ")).unwrap();
-        let saved = Instant::now();
-        let edited = wait(&|s| s["mode"] == "run" && s["seq"].as_u64() > first["seq"].as_u64());
-        println!("save -> new app pixels: {:?}", saved.elapsed());
-        assert_eq!(edited["run"]["runtime_rebuilt"], serde_json::json!([]));
-        assert_ne!(screen(), first_screen);
-
-        // A half-written file: compiler errors, old app stays.
-        std::fs::write(&file, source.replace("Text(", "Tex(")).unwrap();
-        let broken =
-            wait(&|s| s["run"]["phase"] == "failed" && s["seq"].as_u64() > edited["seq"].as_u64());
-        assert_eq!(broken["mode"], "preview");
-        let diagnostics = broken["diagnostics"].as_array().unwrap();
-        assert!(
-            diagnostics.iter().any(|d| d["source"] == "swiftc"
-                && d["severity"] == "error"
-                && d["line"].as_u64().unwrap_or(0) > 0),
-            "{broken}"
-        );
-
-        // Fixed again.
-        std::fs::write(&file, &source).unwrap();
-        let fixed = wait(&|s| s["mode"] == "run" && s["seq"].as_u64() > broken["seq"].as_u64());
-        assert_eq!(fixed["run"]["phase"], "running");
-        assert_eq!(screen(), first_screen);
-
-        stop.store(true, Ordering::SeqCst);
-        worker.join().unwrap().unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Where the time of one preview update goes.

@@ -138,6 +138,7 @@ fn render(host: &OiHost) -> i32 {
         state.last_error = "the scene has no root".into();
         return -3;
     }
+
     // A layout pass only when the scene changed; scrolling only repaints.
     if state.dirty || state.frame.is_none() {
         let mut diags = Diagnostics::new("scene");
@@ -189,6 +190,15 @@ fn render(host: &OiHost) -> i32 {
         return -3;
     };
     let list = state.compositor.flatten(frame, 0);
+    // In an `openios live` app the window process rasterizes: send it the
+    // display list. Otherwise this process draws and presents the frame.
+    if let Some(link) = host.pipe() {
+        drop(text);
+        refresh_screen_layout(state);
+        state.last_error.clear();
+        link.send_frame(list.encode());
+        return 0;
+    }
     let pixmap = match rasterize(&list, host.scale, text.system()) {
         Ok(pixmap) => pixmap,
         Err(error) => {
@@ -209,6 +219,14 @@ fn refresh_screen_layout(state: &mut SceneState) {
         .base
         .as_ref()
         .map(|base| state.compositor.screen_layout(base));
+}
+
+/// The layout JSON of the last render (`openios preview --dump-layout`), if
+/// anything was rendered.
+pub(crate) fn dump_json(host: &OiHost) -> Option<String> {
+    let state = host.scene.lock().ok()?;
+    let layout = state.layout.as_ref()?;
+    Some(dump::layout_json(&state.device, layout))
 }
 
 /// Applies one scene transaction (bytes in the `OISC` format). The scene

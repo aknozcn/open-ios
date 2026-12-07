@@ -7,8 +7,11 @@ mod literal;
 mod modifiers;
 mod scroll;
 mod state;
+mod system;
 #[cfg(test)]
 mod tests_m3;
+#[cfg(test)]
+mod tests_system;
 
 use tree_sitter::{Node as Syntax, Tree};
 
@@ -522,6 +525,12 @@ impl<'a> Evaluator<'a> {
             }
             "Color" => self.rgb(suffix).map(|color| NodeKind::Color(color.into())),
             "Button" => return self.button(span, suffix),
+            "Image" => return self.image(call, suffix),
+            "Label" => return self.label(span, suffix),
+            "Toggle" => return self.toggle(span, suffix),
+            "Slider" => return self.slider(span, suffix),
+            "ProgressView" => return self.progress_view(span, suffix),
+            "Stepper" => return self.stepper(span, suffix),
             "Divider" => self.divider(suffix),
             "ViewThatFits" => self.view_that_fits(suffix),
             "GeometryReader" => {

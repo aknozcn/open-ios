@@ -465,6 +465,31 @@ pub fn encode_kind(w: &mut Writer, v: &crate::scene::Kind) -> Result<(), WireErr
             w.string(f_name)?;
             w.u64(*f_epoch);
         }
+        crate::scene::Kind::Symbol { name: f_name, mode: f_mode, resizable: f_resizable } => {
+            w.u8(40);
+            w.string(f_name)?;
+            w.u8(*f_mode);
+            w.bool(*f_resizable);
+        }
+        crate::scene::Kind::Switch { on: f_on } => {
+            w.u8(41);
+            w.bool(*f_on);
+        }
+        crate::scene::Kind::Slider { fraction: f_fraction } => {
+            w.u8(42);
+            w.f32(*f_fraction);
+        }
+        crate::scene::Kind::Progress { fraction: f_fraction } => {
+            w.u8(43);
+            match f_fraction {
+                Some(o0) => {
+                    w.u8(1);
+                    w.f32(*o0);
+                }
+                None => w.u8(0),
+            }
+        }
+        crate::scene::Kind::Stepper => w.u8(44),
     }
     Ok(())
 }
@@ -487,6 +512,11 @@ pub fn decode_kind(r: &mut Reader) -> Result<crate::scene::Kind, WireError> {
         22 => crate::scene::Kind::Grid { axis: decode_axis(r)?, tracks: { let n = r.count(7)?; let mut items = Vec::with_capacity(n); for _ in 0..n { items.push(decode_grid_track(r)?); } items }, spacing: if r.bool()? { Some(r.f32()?) } else { None }, alignment: decode_alignment(r)? },
         30 => crate::scene::Kind::GeometryReader,
         31 => crate::scene::Kind::CustomLayout { name: r.string()?, epoch: r.u64()? },
+        40 => crate::scene::Kind::Symbol { name: r.string()?, mode: r.u8()?, resizable: r.bool()? },
+        41 => crate::scene::Kind::Switch { on: r.bool()? },
+        42 => crate::scene::Kind::Slider { fraction: r.f32()? },
+        43 => crate::scene::Kind::Progress { fraction: if r.bool()? { Some(r.f32()?) } else { None } },
+        44 => crate::scene::Kind::Stepper,
         tag => return Err(WireError::UnknownTag { ty: "Kind", tag }),
     })
 }

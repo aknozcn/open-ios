@@ -335,7 +335,7 @@ fn the_tracker_stops_after_the_round_cap() {
     assert_eq!(rounds, MAX_ROUNDS);
     let notes = diags.into_vec();
     assert_eq!(notes.len(), 1);
-    assert_eq!(notes[0].code, "OI3060");
+    assert_eq!(notes[0].code, "OI3062");
     assert!(notes[0].message.contains("8 rounds"));
 }
 

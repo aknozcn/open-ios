@@ -253,6 +253,21 @@ enum _OIScene {
             layouts[id] = n
             n.frameId = id
             return id
+        case .symbol(let name, let size, let weight, let color, let mode, let resizable):
+            // Like text: the font and the foreground color are environment.
+            let leaf = emit(key + "/s", .symbol(name: name, mode: mode, resizable: resizable))
+            let font = WireFont(size: size, weight: UInt16(max(1, min(1000, weight))))
+            let sized = emit(key + "/f", .modified(.environment(.font(font))), [leaf])
+            n.frameId = leaf
+            return emit(key + "/c", .modified(.environment(.foreground(.fixed(wire(color))))), [sized])
+        case .toggleSwitch(let on, let tint):
+            return control(n, .`switch`(on: on), tint: tint)
+        case .slider(let fraction, let tint):
+            return control(n, .slider(fraction: fraction), tint: tint)
+        case .progress(let fraction, let tint):
+            return control(n, .progress(fraction: fraction), tint: tint)
+        case .stepper(let color):
+            return control(n, .stepper, tint: nil, color: color)
         case .offset(let x, let y):
             let id = emit(key, .modified(.offset(x: x, y: y)), [group(n.children, key + "/g")])
             n.frameId = id
@@ -271,6 +286,17 @@ enum _OIScene {
             n.frameId = id
             return id
         }
+    }
+
+    /// A leaf the engine draws itself. A tint or foreground color set on the
+    /// view is environment, as in SwiftUI; the leaf's frame is the node's.
+    static func control(_ n: Node, _ kind: WireKind, tint: RGBA?, color: RGBA? = nil) -> UInt64 {
+        let leaf = emit(n.key, kind)
+        n.frameId = leaf
+        var outer = leaf
+        if let tint { outer = emit(n.key + "/t", .modified(.environment(.tint(.fixed(wire(tint))))), [outer]) }
+        if let color { outer = emit(n.key + "/c", .modified(.environment(.foreground(.fixed(wire(color))))), [outer]) }
+        return outer
     }
 
     /// A `Color` view used as a background: it extends into the safe area.

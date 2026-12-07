@@ -23,10 +23,14 @@ pub const LAZY_APPROXIMATED: &str = "OI3050";
 /// `ScrollViewReader` / `scrollTo` and similar: accepted, no effect.
 pub const SCROLL_UNSUPPORTED: &str = "OI3051";
 /// A `GeometryReader` did not settle within `geometry::MAX_ROUNDS` rounds.
-pub const GEOMETRY_UNSETTLED: &str = "OI3060";
+pub const GEOMETRY_UNSETTLED: &str = "OI3062";
 /// A custom `Layout` could not run or broke a rule (no callbacks, bad size,
 /// a subview not placed or placed twice).
-pub const CUSTOM_LAYOUT: &str = "OI3061";
+pub const CUSTOM_LAYOUT: &str = "OI3063";
+/// An `Image(systemName:)` without a stand-in icon (drawn as a placeholder).
+pub const UNKNOWN_SYMBOL: &str = "OI3060";
+/// `.symbolRenderingMode(.palette)` or `.multicolor`: drawn in one color.
+pub const SYMBOL_MODE_APPROXIMATED: &str = "OI3061";
 /// The parser or renderer failed.
 pub const INTERNAL_ERROR: &str = "OI9001";
 /// An output file could not be written.

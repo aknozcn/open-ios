@@ -148,6 +148,24 @@ pub enum NodeKind {
         epoch: u64,
         children: Vec<Node>,
     },
+    /// `Image(systemName:)`; see `Kind::Symbol`.
+    Symbol {
+        name: String,
+        mode: u8,
+        resizable: bool,
+    },
+    /// The switch of a `Toggle`.
+    Switch {
+        on: bool,
+    },
+    Slider {
+        fraction: f32,
+    },
+    /// Linear for `Some`, a spinner for `None`.
+    Progress {
+        fraction: Option<f32>,
+    },
+    Stepper,
 }
 
 impl Node {
@@ -301,6 +319,32 @@ impl Node {
                 },
                 children.iter().collect(),
             ),
+            NodeKind::Symbol {
+                name,
+                mode,
+                resizable,
+            } => (
+                Kind::Symbol {
+                    name: name.clone(),
+                    mode: *mode,
+                    resizable: *resizable,
+                },
+                Vec::new(),
+            ),
+            NodeKind::Switch { on } => (Kind::Switch { on: *on }, Vec::new()),
+            NodeKind::Slider { fraction } => (
+                Kind::Slider {
+                    fraction: *fraction,
+                },
+                Vec::new(),
+            ),
+            NodeKind::Progress { fraction } => (
+                Kind::Progress {
+                    fraction: *fraction,
+                },
+                Vec::new(),
+            ),
+            NodeKind::Stepper => (Kind::Stepper, Vec::new()),
         };
         let children: Vec<NodeId> = views.iter().map(|v| v.lower(next, ops)).collect();
         if let Some(Op::Create(node)) = ops.get_mut(slot) {
