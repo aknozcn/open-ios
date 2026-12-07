@@ -515,6 +515,8 @@ pub enum LaunchEvent {
     Frame {
         list: Vec<u8>,
         scroll: Option<Vec<u8>>,
+        /// The scene animates: the window sends ticks (see [`Ticker`]).
+        wants_ticks: bool,
     },
     Notes(Vec<String>),
     /// The new app restored state: kept, lost, skipped.
@@ -528,6 +530,56 @@ pub enum LaunchEvent {
     StartFailed(String),
     /// The app on screen ended by itself.
     Exited(String),
+}
+
+/// Decides when the window asks the app for the next animation step: while
+/// the last frame wanted ticks, one [`HostMsg::Tick`] goes out at most every
+/// 16 ms, the next only after the frame it caused arrived (or after 100 ms, in
+/// case the app dropped it). Pure: the caller passes the clock.
+#[derive(Debug, Default)]
+pub struct Ticker {
+    wants: bool,
+    waiting: bool,
+    sent_us: Option<u64>,
+}
+
+impl Ticker {
+    /// The shortest time between two ticks.
+    pub const EVERY_US: u64 = 16_000;
+    /// How long a tick is waited for before the next one goes out.
+    pub const GIVE_UP_US: u64 = 100_000;
+
+    /// A frame of the app arrived.
+    pub fn frame(&mut self, wants_ticks: bool) {
+        self.wants = wants_ticks;
+        self.waiting = false;
+    }
+
+    /// A new app is on screen, or none.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// The window clock to send now, if a tick is due at `now_us`.
+    pub fn due(&mut self, now_us: u64) -> Option<u64> {
+        if !self.wants {
+            return None;
+        }
+        let since = self
+            .sent_us
+            .map_or(u64::MAX, |sent| now_us.saturating_sub(sent));
+        let limit = if self.waiting {
+            Self::GIVE_UP_US
+        } else {
+            Self::EVERY_US
+        };
+        if since < limit {
+            return None;
+        }
+        self.sent_us = Some(now_us);
+        self.waiting = true;
+        Some(now_us)
+    }
 }
 
 /// Input for the app that is on screen. Shared with the window's input
@@ -613,6 +665,12 @@ impl Input {
 
     pub fn text(&self, text: &str) -> bool {
         self.send(&HostMsg::Text(text.to_string()))
+    }
+
+    /// Asks the app to paint its animation at window time `time_us`. Not
+    /// acknowledged (the frame is the answer).
+    pub fn tick(&self, time_us: u64) -> bool {
+        self.send_counted(&HostMsg::Tick { time_us }, false)
     }
 
     /// Tells the app where a scroll region is (the window scrolls by itself;
@@ -808,6 +866,7 @@ impl Launcher {
                         Some(list) => out.push(LaunchEvent::Frame {
                             list: list.to_vec(),
                             scroll: frame.scroll().map(<[u8]>::to_vec),
+                            wants_ticks: frame.wants_ticks(),
                         }),
                         None => out.push(LaunchEvent::Notes(vec![
                             "the app sent a frame without a display list".to_string(),
@@ -980,6 +1039,31 @@ impl Drop for Launcher {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ticks_follow_the_frames_and_never_pile_up() {
+        let mut t = super::Ticker::default();
+        // Nothing animates: no ticks.
+        assert_eq!(t.due(1_000_000), None);
+        t.frame(true);
+        assert_eq!(t.due(1_000_000), Some(1_000_000));
+        // Waiting for the frame: nothing more goes out.
+        assert_eq!(t.due(1_020_000), None);
+        assert_eq!(t.due(1_099_000), None);
+        // The app did not answer: another one after 100 ms.
+        assert_eq!(t.due(1_100_000), Some(1_100_000));
+        // The frame arrived too early for the next step: it waits for 16 ms.
+        t.frame(true);
+        assert_eq!(t.due(1_110_000), None);
+        assert_eq!(t.due(1_116_000), Some(1_116_000));
+        // A frame without the flag ends it.
+        t.frame(false);
+        assert_eq!(t.due(2_000_000), None);
+        // A new app starts fresh.
+        t.frame(true);
+        t.reset();
+        assert_eq!(t.due(3_000_000), None);
+    }
+
     use super::*;
 
     #[test]

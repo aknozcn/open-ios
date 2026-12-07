@@ -228,6 +228,80 @@ pub fn decode_env_value(r: &mut Reader) -> Result<crate::style::EnvValue, WireEr
     })
 }
 
+pub fn encode_curve(w: &mut Writer, v: &crate::scene::Curve) -> Result<(), WireError> {
+    match v {
+        crate::scene::Curve::None => w.u8(0),
+        crate::scene::Curve::Linear { duration: f_duration } => {
+            w.u8(1);
+            w.f32(*f_duration);
+        }
+        crate::scene::Curve::EaseIn { duration: f_duration } => {
+            w.u8(2);
+            w.f32(*f_duration);
+        }
+        crate::scene::Curve::EaseOut { duration: f_duration } => {
+            w.u8(3);
+            w.f32(*f_duration);
+        }
+        crate::scene::Curve::EaseInOut { duration: f_duration } => {
+            w.u8(4);
+            w.f32(*f_duration);
+        }
+        crate::scene::Curve::Spring { response: f_response, damping: f_damping } => {
+            w.u8(5);
+            w.f32(*f_response);
+            w.f32(*f_damping);
+        }
+        crate::scene::Curve::InterpolatingSpring { mass: f_mass, stiffness: f_stiffness, damping: f_damping } => {
+            w.u8(6);
+            w.f32(*f_mass);
+            w.f32(*f_stiffness);
+            w.f32(*f_damping);
+        }
+    }
+    Ok(())
+}
+
+pub fn decode_curve(r: &mut Reader) -> Result<crate::scene::Curve, WireError> {
+    Ok(match r.u8()? {
+        0 => crate::scene::Curve::None,
+        1 => crate::scene::Curve::Linear { duration: r.f32()? },
+        2 => crate::scene::Curve::EaseIn { duration: r.f32()? },
+        3 => crate::scene::Curve::EaseOut { duration: r.f32()? },
+        4 => crate::scene::Curve::EaseInOut { duration: r.f32()? },
+        5 => crate::scene::Curve::Spring { response: r.f32()?, damping: r.f32()? },
+        6 => crate::scene::Curve::InterpolatingSpring { mass: r.f32()?, stiffness: r.f32()?, damping: r.f32()? },
+        tag => return Err(WireError::UnknownTag { ty: "Curve", tag }),
+    })
+}
+
+pub fn encode_anim_spec(w: &mut Writer, v: &crate::scene::AnimSpec) -> Result<(), WireError> {
+    encode_curve(w, &v.curve)?;
+    w.f32(v.delay);
+    w.u32(v.repeat_count);
+    w.bool(v.forever);
+    w.bool(v.autoreverses);
+    w.f32(v.speed);
+    Ok(())
+}
+
+pub fn decode_anim_spec(r: &mut Reader) -> Result<crate::scene::AnimSpec, WireError> {
+    Ok(crate::scene::AnimSpec { curve: decode_curve(r)?, delay: r.f32()?, repeat_count: r.u32()?, forever: r.bool()?, autoreverses: r.bool()?, speed: r.f32()? })
+}
+
+pub fn encode_transition_effect(w: &mut Writer, v: &crate::scene::TransitionEffect) -> Result<(), WireError> {
+    w.bool(v.opacity);
+    w.u8(v.edge);
+    w.f32(v.scale);
+    w.f32(v.offset_x);
+    w.f32(v.offset_y);
+    Ok(())
+}
+
+pub fn decode_transition_effect(r: &mut Reader) -> Result<crate::scene::TransitionEffect, WireError> {
+    Ok(crate::scene::TransitionEffect { opacity: r.bool()?, edge: r.u8()?, scale: r.f32()?, offset_x: r.f32()?, offset_y: r.f32()? })
+}
+
 pub fn encode_modifier(w: &mut Writer, v: &crate::scene::Modifier) -> Result<(), WireError> {
     match v {
         crate::scene::Modifier::Padding(f0) => {
@@ -288,6 +362,22 @@ pub fn encode_modifier(w: &mut Writer, v: &crate::scene::Modifier) -> Result<(),
             w.f32(*f_width);
             w.f32(*f_height);
         }
+        crate::scene::Modifier::ScaleEffect { x: f_x, y: f_y, anchor: f_anchor } => {
+            w.u8(80);
+            w.f32(*f_x);
+            w.f32(*f_y);
+            encode_alignment(w, f_anchor)?;
+        }
+        crate::scene::Modifier::RotationEffect { degrees: f_degrees, anchor: f_anchor } => {
+            w.u8(81);
+            w.f32(*f_degrees);
+            encode_alignment(w, f_anchor)?;
+        }
+        crate::scene::Modifier::Transition { insertion: f_insertion, removal: f_removal } => {
+            w.u8(82);
+            encode_transition_effect(w, f_insertion)?;
+            encode_transition_effect(w, f_removal)?;
+        }
     }
     Ok(())
 }
@@ -306,6 +396,9 @@ pub fn decode_modifier(r: &mut Reader) -> Result<crate::scene::Modifier, WireErr
         9 => crate::scene::Modifier::FixedSize { horizontal: r.bool()?, vertical: r.bool()? },
         10 => crate::scene::Modifier::IgnoresSafeArea { edges: r.u8()? },
         11 => crate::scene::Modifier::AlignmentGuide { axis: decode_axis(r)?, key: r.f32()?, offset: r.f32()?, width: r.f32()?, height: r.f32()? },
+        80 => crate::scene::Modifier::ScaleEffect { x: r.f32()?, y: r.f32()?, anchor: decode_alignment(r)? },
+        81 => crate::scene::Modifier::RotationEffect { degrees: r.f32()?, anchor: decode_alignment(r)? },
+        82 => crate::scene::Modifier::Transition { insertion: decode_transition_effect(r)?, removal: decode_transition_effect(r)? },
         tag => return Err(WireError::UnknownTag { ty: "Modifier", tag }),
     })
 }
@@ -700,6 +793,11 @@ pub fn encode_op(w: &mut Writer, v: &crate::scene::Op) -> Result<(), WireError> 
             w.u8(4);
             w.u64(*f0);
         }
+        crate::scene::Op::Animate { id: f_id, spec: f_spec } => {
+            w.u8(80);
+            w.u64(*f_id);
+            encode_anim_spec(w, f_spec)?;
+        }
     }
     Ok(())
 }
@@ -711,6 +809,7 @@ pub fn decode_op(r: &mut Reader) -> Result<crate::scene::Op, WireError> {
         2 => crate::scene::Op::SetChildren { id: r.u64()?, children: { let n = r.count(8)?; let mut items = Vec::with_capacity(n); for _ in 0..n { items.push(r.u64()?); } items } },
         3 => crate::scene::Op::Remove(r.u64()?),
         4 => crate::scene::Op::SetRoot(r.u64()?),
+        80 => crate::scene::Op::Animate { id: r.u64()?, spec: decode_anim_spec(r)? },
         tag => return Err(WireError::UnknownTag { ty: "Op", tag }),
     })
 }

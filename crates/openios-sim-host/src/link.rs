@@ -20,7 +20,9 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use openios_engine::pipe::{AppMsg, Frame, Hello, HostMsg, PipeError, StatePhase};
+use openios_engine::pipe::{
+    AppMsg, Frame, Hello, HostMsg, PipeError, StatePhase, FLAG_WANTS_TICKS,
+};
 
 /// `host:port` of the window process's listener.
 pub const ENV_PIPE: &str = "OPENIOS_SIM_PIPE";
@@ -413,14 +415,14 @@ impl AppLink {
 
     /// Sends a display list that still has its scroll regions, with the
     /// `SCRL` bytes that describe them: the window process scrolls it.
-    pub fn send_scroll_frame(&self, list: Vec<u8>, scroll: Vec<u8>) -> bool {
+    /// `wants_ticks` asks the window for a [`HostMsg::Tick`]: the scene animates.
+    pub fn send_scroll_frame(&self, list: Vec<u8>, scroll: Vec<u8>, wants_ticks: bool) -> bool {
         let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
-        self.send(&AppMsg::Frame(Frame::with_scroll(
-            seq,
-            self.frame_time(),
-            list,
-            scroll,
-        )))
+        let mut frame = Frame::with_scroll(seq, self.frame_time(), list, scroll);
+        if wants_ticks {
+            frame.flags |= FLAG_WANTS_TICKS;
+        }
+        self.send(&AppMsg::Frame(frame))
     }
 
     /// Reports one more input message as handled.

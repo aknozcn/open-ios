@@ -424,3 +424,9 @@ fn picker_styles() {
 fn text_field_bordered() {
     snapshot("74-text-field-bordered");
 }
+
+#[test]
+fn animation_shows_the_end_state_and_says_so() {
+    // `withAnimation`, `.animation` and `.transition` are not played here.
+    snapshot_with("80-animation", &["OI3070", "OI3070", "OI3070"]);
+}

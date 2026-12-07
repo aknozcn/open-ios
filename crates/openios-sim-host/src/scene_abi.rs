@@ -27,13 +27,14 @@
 use std::panic::AssertUnwindSafe;
 use std::time::Instant;
 
+use openios_engine::anim::Animator;
 use openios_engine::compose::wire::encode_regions;
 use openios_engine::compose::{Compositor, Frame, Input, Phase, Routed};
 use openios_engine::diag::Diagnostics;
 use openios_engine::display::{paint_frame, rasterize};
 use openios_engine::geometry::{Report, Tracker};
 use openios_engine::layout::{layout_root_with, LayoutCallbacks};
-use openios_engine::scene::Scene;
+use openios_engine::scene::{AnimSpec, NodeId, Scene};
 use openios_engine::{dump, wire, Device, DeviceInfo, LayoutNode};
 
 use crate::layout_abi::{Callbacks, MeasureFn, PlaceFn};
@@ -65,6 +66,13 @@ pub struct SceneState {
     geometry: Tracker,
     /// Readers whose proxy changed, not yet taken by the front-end.
     pending_geometry: Vec<Report>,
+    /// Animation between committed states (see `openios_engine::anim`): it
+    /// paints the end state of the layout with the animated values mixed in.
+    animator: Animator,
+    /// The `Animate` operations committed since the last layout pass.
+    pending_animations: Vec<(NodeId, AnimSpec)>,
+    /// The picture is behind the animator: paint again without laying out.
+    repaint: bool,
 }
 
 impl SceneState {
@@ -86,6 +94,9 @@ impl SceneState {
             callbacks: None,
             geometry: Tracker::new(),
             pending_geometry: Vec::new(),
+            animator: Animator::new(),
+            pending_animations: Vec::new(),
+            repaint: false,
         }
     }
 }
@@ -125,6 +136,8 @@ fn commit(host: &OiHost, data: &[u8]) -> i32 {
     match state.scene.commit(tx) {
         Ok(()) => {
             state.dirty = true;
+            let animations = state.scene.animations().to_vec();
+            state.pending_animations.extend(animations);
             state.last_error.clear();
             0
         }
@@ -149,7 +162,8 @@ fn render(host: &OiHost) -> i32 {
         return -3;
     }
 
-    // A layout pass only when the scene changed; scrolling only repaints.
+    // A layout pass only when the scene changed; scrolling and animation only
+    // repaint.
     if state.dirty || state.frame.is_none() {
         let mut diags = Diagnostics::new("scene");
         let callbacks = state.callbacks;
@@ -160,13 +174,9 @@ fn render(host: &OiHost) -> i32 {
             text.system(),
             &mut diags,
             hooks,
-        )
-        .and_then(|layout| {
-            let frame = paint_frame(&layout, &state.device, text.system())?;
-            Ok((layout, frame))
-        });
+        );
         match fresh {
-            Ok((layout, frame)) => {
+            Ok(layout) => {
                 // GeometryReaders whose content must be rebuilt for a new
                 // proxy: the front-end takes them with `oi_scene_geometry_next`.
                 for report in state.geometry.changed(&layout, &state.device, &mut diags) {
@@ -183,12 +193,32 @@ fn render(host: &OiHost) -> i32 {
                         )
                     })
                     .collect();
+                // What the commits asked to animate starts from the layout
+                // that was shown until now.
+                let animations = std::mem::take(&mut state.pending_animations);
+                state.animator.begin(&layout, &state.scene, &animations);
+                state.base = Some(layout);
+                state.dirty = false;
+                state.repaint = true;
+            }
+            Err(error) => {
+                state.last_error = error.to_string();
+                return -4;
+            }
+        }
+    }
+    if state.repaint || state.frame.is_none() {
+        let Some(base) = state.base.as_ref() else {
+            return -3;
+        };
+        let shown = state.animator.present(base);
+        match paint_frame(&shown, &state.device, text.system()) {
+            Ok(frame) => {
                 // Regions that are gone lose their offset; the others are
                 // clamped to their new content.
                 state.compositor.sync(&frame.regions);
-                state.base = Some(layout);
                 state.frame = Some(frame);
-                state.dirty = false;
+                state.repaint = false;
             }
             Err(error) => {
                 state.last_error = error.to_string();
@@ -207,7 +237,7 @@ fn render(host: &OiHost) -> i32 {
         let (list, regions) = (frame.list.encode(), encode_regions(&frame.regions));
         refresh_screen_layout(state);
         state.last_error.clear();
-        link.send_scroll_frame(list, regions);
+        link.send_scroll_frame(list, regions, state.animator.has_work());
         return 0;
     }
     let list = state.compositor.flatten(frame, state.compositor.clock());
@@ -470,6 +500,7 @@ pub unsafe extern "C" fn oi_scene_pointer(
             return -2;
         };
         let state = &mut *state;
+        state.animator.sync_clock(t_us);
         let Some(frame) = state.frame.as_ref() else {
             return POINTER_PASS;
         };
@@ -509,6 +540,7 @@ pub unsafe extern "C" fn oi_scene_wheel(
             return 0;
         };
         let state = &mut *state;
+        state.animator.sync_clock(t_us);
         let Some(frame) = state.frame.as_ref() else {
             return 0;
         };
@@ -548,9 +580,41 @@ pub unsafe extern "C" fn oi_scene_advance(host: *mut OiHost, t_us: u64) -> i32 {
             return 0;
         };
         let active = state.compositor.advance(&frame.regions, t_us);
+        let animating = state.animator.advance(t_us);
+        if state.animator.take_dirty() {
+            state.repaint = true;
+        }
         refresh_screen_layout(state);
-        i32::from(active)
+        i32::from(active || animating)
     })
+}
+
+/// The window process's clock reached `time_us` and the last frame asked for
+/// ticks: moves the animations there and sends the picture. Runs on the pipe's
+/// reader thread, never calls into Swift: when a commit waits to be rendered
+/// (the main thread does that, with its layout callbacks) it only moves time.
+pub(crate) fn apply_tick(host: &OiHost, time_us: u64) {
+    {
+        let Ok(mut state) = host.scene.lock() else {
+            return;
+        };
+        state.animator.advance(time_us);
+        if state.animator.take_dirty() {
+            state.repaint = true;
+        }
+        if state.dirty || !state.repaint || state.frame.is_none() {
+            return;
+        }
+    }
+    guarded(-9, || render(host));
+}
+
+/// Tells the animator whether a window drives time (an `openios live` app) or
+/// the caller does (headless).
+pub(crate) fn set_live(host: &OiHost, live: bool) {
+    if let Ok(mut state) = host.scene.lock() {
+        state.animator.set_live(live);
+    }
 }
 
 /// The window process told the app where a scroll region is. The app only

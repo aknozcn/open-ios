@@ -627,3 +627,90 @@ fn form_kinds_round_trip_with_tags_60_to_65() {
         assert_eq!(kind_tag(kind.clone()), 60 + i as u8);
     }
 }
+
+#[test]
+fn animation_ops_and_modifiers_round_trip_with_tags_in_the_80s() {
+    use crate::scene::{AnimSpec, Curve, TransitionEffect};
+    let curves = [
+        Curve::None,
+        Curve::Linear { duration: 0.25 },
+        Curve::EaseIn { duration: 1.0 },
+        Curve::EaseOut { duration: 2.0 },
+        Curve::EaseInOut { duration: 0.5 },
+        Curve::Spring {
+            response: 0.5,
+            damping: 0.8,
+        },
+        Curve::InterpolatingSpring {
+            mass: 1.0,
+            stiffness: 170.0,
+            damping: 15.0,
+        },
+    ];
+    let mut ops: Vec<Op> = curves
+        .iter()
+        .enumerate()
+        .map(|(i, curve)| Op::Animate {
+            id: i as u64 + 1,
+            spec: AnimSpec {
+                curve: *curve,
+                delay: 0.1,
+                repeat_count: 3,
+                forever: i % 2 == 0,
+                autoreverses: i % 3 == 0,
+                speed: 2.0,
+            },
+        })
+        .collect();
+    let modifiers = [
+        Modifier::ScaleEffect {
+            x: 0.5,
+            y: 2.0,
+            anchor: CENTER,
+        },
+        Modifier::RotationEffect {
+            degrees: -45.0,
+            anchor: Alignment { x: 0.0, y: 1.0 },
+        },
+        Modifier::Transition {
+            insertion: TransitionEffect::FADE,
+            removal: TransitionEffect {
+                opacity: false,
+                edge: 4,
+                scale: 0.5,
+                offset_x: 3.0,
+                offset_y: -4.0,
+            },
+        },
+    ];
+    for modifier in &modifiers {
+        ops.push(Op::SetProps {
+            id: 1,
+            kind: Kind::Modified(modifier.clone()),
+            span: SPAN,
+            view_name: None,
+        });
+    }
+    let original = Transaction { ops };
+    let bytes = encode(&original).unwrap();
+    assert_eq!(decode(&bytes).unwrap(), original);
+    // The wire version did not change: the tags are additive.
+    assert_eq!(bytes[4..8], 1u32.to_le_bytes());
+    // Animate is operation tag 80.
+    assert_eq!(bytes[12], 80);
+    // Each modifier has the tag 80, 81 or 82 (header, op tag, id, kind tag, modifier tag).
+    let modifier_tag = |modifier: Modifier| {
+        encode(&Transaction {
+            ops: vec![Op::SetProps {
+                id: 1,
+                kind: Kind::Modified(modifier),
+                span: SPAN,
+                view_name: None,
+            }],
+        })
+        .unwrap()[12 + 1 + 8 + 1]
+    };
+    for (i, modifier) in modifiers.iter().enumerate() {
+        assert_eq!(modifier_tag(modifier.clone()), 80 + i as u8);
+    }
+}

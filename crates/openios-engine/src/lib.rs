@@ -4,6 +4,7 @@
 //! lays it out and renders it. Output is an approximation of SwiftUI, not
 //! real iOS.
 
+pub mod anim;
 pub mod compose;
 pub mod device;
 pub mod diag;

@@ -75,6 +75,24 @@ union EnvValue rust=crate::style::EnvValue {
   7 ScrollDisabled(bool)
 }
 
+# Animation (additive; tags 80 to 89 of the existing unions belong to it).
+# Durations and times are in seconds. A spring starts at rest.
+union Curve rust=crate::scene::Curve {
+  0 None
+  1 Linear { duration: f32 }
+  2 EaseIn { duration: f32 }
+  3 EaseOut { duration: f32 }
+  4 EaseInOut { duration: f32 }
+  5 Spring { response: f32, damping: f32 }
+  6 InterpolatingSpring { mass: f32, stiffness: f32, damping: f32 }
+}
+
+# repeat_count 0 and 1 play once; forever ignores it.
+struct AnimSpec rust=crate::scene::AnimSpec { curve: Curve, delay: f32, repeat_count: u32, forever: bool, autoreverses: bool, speed: f32 }
+
+# edge: 0 none, 1 top, 2 leading, 3 bottom, 4 trailing (the view moves by its own size).
+struct TransitionEffect rust=crate::scene::TransitionEffect { opacity: bool, edge: u8, scale: f32, offset_x: f32, offset_y: f32 }
+
 # A modifier wraps its first child. Background and Overlay have a second child,
 # the decoration view.
 union Modifier rust=crate::scene::Modifier {
@@ -90,6 +108,12 @@ union Modifier rust=crate::scene::Modifier {
   9 FixedSize { horizontal: bool, vertical: bool }
   10 IgnoresSafeArea { edges: u8 }
   11 AlignmentGuide { axis: Axis, key: f32, offset: f32, width: f32, height: f32 }
+  # Tags 12 to 79 stay free; animation and drawing effects start at 80.
+  # Drawn scaled / turned about anchor (factors of the frame); layout is unchanged.
+  80 ScaleEffect { x: f32, y: f32, anchor: Alignment }
+  81 RotationEffect { degrees: f32, anchor: Alignment }
+  # What the view does on insertion and removal in an animated transaction.
+  82 Transition { insertion: TransitionEffect, removal: TransitionEffect }
 }
 
 union GridSize rust=crate::scene::GridSize {
@@ -184,4 +208,7 @@ union Op rust=crate::scene::Op {
   2 SetChildren { id: u64, children: [u64] }
   3 Remove(u64)
   4 SetRoot(u64)
+  # The changes of this transaction animate with spec: for id and everything
+  # below it; the innermost Animate wins. It does not change the scene.
+  80 Animate { id: u64, spec: AnimSpec }
 }

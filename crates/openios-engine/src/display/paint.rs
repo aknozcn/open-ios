@@ -126,6 +126,36 @@ fn walk(node: &LayoutNode, ops: &mut Vec<Op>) {
                 return;
             }
         }
+        Content::Effect(effect) if !effect.is_identity() => {
+            if effect.opacity <= 0.0 {
+                return;
+            }
+            let faded = effect.opacity < 1.0;
+            if faded {
+                ops.push(Op::PushOpacity(effect.opacity));
+            }
+            if effect.is_untransformed() {
+                node.children.iter().for_each(|child| walk(child, ops));
+            } else if effect.is_translation() {
+                ops.push(Op::PushTranslate {
+                    dx: effect.dx,
+                    dy: effect.dy,
+                });
+                node.children.iter().for_each(|child| walk(child, ops));
+                ops.push(Op::PopTranslate);
+            } else {
+                ops.push(Op::PushTransform {
+                    matrix: effect.matrix(frame),
+                });
+                node.children.iter().for_each(|child| walk(child, ops));
+                ops.push(Op::PopTransform);
+            }
+            if faded {
+                ops.push(Op::PopOpacity);
+            }
+            return;
+        }
+        Content::Effect(_) => {}
         Content::Fill { color, paint } => ops.push(Op::FillShape {
             rect: rect(*paint),
             shape: Shape::from(ShapeKind::Rectangle),

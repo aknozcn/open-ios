@@ -65,6 +65,33 @@ enum WireEnvValue: Equatable {
     case scrollDisabled(Bool)
 }
 
+enum WireCurve: Equatable {
+    case none
+    case linear(duration: Float)
+    case easeIn(duration: Float)
+    case easeOut(duration: Float)
+    case easeInOut(duration: Float)
+    case spring(response: Float, damping: Float)
+    case interpolatingSpring(mass: Float, stiffness: Float, damping: Float)
+}
+
+struct WireAnimSpec: Equatable {
+    var curve: WireCurve
+    var delay: Float
+    var repeatCount: UInt32
+    var forever: Bool
+    var autoreverses: Bool
+    var speed: Float
+}
+
+struct WireTransitionEffect: Equatable {
+    var opacity: Bool
+    var edge: UInt8
+    var scale: Float
+    var offsetX: Float
+    var offsetY: Float
+}
+
 enum WireModifier: Equatable {
     case padding(WireInsets)
     case frame(width: WireFrameDim, height: WireFrameDim, alignment: WireAlignment)
@@ -78,6 +105,9 @@ enum WireModifier: Equatable {
     case fixedSize(horizontal: Bool, vertical: Bool)
     case ignoresSafeArea(edges: UInt8)
     case alignmentGuide(axis: WireAxis, key: Float, offset: Float, width: Float, height: Float)
+    case scaleEffect(x: Float, y: Float, anchor: WireAlignment)
+    case rotationEffect(degrees: Float, anchor: WireAlignment)
+    case transition(insertion: WireTransitionEffect, removal: WireTransitionEffect)
 }
 
 enum WireGridSize: Equatable {
@@ -149,6 +179,7 @@ enum WireOp: Equatable {
     case setChildren(id: UInt64, children: [UInt64])
     case remove(UInt64)
     case setRoot(UInt64)
+    case animate(id: UInt64, spec: WireAnimSpec)
 }
 
 /// Builds one scene transaction: append ops, then take `finished()`.
@@ -327,6 +358,51 @@ bytes.append(contentsOf: utf8)
         }
     }
 
+    private mutating func put(_ v: WireCurve) {
+        switch v {
+        case .none:
+            putU8(0)
+        case .linear(let f_duration):
+            putU8(1)
+            putF32(f_duration)
+        case .easeIn(let f_duration):
+            putU8(2)
+            putF32(f_duration)
+        case .easeOut(let f_duration):
+            putU8(3)
+            putF32(f_duration)
+        case .easeInOut(let f_duration):
+            putU8(4)
+            putF32(f_duration)
+        case .spring(let f_response, let f_damping):
+            putU8(5)
+            putF32(f_response)
+            putF32(f_damping)
+        case .interpolatingSpring(let f_mass, let f_stiffness, let f_damping):
+            putU8(6)
+            putF32(f_mass)
+            putF32(f_stiffness)
+            putF32(f_damping)
+        }
+    }
+
+    private mutating func put(_ v: WireAnimSpec) {
+        put(v.curve)
+        putF32(v.delay)
+        putU32(v.repeatCount)
+        putBool(v.forever)
+        putBool(v.autoreverses)
+        putF32(v.speed)
+    }
+
+    private mutating func put(_ v: WireTransitionEffect) {
+        putBool(v.opacity)
+        putU8(v.edge)
+        putF32(v.scale)
+        putF32(v.offsetX)
+        putF32(v.offsetY)
+    }
+
     private mutating func put(_ v: WireModifier) {
         switch v {
         case .padding(let f0):
@@ -375,6 +451,19 @@ bytes.append(contentsOf: utf8)
             putF32(f_offset)
             putF32(f_width)
             putF32(f_height)
+        case .scaleEffect(let f_x, let f_y, let f_anchor):
+            putU8(80)
+            putF32(f_x)
+            putF32(f_y)
+            put(f_anchor)
+        case .rotationEffect(let f_degrees, let f_anchor):
+            putU8(81)
+            putF32(f_degrees)
+            put(f_anchor)
+        case .transition(let f_insertion, let f_removal):
+            putU8(82)
+            put(f_insertion)
+            put(f_removal)
         }
     }
 
@@ -655,6 +744,10 @@ bytes.append(contentsOf: utf8)
         case .setRoot(let f0):
             putU8(4)
             putU64(f0)
+        case .animate(let f_id, let f_spec):
+            putU8(80)
+            putU64(f_id)
+            put(f_spec)
         }
     }
 }

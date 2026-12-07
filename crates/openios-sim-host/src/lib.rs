@@ -120,6 +120,9 @@ fn start_piped(host: &OiHost, callback: EventFn, ctx: *mut c_void) -> Option<i32
                 };
                 callback(kind, x, y, ctx.0);
             }
+            // The animation step the window asked for: paint and send it. No
+            // Swift code runs (see `scene_abi::apply_tick`).
+            HostMsg::Tick { time_us } => scene_abi::apply_tick(host, time_us),
             // The window process scrolls by itself; this only mirrors the
             // offset so hit tests see what is on screen. No Swift code runs.
             HostMsg::ScrollChanged {
@@ -156,6 +159,8 @@ fn start_piped(host: &OiHost, callback: EventFn, ctx: *mut c_void) -> Option<i32
             if let Ok(mut slot) = host.link.lock() {
                 *slot = Some(Arc::new(link));
             }
+            // A window drives time from now on.
+            scene_abi::set_live(host, true);
             Some(0)
         }
         Err(_) => Some(-6),
