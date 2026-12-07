@@ -97,7 +97,15 @@ fn a_section_reads_header_and_footer_in_every_form() {
 }
 
 fn input(node: &Node) -> (&str, &str, u32, bool, bool, bool) {
-    match &node.kind {
+    // The field is the label of a button.
+    let NodeKind::Button { label } = &node.kind else {
+        panic!("{node:?}");
+    };
+    // ... with the primary color set on it.
+    let NodeKind::Modified { child, .. } = &label.kind else {
+        panic!("{label:?}");
+    };
+    match &child.kind {
         NodeKind::Chrome {
             kind:
                 Kind::TextInput {

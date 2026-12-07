@@ -314,7 +314,8 @@ impl Evaluator<'_> {
         let bordered = self
             .written_after(call)
             .contains(".textFieldStyle(.roundedBorder)");
-        chrome(
+        // A button around it, as in the Swift runtime (where a tap focuses the field).
+        let field = chrome(
             Kind::TextInput {
                 caret: u32::try_from(text.chars().count()).unwrap_or(u32::MAX),
                 text,
@@ -326,7 +327,13 @@ impl Evaluator<'_> {
             },
             Vec::new(),
             span,
-        )
+        );
+        Node {
+            kind: NodeKind::Button {
+                label: Box::new(primary(field)),
+            },
+            span,
+        }
     }
 
     /// `Picker("Title", selection: $s) { options }` in the menu, segmented or
