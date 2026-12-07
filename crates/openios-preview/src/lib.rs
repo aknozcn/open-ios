@@ -6,6 +6,8 @@ mod eval;
 #[cfg(test)]
 mod layout_chrome_tests;
 #[cfg(test)]
+mod layout_geometry_tests;
+#[cfg(test)]
 mod layout_guides_tests;
 #[cfg(test)]
 mod layout_rules_tests;
@@ -20,6 +22,7 @@ mod wire_tests;
 use std::path::{Path, PathBuf};
 
 use openios_engine::diag::{self, Diagnostics};
+use openios_engine::geometry;
 use openios_engine::layout;
 use openios_engine::render;
 use openios_engine::style;
@@ -120,19 +123,41 @@ pub fn render_source(source: &str, file: &str, options: &Options) -> Result<Rend
     // Windows editors often write a byte order mark.
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let tree = parse::parse(source)?;
-    let mut diags = Diagnostics::new(file);
-    let Some(view) = eval::eval_file(&tree, source, options.view.as_deref(), &mut diags) else {
-        return Err(Error::Source {
-            diagnostics: diags.into_vec(),
-        });
-    };
     let mut device = options.device.info();
     if let Some(scale) = options.scale {
         device.scale = scale.clamp(1, 3);
     }
-    let scene = view.root.to_scene().map_err(EngineError::from)?;
     let mut text = TextSystem::new()?;
-    let layout = layout::layout_root(&scene, &device, &mut text, &mut diags)?;
+    // A GeometryReader's closure depends on its own size, which only layout
+    // knows: evaluate, lay out, and evaluate again for the proxies layout
+    // reported, until they settle (the engine caps the rounds and says so).
+    // Each round has its own diagnostics; the last round's are the result.
+    let mut proxies = eval::Proxies::new();
+    let mut tracker: geometry::Tracker<(u32, u32)> = geometry::Tracker::default();
+    let (view, layout, diags) = loop {
+        let mut diags = Diagnostics::new(file);
+        let Some(view) =
+            eval::eval_file_with(&tree, source, options.view.as_deref(), &mut diags, &proxies)
+        else {
+            return Err(Error::Source {
+                diagnostics: diags.into_vec(),
+            });
+        };
+        let scene = view.root.to_scene().map_err(EngineError::from)?;
+        let layout = layout::layout_root(&scene, &device, &mut text, &mut diags)?;
+        let at = |report: &geometry::Report| {
+            scene
+                .node(report.id)
+                .map_or((0, 0), |node| (node.span.line, node.span.col))
+        };
+        let changed = tracker.changed_by(&layout, &device, &mut diags, at);
+        if changed.is_empty() {
+            break (view, layout, diags);
+        }
+        for report in &changed {
+            proxies.insert(at(report), report.proxy);
+        }
+    };
     let png = render::render_png(&layout, &device, &mut text)?;
     Ok(RenderOutput {
         png,

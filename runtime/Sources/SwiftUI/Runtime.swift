@@ -31,6 +31,7 @@ enum _OIRuntime {
         let headless = environment["OPENIOS_SIM_HEADLESS"] != nil
         let scale = Float(environment["OPENIOS_SIM_SCALE"] ?? "") ?? (headless ? device.scale : 1)
         host = oi_host_create(scale)
+        _OILayouts.install(host)
         _OIState.load()
         if headless {
             live = true
@@ -191,6 +192,8 @@ enum _OIRuntime {
                 fflush(nil)
             }
         }
+        // GeometryReaders whose proxy changed: rebuild their content (engine caps the rounds).
+        if _OIGeometry.take(host), depth < 16 { update(depth + 1) }
         // onAppear, task and onChange work queued while resolving.
         let work = _OIContext.after
         _OIContext.after = []
@@ -371,6 +374,8 @@ enum _OIRuntime {
             case .grid(let v, _, _, _): kind = v ? "lazyvgrid" : "lazyhgrid"
             case .alignmentGuide: kind = "guide"
             case .chrome(let spec): (kind, text) = spec.dump
+            case .geometryReader: kind = "geometryreader"
+            case .customLayout: kind = "customlayout"
             case .symbol(let name, _, _, _, _, _): kind = "symbol"; text = name
             case .toggleSwitch(let on, _): kind = "switch"; text = on ? "on" : "off"
             case .slider(let fraction, _): kind = "slider"; text = "\(fraction)"

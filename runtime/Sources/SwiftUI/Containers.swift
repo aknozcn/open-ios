@@ -1,11 +1,10 @@
 import Foundation
 
-// Containers: Group, ScrollView, Lazy stacks, List, Form, Section,
-// GeometryReader, ViewThatFits, TabView. Approximations (no layout engine
-// changes): ScrollView and the lazy containers are in Scroll.swift; List and
-// Form draw rows in white cards on a grouped gray page;
-// GeometryReader proposes the full device size; ViewThatFits is a scene node (the
-// engine shows the first child that fits); TabView shows the selected tab above a simple bar.
+// Containers: Group, List, Form, Section, ViewThatFits, TabView.
+// ScrollView and the lazy containers are in Scroll.swift, GeometryReader and
+// custom layouts in Geometry.swift. List and Form draw rows in white cards on a
+// grouped gray page; ViewThatFits is a scene node (the engine shows the first
+// child that fits); TabView shows the selected tab above a simple bar.
 
 public struct Group<Content: View>: View, _Primitive {
     let content: Content
@@ -108,34 +107,6 @@ public struct List<Content: View>: View, _Primitive {
     public typealias Body = Never
     public var body: Never { fatalError() }
     func _nodes(_ env: _Env) -> [Node] { inner._nodes(env) }
-}
-
-public struct GeometryProxy {
-    public let size: CGSize
-    public let safeAreaInsets: EdgeInsets
-    public func frame(in space: CoordinateSpace) -> CGRect { CGRect(origin: .zero, size: size) }
-}
-
-public struct CoordinateSpace: Hashable {
-    let name: AnyHashable?
-    public static let global = CoordinateSpace(name: nil)
-    public static let local = CoordinateSpace(name: nil)
-    public static func named(_ name: some Hashable) -> CoordinateSpace { CoordinateSpace(name: AnyHashable(name)) }
-}
-
-public struct GeometryReader<Content: View>: View, _Primitive {
-    let content: (GeometryProxy) -> Content
-    public init(@ViewBuilder content: @escaping (GeometryProxy) -> Content) { self.content = content }
-    public typealias Body = Never
-    public var body: Never { fatalError() }
-    func _nodes(_ env: _Env) -> [Node] {
-        let d = _OIRuntime.device
-        let proxy = GeometryProxy(
-            size: CGSize(width: CGFloat(d.width_pt), height: CGFloat(d.height_pt - d.safe_top - d.safe_bottom)),
-            safeAreaInsets: EdgeInsets(top: CGFloat(d.safe_top), leading: 0, bottom: CGFloat(d.safe_bottom), trailing: 0))
-        let inner = Node(.stack(vertical: true, spacing: 0, cross: 0), _oiResolve(content(proxy), env))
-        return [Node(.frame(w: nil, h: nil, maxW: .infinity, maxH: .infinity, ax: 0, ay: 0), [inner])]
-    }
 }
 
 public struct ViewThatFits<Content: View>: View, _Primitive {

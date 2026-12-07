@@ -9,6 +9,7 @@ mod chrome_tests;
 pub(crate) mod controls;
 #[cfg(test)]
 mod controls_tests;
+mod custom;
 mod grid;
 mod guides;
 mod scroll;
@@ -17,6 +18,8 @@ pub(crate) mod scroll_tests;
 mod stack;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_custom;
 #[cfg(test)]
 mod tests_guides;
 
@@ -32,6 +35,7 @@ use crate::style::{Color, Env, Font};
 use crate::text::{TextBlock, TextOptions, TextSystem};
 use crate::EngineError;
 pub use chrome::{Chrome, Deco};
+pub use custom::{LayoutAccess, LayoutCallbacks};
 pub use scroll::ScrollInfo;
 use stack::Stack;
 
@@ -204,15 +208,29 @@ pub enum Content {
 }
 
 /// Lays out the root view of `scene`, centered in the device's safe area. The
-/// scene is only read; results go to the returned tree.
+/// scene is only read; results go to the returned tree. A scene with a
+/// `CustomLayout` needs [`layout_root_with`].
 pub fn layout_root(
     scene: &Scene,
     device: &DeviceInfo,
     text: &mut TextSystem,
     diags: &mut Diagnostics,
 ) -> Result<LayoutNode, EngineError> {
+    layout_root_with(scene, device, text, diags, None)
+}
+
+/// Like [`layout_root`], with the callbacks that run the front-end's custom
+/// layouts. The scene is frozen for the pass: the callbacks cannot change it.
+pub fn layout_root_with(
+    scene: &Scene,
+    device: &DeviceInfo,
+    text: &mut TextSystem,
+    diags: &mut Diagnostics,
+    callbacks: Option<&dyn LayoutCallbacks>,
+) -> Result<LayoutNode, EngineError> {
     let root = scene.root().ok_or(EngineError::EmptyScene)?;
     let mut layout = Layout::new(scene, device, text, diags);
+    layout.callbacks = callbacks;
     let safe = layout.safe;
     let env = Env::default();
     let proposal = Proposal {
@@ -252,6 +270,8 @@ pub struct Layout<'a> {
     /// sheet while its content is placed.
     canvas: Rect,
     cache: HashMap<CacheKey, Size>,
+    /// Runs custom layouts; `None` when the front-end has none.
+    callbacks: Option<&'a dyn LayoutCallbacks>,
 }
 
 impl<'a> Layout<'a> {
@@ -287,6 +307,7 @@ impl<'a> Layout<'a> {
                 h: screen.h,
             },
             cache: HashMap::new(),
+            callbacks: None,
         }
     }
 
@@ -439,6 +460,8 @@ impl<'a> Layout<'a> {
                 vertical,
                 ..
             } => self.measure_scroll(node, (*horizontal, *vertical), proposal, env)?,
+            Kind::GeometryReader => greedy,
+            Kind::CustomLayout { name, .. } => self.measure_custom(node, name, proposal, env)?,
             Kind::ZStack { alignment } if self.zstack_needs_guides(node, *alignment) => {
                 self.arrange_zstack(node, *alignment, proposal, env)?.size
             }
@@ -687,6 +710,23 @@ impl<'a> Layout<'a> {
                     self.place_scroll(node, args, bounds, frame, proposal, env)?;
                 children = placed;
                 ("ScrollView", content)
+            }
+            Kind::GeometryReader => {
+                // Every child gets the whole size and sits at the top
+                // leading corner; they overlap.
+                let env = env.within(None);
+                let inner = Proposal {
+                    w: Some(size.w),
+                    h: Some(size.h),
+                };
+                for &view in &node.children {
+                    children.push(self.place(view, origin, inner, &env)?);
+                }
+                ("GeometryReader", Content::Nothing)
+            }
+            Kind::CustomLayout { name, .. } => {
+                children = self.place_custom(node, name, bounds, proposal, env)?;
+                ("CustomLayout", Content::Nothing)
             }
             Kind::ZStack { alignment } if self.zstack_needs_guides(node, *alignment) => {
                 let arranged = self.arrange_zstack(node, *alignment, proposal, env)?;

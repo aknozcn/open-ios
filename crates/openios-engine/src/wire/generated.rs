@@ -479,6 +479,12 @@ pub fn encode_kind(w: &mut Writer, v: &crate::scene::Kind) -> Result<(), WireErr
             }
             encode_alignment(w, f_alignment)?;
         }
+        crate::scene::Kind::GeometryReader => w.u8(30),
+        crate::scene::Kind::CustomLayout { name: f_name, epoch: f_epoch } => {
+            w.u8(31);
+            w.string(f_name)?;
+            w.u64(*f_epoch);
+        }
         crate::scene::Kind::Symbol { name: f_name, mode: f_mode, resizable: f_resizable } => {
             w.u8(40);
             w.string(f_name)?;
@@ -576,6 +582,8 @@ pub fn decode_kind(r: &mut Reader) -> Result<crate::scene::Kind, WireError> {
         20 => crate::scene::Kind::Scroll { horizontal: r.bool()?, vertical: r.bool()?, indicators: r.bool()?, key_hash: r.u64()? },
         21 => crate::scene::Kind::LazyStack { axis: decode_axis(r)?, spacing: if r.bool()? { Some(r.f32()?) } else { None }, alignment: decode_alignment(r)? },
         22 => crate::scene::Kind::Grid { axis: decode_axis(r)?, tracks: { let n = r.count(7)?; let mut items = Vec::with_capacity(n); for _ in 0..n { items.push(decode_grid_track(r)?); } items }, spacing: if r.bool()? { Some(r.f32()?) } else { None }, alignment: decode_alignment(r)? },
+        30 => crate::scene::Kind::GeometryReader,
+        31 => crate::scene::Kind::CustomLayout { name: r.string()?, epoch: r.u64()? },
         40 => crate::scene::Kind::Symbol { name: r.string()?, mode: r.u8()?, resizable: r.bool()? },
         41 => crate::scene::Kind::Switch { on: r.bool()? },
         42 => crate::scene::Kind::Slider { fraction: r.f32()? },

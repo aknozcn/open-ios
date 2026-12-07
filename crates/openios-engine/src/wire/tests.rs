@@ -477,6 +477,46 @@ fn scroll_and_grid_kinds_round_trip_with_their_wire_tags() {
 }
 
 #[test]
+fn geometry_and_custom_layout_kinds_round_trip_with_tags_30_and_31() {
+    let kinds = [
+        Kind::GeometryReader,
+        Kind::CustomLayout {
+            name: "FlowLayout".into(),
+            epoch: 0xFEED_0000_0000_0001,
+        },
+        Kind::CustomLayout {
+            name: String::new(),
+            epoch: 0,
+        },
+    ];
+    let ops: Vec<Op> = kinds
+        .iter()
+        .enumerate()
+        .map(|(i, kind)| Op::Create(node(i as u64 + 1, kind.clone(), &[])))
+        .collect();
+    let original = Transaction { ops };
+    let bytes = encode(&original).unwrap();
+    assert_eq!(decode(&bytes).unwrap(), original);
+    // The wire version did not change: the new kinds only add tags.
+    assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 1);
+    let tag_of = |kind: Kind| {
+        let one = encode(&Transaction {
+            ops: vec![Op::SetProps {
+                id: 1,
+                kind,
+                span: SPAN,
+                view_name: None,
+            }],
+        })
+        .unwrap();
+        // Header (12 bytes), op tag, id (8), then the kind tag.
+        one[12 + 1 + 8]
+    };
+    assert_eq!(tag_of(Kind::GeometryReader), 30);
+    assert_eq!(tag_of(kinds[1].clone()), 31);
+}
+
+#[test]
 fn chrome_kinds_round_trip_with_their_wire_tags() {
     use crate::scene::ModalStyle;
     let kinds = [

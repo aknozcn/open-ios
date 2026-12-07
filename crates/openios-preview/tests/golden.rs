@@ -367,7 +367,7 @@ fn steppers() {
 
 #[test]
 fn navigation_large_title() {
-    snapshot_with("60-navigation", &["OI3062"]);
+    snapshot_with("60-navigation", &["OI3064"]);
 }
 
 #[test]
@@ -397,5 +397,5 @@ fn confirmation_dialog() {
 
 #[test]
 fn tabs_with_navigation() {
-    snapshot_with("66-tabs-navigation", &["OI3062"]);
+    snapshot_with("66-tabs-navigation", &["OI3064"]);
 }

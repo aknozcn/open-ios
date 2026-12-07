@@ -40,6 +40,12 @@ const KNOWN: &[(&str, &str, &str, &str)] = &[
         "A Placeholder 40.3x30.3 vs B Text 64.0x20.7",
         "class (b): the interpreter cannot evaluate `@State` holding a `NavigationPath` (`path.count`) and shows a placeholder",
     ),
+    (
+        "47-custom-layout",
+        "node 0 (the EqualRow container)",
+        "A Placeholder (a labelled box) vs B three Color views placed by the Swift layout",
+        "class (b): the interpreter cannot run a custom Layout (sizeThatFits and placeSubviews are Swift code); it shows a placeholder and a diagnostic",
+    ),
 ];
 
 fn swiftc_available() -> bool {

@@ -65,7 +65,7 @@ fn a_navigation_link_is_a_button_and_says_it_cannot_push() {
     let (root, diags) = run("NavigationStack {\n\
          NavigationLink(\"Open\") { Text(\"Detail\") }\n\
      }");
-    assert_eq!(codes(&diags), ["OI3062"], "{diags:?}");
+    assert_eq!(codes(&diags), ["OI3064"], "{diags:?}");
     // The link shows as a button; the destination is not evaluated.
     assert_eq!(count(&root, "Button"), 1);
     assert_eq!(count(&root, "Text"), 1);
@@ -79,7 +79,7 @@ fn several_links_warn_once() {
              NavigationLink(\"B\") { Text(\"b\") }\n\
          }\n\
      }");
-    assert_eq!(codes(&diags), ["OI3062"], "{diags:?}");
+    assert_eq!(codes(&diags), ["OI3064"], "{diags:?}");
 }
 
 #[test]
@@ -119,7 +119,7 @@ fn a_hidden_sheet_draws_nothing() {
 fn a_binding_the_interpreter_cannot_read_warns_and_stays_hidden() {
     let (root, diags) = run("Text(\"Base\")\n\
          .sheet(isPresented: $model.flag) { Text(\"Sheet\") }");
-    assert_eq!(codes(&diags), ["OI3062"], "{diags:?}");
+    assert_eq!(codes(&diags), ["OI3064"], "{diags:?}");
     assert_eq!(count(&root, "Modal"), 0);
 }
 

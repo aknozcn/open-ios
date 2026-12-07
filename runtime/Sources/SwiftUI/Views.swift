@@ -86,6 +86,10 @@ final class Node {
         case alignmentGuide(vertical: Bool, key: Float, offset: Float, width: Float, height: Float)
         /// Navigation and presentation chrome the engine draws (see Chrome.swift).
         case chrome(_ChromeSpec)
+        /// `GeometryReader`: the children were built for the proxy the engine last reported.
+        case geometryReader
+        /// A custom `Layout`; `epoch` changes when the layout value does (see `_OILayouts`).
+        case customLayout(name: String, epoch: UInt64)
         /// `Image(systemName:)`: the engine draws a stand-in icon in `color` at the font `size`.
         case symbol(name: String, size: Float, weight: Int, color: RGBA, mode: UInt8, resizable: Bool)
         /// The switch of a `Toggle`; `tint` only when one was set.
@@ -127,6 +131,10 @@ final class Node {
     var decoAlign: (x: Float, y: Float)?
     /// The scene node that holds this node's frame after layout.
     var frameId: UInt64 = 0
+    /// `.layoutValue(key:value:)` values, read by a custom `Layout` through the subview.
+    var layoutValues: [ObjectIdentifier: Any] = [:]
+    /// For a custom layout: what the engine's callbacks run.
+    var layoutBox: _OILayoutBox?
     init(_ kind: Kind, _ children: [Node] = [], action: (() -> Void)? = nil) {
         key = _OIContext.nodeKey()
         self.kind = kind

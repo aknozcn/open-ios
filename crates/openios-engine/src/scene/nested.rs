@@ -138,6 +138,16 @@ pub enum NodeKind {
         alignment: Alignment,
         children: Vec<Node>,
     },
+    /// `GeometryReader`; the children were built for one proxy value.
+    GeometryReader {
+        children: Vec<Node>,
+    },
+    /// A view with a front-end `Layout` (see `Kind::CustomLayout`).
+    CustomLayout {
+        name: String,
+        epoch: u64,
+        children: Vec<Node>,
+    },
     /// A navigation or presentation node (`Kind::NavPage`, `Kind::TabView`,
     /// `Kind::Modal`, ...) with its children in scene order. `kind` must be one
     /// of those kinds; its child count is checked when the scene is committed.
@@ -303,6 +313,20 @@ impl Node {
                 children.iter().collect(),
             ),
             NodeKind::Chrome { kind, children } => (kind.clone(), children.iter().collect()),
+            NodeKind::GeometryReader { children } => {
+                (Kind::GeometryReader, children.iter().collect())
+            }
+            NodeKind::CustomLayout {
+                name,
+                epoch,
+                children,
+            } => (
+                Kind::CustomLayout {
+                    name: name.clone(),
+                    epoch: *epoch,
+                },
+                children.iter().collect(),
+            ),
             NodeKind::Symbol {
                 name,
                 mode,

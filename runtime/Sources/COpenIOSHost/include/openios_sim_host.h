@@ -60,6 +60,35 @@ uint64_t oi_scene_input(OiHost *host, uint32_t kind, float x, float y, float dx,
 int32_t oi_scene_scroll_to(OiHost *host, uint64_t id, float x, float y);
 int32_t oi_scene_scroll_offset(OiHost *host, uint64_t id, float *out);
 
+/* GeometryReader and custom Layout (crates/openios-sim-host/src/layout_abi.rs).
+ * A GeometryReader's content depends on its size: after oi_scene_render, call
+ * oi_scene_geometry_next until it returns 0. Each call takes one reader whose
+ * proxy changed and writes eight floats to out: width, height, x, y (screen
+ * space), safe area top, leading, bottom, trailing. Rebuild that reader's
+ * content from them, commit and render again; the engine stops reporting after
+ * 8 rounds and puts a diagnostic in the list.
+ * A custom Layout runs inside oi_scene_render: the engine calls the registered
+ * functions with the scene node id. flags: bit 0 = width unspecified (nil), bit 1
+ * = height unspecified. Return 0 on success, non-zero if the node has no layout.
+ * measure writes width, height to out. place gets the bounds (absolute points)
+ * and the proposal the layout was given. Inside a callback the front-end may call
+ * only oi_layout_child_count, oi_layout_measure and oi_layout_place (no host
+ * handle, no lock): any other oi_* call would wait for the lock the pass holds.
+ * oi_layout_measure: size of subview index for a proposal -> out (two floats);
+ * oi_layout_place: puts the unit point (ax, ay) of subview index at (x, y)
+ * (absolute points), measured with the proposal. 0 ok, -1 bad index, -3 not
+ * inside a callback. A null measure or place removes the callbacks. */
+typedef int32_t (*OiLayoutMeasureFn)(void *ctx, uint64_t node, uint32_t flags,
+                                     float w, float h, float *out);
+typedef int32_t (*OiLayoutPlaceFn)(void *ctx, uint64_t node, float x, float y,
+                                   float w, float h, uint32_t flags, float pw, float ph);
+int32_t oi_scene_set_layout_callbacks(OiHost *host, OiLayoutMeasureFn measure,
+                                      OiLayoutPlaceFn place, void *ctx);
+uint64_t oi_scene_geometry_next(OiHost *host, float *out);
+size_t oi_layout_child_count(void);
+int32_t oi_layout_measure(size_t index, uint32_t flags, float w, float h, float *out);
+int32_t oi_layout_place(size_t index, float x, float y, float ax, float ay,
+                        uint32_t flags, float w, float h);
 /* Under `openios live` (OPENIOS_SIM_PIPE set): frames go to that process as display
  * lists and input comes back through the event callback. The window belongs to it. */
 int32_t oi_host_piped(OiHost *host);

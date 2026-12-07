@@ -310,6 +310,101 @@ fn scroll_offset_is_engine_state_that_survives_updates() {
     );
 }
 
+/// One `FRAME|kind|x|y|w|h|text` line of a `shot:` step.
+#[derive(Debug, Clone)]
+struct Placed {
+    kind: String,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+/// The placed nodes of every `shot:` step, in tree order.
+fn shots(stdout: &str) -> Vec<Vec<Placed>> {
+    let mut out: Vec<Vec<Placed>> = Vec::new();
+    for line in stdout.lines() {
+        if line.starts_with("SHOT ") {
+            out.push(Vec::new());
+        } else if let (Some(rest), Some(shot)) = (line.strip_prefix("FRAME|"), out.last_mut()) {
+            let part: Vec<&str> = rest.split('|').collect();
+            if part.len() >= 5 {
+                let n = |i: usize| part[i].parse::<f32>().expect("number");
+                shot.push(Placed {
+                    kind: part[0].to_string(),
+                    x: n(1),
+                    y: n(2),
+                    w: n(3),
+                    h: n(4),
+                });
+            }
+        }
+    }
+    out
+}
+
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.4
+}
+
+#[test]
+fn geometry_reader_settles_in_two_rounds_and_follows_a_resize() {
+    // Build (zero proxy), then the engine reports 200 x 100 and the content is
+    // rebuilt: two updates. The tap widens the frame: the content is built for
+    // the old size first, then for the new one.
+    let Some(out) = run("geometry", "tapbutton:0;wait:50") else {
+        return;
+    };
+    let all = frames(&out);
+    let size = |frame: &Vec<String>| frame.first().cloned().unwrap_or_default();
+    assert_eq!(size(&all[0]), "W 0 H 0", "{out}");
+    assert_eq!(size(&all[1]), "W 200 H 100", "settled in two rounds: {out}");
+    assert!(has(&all[1], "S 0 0"), "inside the safe area: {out}");
+    let sizes: Vec<String> = all.iter().map(size).collect();
+    let widest = sizes.iter().position(|s| s == "W 300 H 100");
+    assert!(
+        widest.is_some_and(|i| i >= 2),
+        "follows the resize: {sizes:?}"
+    );
+    assert!(
+        sizes.len() <= 8,
+        "no runaway rebuilding (cap is 8 rounds per update): {sizes:?}"
+    );
+}
+
+#[test]
+fn custom_layout_runs_in_swift_and_follows_its_own_properties() {
+    let Some(out) = run("layout", "shot:{shot};tapbutton:0;shot:{shot}") else {
+        return;
+    };
+    let both = shots(&out);
+    assert_eq!(both.len(), 2, "{out}");
+    let row = |shot: &Vec<Placed>| shot.iter().find(|p| p.kind == "customlayout").cloned();
+    let first = row(&both[0]).expect("a custom layout");
+    // 40 + 10 + 60 + 10 + (10 + 4 + 10) wide, 30 high.
+    assert!(near(first.w, 144.0) && near(first.h, 30.0), "{first:?}");
+    // The three subviews: the two colors and the inner row, in a line.
+    let fills: Vec<&Placed> = both[0]
+        .iter()
+        .filter(|p| p.kind == "fill" && p.y >= first.y - 1.0 && p.y <= first.y + 31.0)
+        .collect();
+    assert!(near(fills[0].x, first.x), "{fills:?}");
+    assert!(near(fills[1].x, first.x + 50.0), "{fills:?}");
+    // Left-center anchored: a 20 high color sits in the middle of the 30.
+    assert!(near(fills[0].y, first.y + 5.0), "{fills:?}");
+    // The inner custom layout nests (Rust -> Swift -> Rust -> Swift).
+    let inner: Vec<&Placed> = both[0]
+        .iter()
+        .filter(|p| p.kind == "customlayout")
+        .collect();
+    assert_eq!(inner.len(), 2, "{out}");
+    assert!(near(inner[1].x, first.x + 120.0), "{inner:?}");
+    assert!(near(inner[1].w, 24.0), "{inner:?}");
+    // A changed property of the layout value lays out again.
+    let second = row(&both[1]).expect("a custom layout");
+    assert!(near(second.w, 184.0), "{second:?}");
+}
+
 /// The `SHOT <path>` sections of the output: the path and its `FRAME|kind|x|y|w|h|text` rows.
 fn shot_frames(stdout: &str) -> Vec<(String, Vec<Vec<String>>)> {
     let mut shots: Vec<(String, Vec<Vec<String>>)> = Vec::new();
