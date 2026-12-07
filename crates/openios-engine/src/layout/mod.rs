@@ -10,6 +10,9 @@ pub(crate) mod controls;
 #[cfg(test)]
 mod controls_tests;
 mod custom;
+mod forms;
+#[cfg(test)]
+mod forms_tests;
 mod grid;
 mod guides;
 mod scroll;
@@ -483,6 +486,12 @@ impl<'a> Layout<'a> {
             | Kind::Dialog { .. } => self
                 .measure_chrome(node, proposal, env)?
                 .unwrap_or(Size { w: 0.0, h: 0.0 }),
+            Kind::ListSection { .. }
+            | Kind::Segmented { .. }
+            | Kind::MenuPopup { .. }
+            | Kind::TextInput { .. }
+            | Kind::Keyboard { .. }
+            | Kind::KeyCap { .. } => self.measure_form(node, proposal, env)?,
             Kind::Modified(modifier) => {
                 let child = self.child(node, 0)?;
                 match modifier {
@@ -753,6 +762,16 @@ impl<'a> Layout<'a> {
             | Kind::Modal { .. }
             | Kind::Dialog { .. } => {
                 let (kind, content, placed) = self.place_chrome(node, bounds, proposal, env)?;
+                children = placed;
+                (kind, content)
+            }
+            Kind::ListSection { .. }
+            | Kind::Segmented { .. }
+            | Kind::MenuPopup { .. }
+            | Kind::TextInput { .. }
+            | Kind::Keyboard { .. }
+            | Kind::KeyCap { .. } => {
+                let (kind, content, placed) = self.place_form(node, bounds, proposal, env)?;
                 children = placed;
                 (kind, content)
             }

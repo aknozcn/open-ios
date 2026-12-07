@@ -5,9 +5,11 @@ import Foundation
 // Stepper are drawn by the Rust engine (stand-in icons and the look of the
 // controls: see `crates/openios-engine/src/layout/controls.rs`); this file only
 // resolves the views, wraps the controls in buttons and updates the bindings.
-// Approximations: the symbols are look-alikes, never SF Symbols; a Picker in
-// menu style cycles to the next option on tap; a TextField shows its text but
-// cannot be edited; a Menu shows only its label.
+// Pickers (segmented, inline, menu) and fields are drawn by the engine too
+// (`Kind::Segmented`, `Kind::MenuPopup`, `Kind::TextInput`): see Input.swift for
+// the text fields and the keyboard, Presentation.swift for the popup layer.
+// Approximations: the symbols are look-alikes, never SF Symbols; the wheel and
+// navigation link pickers are drawn as a menu; a popup menu is not animated.
 
 /// `.symbolRenderingMode`.
 public struct SymbolRenderingMode {
@@ -156,39 +158,115 @@ public struct Picker<Label: View, SelectionValue: Hashable, Content: View>: View
     public typealias Body = Never
     public var body: Never { fatalError() }
     func _nodes(_ env: _Env) -> [Node] {
-        let options = _oiResolve(content, env)
+        let path = _OIContext.path
+        let dark = env.values.colorScheme == .dark
         let current = AnyHashable(selection.wrappedValue)
-        let index = options.firstIndex { $0.tag == current }
-        if env.pickerStyle == 1 {
-            var segments: [Node] = []
-            for option in options {
-                let chosen = option.tag == current
-                let inner = Node(.padding(top: 6, left: 10, bottom: 6, right: 10), [option])
-                let bg = Node(.fill(chosen ? RGBA(r: 255, g: 255, b: 255, a: 255) : RGBA(r: 0, g: 0, b: 0, a: 0), radius: 7))
-                let tag = option.tag
-                segments.append(Node(.button, [Node(.layer(back: true), [inner, bg])], action: {
-                    if let value = tag?.base as? SelectionValue { selection.wrappedValue = value }
-                }))
-            }
-            let row = Node(.stack(vertical: false, spacing: 2, cross: 0.5), segments)
-            let pad = Node(.padding(top: 2, left: 2, bottom: 2, right: 2), [row])
-            return [Node(.layer(back: true), [pad, Node(.fill(env.tinted(RGBA(r: 118, g: 118, b: 128, a: 60)), radius: 9))])]
+        let select: (AnyHashable?) -> Void = { tag in
+            if let value = tag?.base as? SelectionValue { selection.wrappedValue = value }
         }
-        // Menu and other styles: the title, then the chosen option's text.
-        var shown: [Node] = []
-        if let index { shown = [options[index]] }
+        let style = env.pickerStyle
+        if style == 1 {
+            // Segmented: the engine draws the track and the thumb, each segment is a button.
+            var inner = env
+            inner.size = 13
+            inner.weight = 500
+            let options = _oiResolve(content, inner)
+            let index = options.firstIndex { $0.tag == current }
+            let segments = options.map { option -> Node in
+                let tag = option.tag
+                return Node(.button, [option], action: env.enabled ? { select(tag) } : {})
+            }
+            return [Node(.chrome(.segmented(selected: index ?? 1_000_000, dark: dark)), segments)]
+        }
+        if style == 2 {
+            // Inline: one row per option, a check mark on the chosen one.
+            let options = _oiResolve(content, env)
+            return options.map { option in
+                let tag = option.tag
+                var parts = [option, Node(.spacer)]
+                if tag == current {
+                    parts.append(Node(.symbol(
+                        name: "checkmark", size: 15, weight: 600, color: env.tinted(env.tintColor), mode: 0,
+                        resizable: false)))
+                }
+                let row = Node(.stack(vertical: false, spacing: 8, cross: 0.5), parts)
+                return Node(.button, [row], action: env.enabled ? { select(tag) } : {})
+            }
+        }
+        if style >= 3 {
+            _OIContext.note("picker", "this picker style is drawn as a menu")
+        }
+        // Menu: the title, the chosen option and a chevron; a tap opens the popup.
         var secondary = env
         secondary.color = Color.secondary.resolved(env)
-        let arrow = Node(.text("\u{203A}", size: env.size, weight: 400, color: env.tinted(secondary.color)))
-        let next = options.isEmpty ? nil : options[((index ?? -1) + 1) % options.count].tag
-        let tap: () -> Void = {
-            if let value = next?.base as? SelectionValue { selection.wrappedValue = value }
+        let chosen = _OIContext.keyed("#value;") {
+            _oiResolve(content, secondary).first { $0.tag == current }
         }
-        let chosen = Node(.stack(vertical: false, spacing: 4, cross: 0.5), shown + [arrow])
+        let chevron = Node(.symbol(
+            name: "chevron.up.chevron.down", size: 13, weight: 600, color: env.tinted(secondary.color), mode: 0,
+            resizable: false))
+        let value = Node(.stack(vertical: false, spacing: 6, cross: 0.5), (chosen.map { [$0] } ?? []) + [chevron])
         let row = Node(.stack(vertical: false, spacing: 8, cross: 0.5),
-                       (env.hideLabels ? [] : _oiResolve(label, env)) + [Node(.spacer), chosen])
-        return [Node(.button, [row], action: tap)]
+                       (env.hideLabels ? [] : _oiResolve(label, env)) + [Node(.spacer), value])
+        let open = _OIMenu.open == path
+        let button = Node(.button, [row], action: env.enabled ? { _OIMenu.toggle(path) } : {})
+        if open {
+            _oiPresentMenu(anchor: button, dismiss: { _OIMenu.close() }) {
+                var menuEnv = env
+                menuEnv.color = _oiPrimary(env)
+                menuEnv.size = 17
+                menuEnv.weight = 400
+                let options = _OIContext.keyed("#menu;") { _oiResolve(content, menuEnv) }
+                let items = options.map { option -> Node in
+                    let tag = option.tag
+                    var parts = [option, Node(.spacer)]
+                    if tag == current {
+                        parts.append(Node(.symbol(
+                            name: "checkmark", size: 15, weight: 600, color: _oiPrimary(env), mode: 0,
+                            resizable: false)))
+                    }
+                    return _oiMenuItem(parts) { select(tag) }
+                }
+                return _oiMenuCard(items, dark: dark)
+            }
+        }
+        return [button]
     }
+}
+
+/// Which popup menu is open: the identity of the `Picker` or `Menu` that opened it.
+enum _OIMenu {
+    nonisolated(unsafe) static var open: String?
+    static func toggle(_ path: String) {
+        open = open == path ? nil : path
+        _OIRuntime.invalidate()
+    }
+    static func close() {
+        open = nil
+        _OIRuntime.invalidate()
+    }
+}
+
+/// One row of a popup menu: 44 points tall, the whole row is the button. The action closes the menu.
+func _oiMenuItem(_ parts: [Node], _ action: @escaping () -> Void) -> Node {
+    let line = Node(.stack(vertical: false, spacing: 12, cross: 0.5), parts)
+    let padded = Node(.padding(top: 0, left: 16, bottom: 0, right: 16), [line])
+    let row = Node(.frame(w: nil, h: 44, maxW: .infinity, maxH: nil, ax: 0, ay: 0.5), [padded])
+    return Node(.button, [row], action: { action(); _OIMenu.close() })
+}
+
+/// The items of a popup menu with a hairline between them.
+func _oiMenuCard(_ items: [Node], dark: Bool) -> Node {
+    var parts: [Node] = []
+    for (i, item) in items.enumerated() {
+        if i > 0 {
+            let line = Node(.fill(RGBA(r: 60, g: 60, b: 67, a: 74), radius: 0))
+            line.isDivider = true
+            parts.append(line)
+        }
+        parts.append(item)
+    }
+    return Node(.stack(vertical: true, spacing: 0, cross: 0), parts)
 }
 
 extension Picker where Label == Text {
@@ -247,26 +325,24 @@ public struct TextField<Label: View>: View, _Primitive {
     let label: Label
     let placeholder: String
     let text: Binding<String>
+    let multiline: Bool
     public typealias Body = Never
     public var body: Never { fatalError() }
     func _nodes(_ env: _Env) -> [Node] {
-        var e = env
-        let empty = text.wrappedValue.isEmpty
-        if empty { e.color = Color.secondary.resolved(env) }
-        let shown = empty ? placeholder : text.wrappedValue
-        return [Node(.text(shown, size: e.size, weight: e.weight, color: e.tinted(e.color)))]
+        _oiTextInput(text: text, placeholder: placeholder, secure: false, multiline: multiline, env)
     }
 }
 
 extension TextField where Label == Text {
     public init(_ title: LocalizedStringKey, text: Binding<String>, axis: Axis = .horizontal) {
-        label = Text(title); placeholder = title.value; self.text = text
+        label = Text(title); placeholder = title.value; self.text = text; multiline = axis == .vertical
     }
     public init<S: StringProtocol>(_ title: S, text: Binding<String>, axis: Axis = .horizontal) {
-        label = Text(title); placeholder = String(title); self.text = text
+        label = Text(title); placeholder = String(title); self.text = text; multiline = axis == .vertical
     }
     public init(_ title: LocalizedStringKey, text: Binding<String>, prompt: Text?, axis: Axis = .horizontal) {
         label = Text(title); placeholder = prompt?.content ?? title.value; self.text = text
+        multiline = axis == .vertical
     }
 }
 
@@ -418,8 +494,34 @@ public struct Menu<Label: View, Content: View>: View, _Primitive {
     func _nodes(_ env: _Env) -> [Node] {
         var inner = env
         if !env.colorSet { inner.color = env.tintColor }
-        _OIContext.note("menu", "only the label is shown; the menu does not open")
-        return [Node(.button, [_oiGroup(_oiResolve(label, inner))], action: {})]
+        let path = _OIContext.path
+        let dark = env.values.colorScheme == .dark
+        let button = Node(.button, [_oiGroup(_oiResolve(label, inner))], action: env.enabled ? { _OIMenu.toggle(path) } : {})
+        if _OIMenu.open == path {
+            _oiPresentMenu(anchor: button, dismiss: { _OIMenu.close() }) {
+                var menuEnv = env
+                menuEnv.color = _oiPrimary(env)
+                menuEnv.size = 17
+                menuEnv.weight = 400
+                let entries = _OIContext.keyed("#menu;") { _oiResolve(content, menuEnv) }
+                var items: [Node] = []
+                for entry in entries {
+                    if entry.isButton {
+                        let own = entry.action
+                        let parts = [_oiGroup(entry.children), Node(.spacer)]
+                        items.append(_oiMenuItem(parts) { own?() })
+                    } else if entry.isDivider {
+                        items.append(entry)
+                    } else {
+                        // Not an action: shown as it is, as a heading of the menu.
+                        items.append(Node(.frame(w: nil, h: 44, maxW: .infinity, maxH: nil, ax: 0, ay: 0.5),
+                                          [Node(.padding(top: 0, left: 16, bottom: 0, right: 16), [entry])]))
+                    }
+                }
+                return _oiMenuCard(items, dark: dark)
+            }
+        }
+        return [button]
     }
 }
 
@@ -448,7 +550,8 @@ extension View {
     public func pickerStyle<S: PickerStyle>(_ style: S) -> some View {
         _Modified(content: self, apply: { env in
             var env = env
-            env.pickerStyle = style is SegmentedPickerStyle ? 1 : (style is MenuPickerStyle ? 0 : 2)
+            env.pickerStyle = style is SegmentedPickerStyle ? 1 : (style is InlinePickerStyle ? 2 : (
+                style is WheelPickerStyle ? 3 : (style is NavigationLinkPickerStyle ? 4 : 0)))
             return env
         }, wrap: nil)
     }

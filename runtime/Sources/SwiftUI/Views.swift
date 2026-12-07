@@ -29,8 +29,18 @@ struct _Env {
     var hideLabels = false
     /// Inside an alert or confirmation dialog: a cancel button is drawn bold.
     var dialogButtons = false
-    /// 0 menu, 1 segmented, 2 inline, 3 wheel.
+    /// 0 menu, 1 segmented, 2 inline, 3 wheel, 4 navigation link (the last two are drawn as a menu).
     var pickerStyle = 0
+    /// `.listStyle`: 0 plain, 1 inset grouped, 2 grouped; 255 until a style is set.
+    var listStyle: UInt8 = 255
+    /// `.textFieldStyle(.roundedBorder)`.
+    var roundedField = false
+    /// `.textInputAutocapitalization(.never)` or `.autocorrectionDisabled`: shift is not set by itself.
+    var autocapitalize = true
+    /// `.onSubmit`: run when a text field below is submitted with the return key.
+    var onSubmit: (() -> Void)?
+    /// `.focused`: the `@FocusState` the fields below follow.
+    var focusLink: _FocusLink?
     var pageStyle = false
     var scrollIndicators = true
     var scrollDisabled = false

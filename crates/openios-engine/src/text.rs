@@ -81,6 +81,11 @@ impl TextBlock {
         self.lines.last().map_or(self.height, |l| l.baseline)
     }
 
+    /// Width of the last line (what a caret after the text sits behind).
+    pub fn last_line_width(&self) -> f32 {
+        self.lines.last().map_or(0.0, |l| l.width)
+    }
+
     #[doc(hidden)]
     pub fn line_count(&self) -> usize {
         self.lines.len()

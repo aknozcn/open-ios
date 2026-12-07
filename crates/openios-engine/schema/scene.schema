@@ -152,6 +152,20 @@ union Kind rust=crate::scene::Kind {
   54 Modal { style: ModalStyle, detent: f32, dismiss: bool }
   # An alert or confirmation dialog body. Children: [title?, message?, buttons...].
   55 Dialog { action_sheet: bool, title: bool, message: bool, cancel_last: bool }
+  # Tags 56 to 59 are free. Lists, pickers and text input: 60 to 69.
+  # style: 0 plain, 1 insetGrouped, 2 grouped. Children: [header?, footer?, rows...].
+  60 ListSection { style: u8, header: bool, footer: bool, dark: bool }
+  # Children: one button per segment.
+  61 Segmented { selected: u32, dark: bool }
+  # A popup menu over the whole screen, anchored to node `anchor`. Children: [base, items...].
+  62 MenuPopup { anchor: u64, dark: bool }
+  # Children: none; `caret` counts characters.
+  63 TextInput { text: string, placeholder: string, caret: u32, focused: bool, secure: bool, multiline: bool, bordered: bool }
+  # The keyboard stand-in. Children: [content, 31 key buttons].
+  64 Keyboard { dark: bool }
+  # special: 0 character, 1 shift, 2 delete, 3 mode, 4 space, 5 return.
+  65 KeyCap { label: string, special: u8, active: bool, dark: bool }
+  # Tags 66 to 69 are free.
 }
 
 struct SceneNode rust=crate::scene::SceneNode {

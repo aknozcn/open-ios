@@ -1,13 +1,12 @@
 import SwiftUI
 
 struct ContentView: View {
-    @State private var email = ""
-    @State private var password = ""
+    @State private var due = Date()
 
     var body: some View {
         VStack(spacing: 16) {
-            TextField("Email", text: $email)
-            SecureField("Password", text: $password)
+            DatePicker("Due", selection: $due)
+            Gauge(value: 0.5) { Text("Level") }
             Image(systemName: "lock")
                 .frame(width: 120, height: 60)
             Text("Shadow is ignored")

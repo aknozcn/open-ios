@@ -399,7 +399,16 @@ extension View {
     }
 }
 
-public enum VerticalEdge { case top, bottom }
+public enum VerticalEdge {
+    case top, bottom
+    public struct Set: OptionSet {
+        public let rawValue: Int8
+        public init(rawValue: Int8) { self.rawValue = rawValue }
+        public static let top = Set(rawValue: 1)
+        public static let bottom = Set(rawValue: 2)
+        public static let all: Set = [.top, .bottom]
+    }
+}
 public enum HorizontalEdge { case leading, trailing }
 
 /// One node for a list of nodes.

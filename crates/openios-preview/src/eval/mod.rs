@@ -2,6 +2,7 @@
 
 mod chrome;
 mod controls;
+mod forms;
 mod geometry;
 mod guide_expr;
 mod literal;
@@ -9,6 +10,8 @@ mod modifiers;
 mod scroll;
 mod state;
 mod system;
+#[cfg(test)]
+mod tests_forms;
 #[cfg(test)]
 mod tests_m3;
 #[cfg(test)]
@@ -536,6 +539,12 @@ impl<'a> Evaluator<'a> {
             "Slider" => return self.slider(span, suffix),
             "ProgressView" => return self.progress_view(span, suffix),
             "Stepper" => return self.stepper(span, suffix),
+            "List" | "Form" => return self.list(name, call, span, suffix),
+            "Section" => return self.section(span, suffix),
+            "TextField" | "SecureField" | "TextEditor" => {
+                return self.text_input(name, call, span, suffix)
+            }
+            "Picker" => return self.picker(call, span, suffix),
             "Divider" => self.divider(suffix),
             "ViewThatFits" => self.view_that_fits(suffix),
             "GeometryReader" => {
@@ -887,12 +896,10 @@ mod tests {
     #[test]
     fn unsupported_views_become_placeholders() {
         for (body, name) in [
-            ("List { Text(\"a\") }", "List"),
+            ("ForEach(items) { Text($0) }", "ForEach"),
             ("Color.chartreuse", "Color.chartreuse"),
             ("Color.random()", "Color.random"),
             ("title", "title"),
-            ("TextField(\"a\", text: $a)", "TextField"),
-            ("SecureField(\"a\", text: $a)", "SecureField"),
             ("if true { Text(\"a\") }", "if"),
         ] {
             assert_eq!(
