@@ -322,3 +322,92 @@ fn rebuilds_keep_state_and_a_failed_build_keeps_the_old_app() {
     live.quit();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+const LONG_LIST: &str = r#"import SwiftUI
+
+struct Rows: View {
+    @State private var taps = 0
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                ForEach(0..<60, id: \.self) { i in
+                    Text("row \(i)").frame(height: 50)
+                }
+                Button("tap \(taps)") { taps += 1 }
+            }
+        }
+    }
+}
+
+@main struct ListApp: App {
+    var body: some Scene { WindowGroup { Rows() } }
+}
+"#;
+
+/// The offset of the first scroll region in the answer of a `wheel`/`swipe`.
+fn scrolled_to(answer: &Value) -> f64 {
+    answer["scroll"][0]["y"].as_f64().expect("a scroll region")
+}
+
+/// How many frames the app on screen has sent.
+fn app_frames(live: &mut Live) -> u64 {
+    live.state()["run"]["app"]["frames"]
+        .as_u64()
+        .expect("frames")
+}
+
+#[test]
+fn scrolling_a_long_list_needs_no_frame_from_the_app() {
+    if !cfg!(windows) || !swiftc_available() {
+        eprintln!("skipped: needs Windows and swiftc");
+        return;
+    }
+    ensure_host();
+    let root = temp_dir("scroll");
+    let project = root.join("project");
+    let state_dir = root.join("state");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("App.swift"), LONG_LIST).unwrap();
+    let shot = |n: &str| root.join(format!("{n}.png"));
+
+    let mut live = Live::start(&project, &state_dir);
+    live.wait("running", 0, FIRST_BUILD);
+    let initial = live.screenshot(&shot("initial"));
+    let frames = app_frames(&mut live);
+
+    // The wheel: 5 notches (300 pt) ease in the window process.
+    let answer = live.ok(json!({"cmd": "wheel", "x": 200, "y": 400, "dy": 300}), STEP);
+    assert_eq!(scrolled_to(&answer), 300.0, "{answer}");
+    assert_ne!(live.screenshot(&shot("wheel")), initial);
+
+    // A swipe up that lets go while still moving flings further than the drag.
+    let answer = live.ok(
+        json!({"cmd": "swipe", "x0": 200, "y0": 700, "x1": 200, "y1": 500, "ms": 100}),
+        STEP,
+    );
+    let flung = scrolled_to(&answer);
+    assert!(flung > 300.0 + 200.0 + 100.0, "{answer}");
+
+    // None of it needed the app: it sent no frame, and a sideways swipe (no
+    // scroll to claim it) is the app's and sends one.
+    assert_eq!(app_frames(&mut live), frames, "scrolling made the app draw");
+    live.ok(
+        json!({"cmd": "swipe", "x0": 100, "y0": 500, "x1": 300, "y1": 505, "ms": 100}),
+        STEP,
+    );
+
+    // The app was told where the list is: its layout (the dump) has the button
+    // where it is on screen, and a tap there reaches it.
+    live.ok(
+        json!({"cmd": "wheel", "x": 200, "y": 400, "dy": 100000, "pixels": true}),
+        STEP,
+    );
+    let button = live.button();
+    assert!(button.1 > 0.0 && button.1 < 900.0, "{button:?}");
+    let before = app_frames(&mut live);
+    live.tap(button);
+    assert!(app_frames(&mut live) > before, "the tap reached the button");
+
+    live.quit();
+    let _ = std::fs::remove_dir_all(&root);
+}

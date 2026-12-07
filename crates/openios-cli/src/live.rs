@@ -21,7 +21,7 @@ use clap::Args;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use openios_preview::{render_file, Device, Diagnostic, Options, Severity};
 use openios_sim_host::pipe::PointerPhase;
-use openios_sim_host::{Banner, BannerKind, LiveWindow};
+use openios_sim_host::{Banner, BannerKind, LiveWindow, Routed, ScrollInput};
 use serde_json::json;
 use tiny_skia::{Color, Pixmap};
 
@@ -147,6 +147,7 @@ fn run_loop(args: &LiveArgs, stop: &AtomicBool) -> anyhow::Result<()> {
     };
     let info = args.device_info();
     let (width, height) = (info.0 * args.scale, info.1 * args.scale);
+    let (raw_tx, raw_rx) = mpsc::channel::<RawInput>();
     let window = if args.no_window {
         None
     } else {
@@ -162,17 +163,20 @@ fn run_loop(args: &LiveArgs, stop: &AtomicBool) -> anyhow::Result<()> {
             opts,
         )
         .map_err(|e| anyhow::anyhow!("cannot open the window: {e}"))?;
-        if let Some(runner) = &runner {
-            // The window process owns the pointer; the app on screen gets it.
-            let input = runner.launcher_input();
+        if runner.is_some() {
+            // The window process owns the pointer and the wheel: events are
+            // stamped with the window clock here, and the loop routes them
+            // (a scroll stays in this process, the rest goes to the app).
+            let sender = raw_tx.clone();
             window.set_input(Box::new(move |kind, x, y| {
-                let phase = match kind {
-                    openios_sim_host::EVENT_DOWN => PointerPhase::Down,
-                    openios_sim_host::EVENT_MOVE => PointerPhase::Move,
-                    openios_sim_host::EVENT_UP => PointerPhase::Up,
-                    _ => return,
-                };
-                input.pointer(phase, x, y);
+                if is_input_event(kind) {
+                    let _ = sender.send(RawInput {
+                        kind,
+                        x,
+                        y,
+                        t_us: live_run::window_time_us(),
+                    });
+                }
             }));
         }
         Some(window)
@@ -195,6 +199,8 @@ fn run_loop(args: &LiveArgs, stop: &AtomicBool) -> anyhow::Result<()> {
         restore_banner_due: false,
         control: args.control.then(Control::start),
         quit: false,
+        raw: raw_rx,
+        pointer: (0.0, 0.0),
     };
     let mut pending: Vec<PathBuf> = Vec::new();
     let mut detected = Instant::now();
@@ -270,9 +276,110 @@ struct Live {
     restore_banner_due: bool,
     control: Option<Control>,
     quit: bool,
+    /// Pointer and wheel events of the window, in order, stamped with the
+    /// window clock.
+    raw: Receiver<RawInput>,
+    /// Where the pointer was last (a wheel turn has no position of its own).
+    pointer: (f32, f32),
+}
+
+/// One pointer or wheel event of the window thread (`EVENT_*` kinds; for the
+/// wheel `x` and `y` are the distance, not a position).
+struct RawInput {
+    kind: u32,
+    x: f32,
+    y: f32,
+    t_us: u64,
+}
+
+fn is_input_event(kind: u32) -> bool {
+    matches!(
+        kind,
+        openios_sim_host::EVENT_DOWN
+            | openios_sim_host::EVENT_MOVE
+            | openios_sim_host::EVENT_UP
+            | openios_sim_host::EVENT_SCROLL
+            | openios_sim_host::EVENT_SCROLL_PIXELS
+    )
 }
 
 impl Live {
+    /// Routes the pointer and wheel events that came in (R2): the compositor
+    /// of the window process takes what scrolls, the app gets the rest. The
+    /// app is told the offsets before a pointer event it gets (so it
+    /// hit-tests what is on screen), never per frame.
+    fn route_input(&mut self) {
+        let events: Vec<RawInput> = self.raw.try_iter().collect();
+        for ev in events {
+            let Some(runner) = &mut self.runner else {
+                return;
+            };
+            let input = runner.launcher().input();
+            if !input.is_open() {
+                continue;
+            }
+            match ev.kind {
+                openios_sim_host::EVENT_SCROLL | openios_sim_host::EVENT_SCROLL_PIXELS => {
+                    self.session.run.surface.wheel(
+                        self.pointer,
+                        (ev.x, ev.y),
+                        ev.kind == openios_sim_host::EVENT_SCROLL_PIXELS,
+                        ev.t_us,
+                    );
+                }
+                kind => {
+                    let phase = match kind {
+                        openios_sim_host::EVENT_DOWN => PointerPhase::Down,
+                        openios_sim_host::EVENT_UP => PointerPhase::Up,
+                        _ => PointerPhase::Move,
+                    };
+                    self.pointer = (ev.x, ev.y);
+                    self.route_pointer(&input, phase, (ev.x, ev.y), ev.t_us);
+                }
+            }
+        }
+    }
+
+    /// One pointer event through the compositor; true if it was taken (by the
+    /// window or the app).
+    fn route_pointer(
+        &mut self,
+        input: &live_run::Input,
+        phase: PointerPhase,
+        (x, y): (f32, f32),
+        t_us: u64,
+    ) -> bool {
+        let scroll_phase = match phase {
+            PointerPhase::Down => ScrollInput::Down,
+            PointerPhase::Move => ScrollInput::Move,
+            PointerPhase::Up => ScrollInput::Up,
+            PointerPhase::Cancel => ScrollInput::Cancel,
+        };
+        match self.session.run.surface.pointer(scroll_phase, x, y, t_us) {
+            Routed::Pass => {
+                self.tell_app(input, true);
+                input.pointer(phase, x, y)
+            }
+            // The scroll takes the press back: the app must not see a tap.
+            Routed::Claim => {
+                input.pointer(PointerPhase::Cancel, x, y);
+                true
+            }
+            Routed::Swallow => true,
+        }
+    }
+
+    /// Reports scroll offsets to the app: settled regions always, regions
+    /// that still move only when `force` (a pointer event follows).
+    fn tell_app(&mut self, input: &live_run::Input, force: bool) {
+        if !input.is_open() {
+            return;
+        }
+        for report in self.session.run.surface.reports(force) {
+            input.scroll_changed(&report, !force);
+        }
+    }
+
     /// Shows an update in the window and writes the state files. A frame the
     /// app sent on its own (`quiet`) is not logged, and the files follow at
     /// most every [`WRITE_EVERY`].
@@ -312,6 +419,7 @@ impl Live {
 
     /// Handles what the build worker and the app processes have to say.
     fn pump(&mut self) {
+        self.route_input();
         let Some(runner) = &mut self.runner else {
             return;
         };
@@ -352,14 +460,15 @@ impl Live {
             }
         }
         events.extend(runner.launcher().poll());
-        let mut frame: Option<Vec<u8>> = None;
+        let mut frame: Option<(Vec<u8>, Option<Vec<u8>>)> = None;
         for event in events {
             match event {
                 LaunchEvent::Ready { pid } => {
                     self.session.app_ready(pid);
+                    self.session.run.surface.new_app();
                     changed = true;
                 }
-                LaunchEvent::Frame(bytes) => frame = Some(bytes),
+                LaunchEvent::Frame { list, scroll } => frame = Some((list, scroll)),
                 LaunchEvent::Notes(lines) => self.session.run.add_notes(lines),
                 LaunchEvent::Restored(counts) => {
                     self.session.run.restored = Some(counts);
@@ -386,14 +495,14 @@ impl Live {
         }
         // Only the newest frame is drawn: the others are already out of date.
         let mut frame_shown = false;
-        if let Some(bytes) = frame {
-            match self.session.apply_frame(&bytes) {
+        if let Some((list, scroll)) = frame {
+            match self.session.apply_frame(&list, scroll.as_deref()) {
                 Ok(()) => frame_shown = self.session.run.prefers_app_frame(),
                 Err(why) => self.session.run.add_notes(vec![why]),
             }
         }
-        // The window's own redraw timer: later the app's list moves between two
-        // of its frames (scroll, animation). Nothing does today.
+        // The window's own redraw timer: the app's frame moves between two of
+        // its frames (a scroll, a fling, a spring back) without the app.
         let now = live_run::window_time_us();
         if self.session.wants_redraw(now) {
             match self.session.redraw_app(now) {
@@ -412,6 +521,11 @@ impl Live {
             changed = true;
         }
         self.sync_input();
+        // Regions that came to rest: the app hears the offset now.
+        if let Some(runner) = &mut self.runner {
+            let input = runner.launcher().input();
+            self.tell_app(&input, false);
+        }
         if changed {
             let update = self.session.publish();
             self.emit(update, false);
@@ -429,6 +543,13 @@ impl Live {
 ///
 /// - `{"cmd":"tap","x":100,"y":200}`: press and release at that point (in
 ///   device points), then wait until the app has drawn the result
+/// - `{"cmd":"wheel","x":200,"y":400,"dy":120}`: a wheel turn at that point
+///   (`dx`/`dy` in points, `"pixels":true` for a touchpad), answered when the
+///   scrolling has come to rest, with the offsets of the scroll regions
+/// - `{"cmd":"swipe","x0":200,"y0":600,"x1":200,"y1":400,"ms":100,"hold_ms":0}`:
+///   a drag from the first point to the second over `ms`, let go after
+///   `hold_ms`; the window process decides whether it scrolls (and flings) or
+///   the app gets it; answered like `wheel`
 /// - `{"cmd":"type","text":"hello"}`: keyboard text for the app
 /// - `{"cmd":"dump"}`: the layout JSON of the frame on screen
 /// - `{"cmd":"screenshot","path":"shot.png"}`: the window's pixels as a PNG
@@ -456,6 +577,8 @@ enum Await {
     Phase { want: String, after: u64 },
     /// The app answered request `id`.
     Reply(u32),
+    /// Every scroll region came to rest.
+    ScrollRest,
 }
 
 impl Control {
@@ -556,6 +679,20 @@ impl Live {
                     })
                 })
             }
+            Await::ScrollRest => {
+                let surface = &self.session.run.surface;
+                (!surface.is_active()).then(|| {
+                    let regions: Vec<serde_json::Value> = surface
+                        .region_list()
+                        .iter()
+                        .map(|r| {
+                            let (x, y) = surface.offset(r.id);
+                            json!({ "id": r.id, "key_hash": r.key_hash, "x": x, "y": y })
+                        })
+                        .collect();
+                    json!({ "scroll": regions })
+                })
+            }
             Await::Reply(id) => {
                 let (ok, text) = self.replies.remove(id)?;
                 Some(if ok {
@@ -601,11 +738,66 @@ impl Live {
                     return;
                 };
                 let (x, y) = (x as f32, y as f32);
-                if input.tap(x, y) {
+                // The same path as a real click: a press that stops a fling
+                // is no tap.
+                let t = live_run::window_time_us();
+                let down = self.route_pointer(&input, PointerPhase::Down, (x, y), t);
+                let up = self.route_pointer(&input, PointerPhase::Up, (x, y), t);
+                if down && up {
                     self.wait_for(id, Await::Settled(input.sent()), timeout);
                 } else {
                     failure(&id, "the app did not take the input");
                 }
+            }
+            Some("wheel") => {
+                let (Some(x), Some(y)) = (number("x"), number("y")) else {
+                    return failure(&id, "wheel needs numbers x and y");
+                };
+                let by = (
+                    number("dx").unwrap_or(0.0) as f32,
+                    number("dy").unwrap_or(0.0) as f32,
+                );
+                let pixels = request
+                    .get("pixels")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                if self.input_for_control(&id).is_none() {
+                    return;
+                }
+                let t = live_run::window_time_us();
+                self.session
+                    .run
+                    .surface
+                    .wheel((x as f32, y as f32), by, pixels, t);
+                self.wait_for(id, Await::ScrollRest, timeout);
+            }
+            Some("swipe") => {
+                let (Some(x0), Some(y0), Some(x1), Some(y1)) =
+                    (number("x0"), number("y0"), number("x1"), number("y1"))
+                else {
+                    return failure(&id, "swipe needs numbers x0, y0, x1 and y1");
+                };
+                let ms = number("ms").unwrap_or(100.0).clamp(1.0, 10_000.0) as u64;
+                let hold = number("hold_ms").unwrap_or(0.0).clamp(0.0, 10_000.0) as u64;
+                let Some(input) = self.input_for_control(&id) else {
+                    return;
+                };
+                // The gesture is played on the window clock from now on, in
+                // 16 ms steps, without waiting for it: the times are what the
+                // compositor sees.
+                let (from, to) = ((x0 as f32, y0 as f32), (x1 as f32, y1 as f32));
+                let start = live_run::window_time_us();
+                let at = |ms: u64| start + ms * 1000;
+                self.route_pointer(&input, PointerPhase::Down, from, at(0));
+                let mut spent = 0;
+                while spent < ms {
+                    spent = (spent + 16).min(ms);
+                    let f = spent as f32 / ms as f32;
+                    let point = (from.0 + (to.0 - from.0) * f, from.1 + (to.1 - from.1) * f);
+                    self.route_pointer(&input, PointerPhase::Move, point, at(spent));
+                }
+                self.route_pointer(&input, PointerPhase::Up, to, at(ms + hold));
+                self.wait_for(id, Await::ScrollRest, timeout);
             }
             Some("type") => {
                 let Some(text) = request.get("text").and_then(serde_json::Value::as_str) else {
@@ -696,7 +888,7 @@ impl Live {
             }
             _ => failure(
                 &id,
-                "unknown cmd (tap, type, dump, screenshot, state, wait, quit)",
+                "unknown cmd (tap, wheel, swipe, type, dump, screenshot, state, wait, quit)",
             ),
         }
     }
@@ -1085,44 +1277,35 @@ impl Session {
 
     /// Draws a display list the app sent. The picture replaces the app's last
     /// frame; what the window shows follows from the phase.
-    pub fn apply_frame(&mut self, list: &[u8]) -> Result<(), String> {
-        let list = openios_sim_host::DisplayList::parse(list)
-            .map_err(|e| format!("the app sent a frame that cannot be read: {e}"))?;
-        self.run.app_list = Some(list);
+    pub fn apply_frame(&mut self, list: &[u8], scroll: Option<&[u8]>) -> Result<(), String> {
+        self.run.surface.set_frame(list, scroll)?;
         self.run.frames += 1;
         self.redraw_app(live_run::window_time_us())
     }
 
-    /// The step before the pixels: what the window draws of the app's last
-    /// list at window time `now_us`. Today that is the list as it is. Later
-    /// (scroll and animation) the window process applies scroll offsets and
-    /// interpolates layers here, between two frames of the app, without the
-    /// app's help.
-    fn compose_list(run: &RunState, _now_us: u64) -> Option<&openios_sim_host::DisplayList> {
-        run.app_list.as_ref()
-    }
-
-    /// compose -> rasterize: redraws the app from the list the window process
-    /// keeps. A new frame and a redraw timer both come through here; the banner
-    /// is the last step (`compose`). Leaves the old pixels when drawing fails.
+    /// compose -> rasterize: redraws the app from the frame the window process
+    /// keeps, at the scroll offsets of window time `now_us` (the compositor
+    /// flattens it; see `Surface::compose`). A new frame, a scroll event and the
+    /// redraw timer all come through here; the banner is the last step
+    /// (`compose`). Leaves the old pixels when drawing fails.
     pub fn redraw_app(&mut self, now_us: u64) -> Result<(), String> {
         let scale = self.scale as f32;
-        let Some(list) = Self::compose_list(&self.run, now_us) else {
+        let Some(list) = self.run.surface.compose(now_us) else {
             return Ok(());
         };
         let started = Instant::now();
-        let frame = openios_sim_host::rasterize(list, scale, self.text.system())
+        let frame = openios_sim_host::rasterize(&list, scale, self.text.system())
             .map_err(|e| format!("cannot draw the app's frame: {e}"))?;
         self.run.raster_us = Some(started.elapsed().as_micros() as u64);
         self.run.app_frame = Some(frame);
         Ok(())
     }
 
-    /// True when the window should redraw the app's list by itself at `now_us`
-    /// (the redraw timer's question). Nothing moves without the app yet, so
-    /// the answer is no.
-    pub fn wants_redraw(&self, _now_us: u64) -> bool {
-        false
+    /// True when the window should redraw the app's frame by itself at
+    /// `now_us` (the redraw timer's question): an offset changed, or a region
+    /// moves and the picture is a frame old.
+    pub fn wants_redraw(&self, now_us: u64) -> bool {
+        self.run.surface.wants_draw(now_us)
     }
 
     /// The window and state files for what is known now.

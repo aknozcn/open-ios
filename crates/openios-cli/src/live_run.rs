@@ -18,8 +18,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use openios_sim_host::pipe::{AppMsg, HostMsg, PointerPhase, Request, StatePhase};
-use openios_sim_host::{Banner, BannerKind, HostLink, LinkEvent, Listener, StateCounts};
+use openios_sim_host::pipe::{AppMsg, HostMsg, PointerPhase, Request, ScrollPhase, StatePhase};
+use openios_sim_host::{Banner, BannerKind, HostLink, LinkEvent, Listener, StateCounts, Surface};
 use serde_json::json;
 use tiny_skia::Pixmap;
 
@@ -79,9 +79,10 @@ pub struct RunState {
     pub runtime_rebuilt: Vec<String>,
     pub build_mode: Option<&'static str>,
     pub compiler: Vec<CompilerDiagnostic>,
-    /// The last display list the app sent, as the window process keeps it:
-    /// the window can draw it again by itself (see `Session::redraw_app`).
-    pub app_list: Option<openios_sim_host::DisplayList>,
+    /// The last frame the app sent, as the window process keeps it, and the
+    /// scroll state of its regions: the window draws it again by itself, at
+    /// other offsets, with no call into the app (see `Session::redraw_app`).
+    pub surface: Surface,
     /// The last frame of the app, rasterized in this process.
     pub app_frame: Option<Pixmap>,
     /// Microseconds the last rasterization of the app's list took.
@@ -115,7 +116,7 @@ impl RunState {
             runtime_rebuilt: Vec::new(),
             build_mode: None,
             compiler: Vec::new(),
-            app_list: None,
+            surface: Surface::new(1.0),
             app_frame: None,
             raster_us: None,
             app_running: false,
@@ -442,11 +443,6 @@ impl Runner {
     pub fn launcher(&mut self) -> &mut Launcher {
         &mut self.launcher
     }
-
-    /// Input for the app on screen (for the window's pointer callback).
-    pub fn launcher_input(&self) -> Arc<Input> {
-        self.launcher.input()
-    }
 }
 
 fn worker(builder: &Builder, root: &Path, staging: &Path, jobs: &Receiver<Job>, out: &Sender<Msg>) {
@@ -514,8 +510,12 @@ pub enum LaunchEvent {
     Ready {
         pid: u32,
     },
-    /// A display list from the app on screen.
-    Frame(Vec<u8>),
+    /// A frame from the app on screen: the display list (scrolled content in
+    /// content coordinates) and the `SCRL` section that describes its regions.
+    Frame {
+        list: Vec<u8>,
+        scroll: Option<Vec<u8>>,
+    },
     Notes(Vec<String>),
     /// The new app restored state: kept, lost, skipped.
     Restored(StateCounts),
@@ -573,6 +573,13 @@ impl Input {
     }
 
     fn send(&self, msg: &HostMsg) -> bool {
+        self.send_counted(msg, true)
+    }
+
+    /// `counted`: the app acknowledges the message (`Handled`), so `sent`
+    /// includes it. A scroll report is not acknowledged: the app only mirrors
+    /// it on its reader thread.
+    fn send_counted(&self, msg: &HostMsg, counted: bool) -> bool {
         if !self.is_open() {
             return false;
         }
@@ -581,7 +588,9 @@ impl Input {
         };
         match slot.as_ref() {
             Some(link) if link.send(msg) => {
-                self.sent.fetch_add(1, Ordering::SeqCst);
+                if counted {
+                    self.sent.fetch_add(1, Ordering::SeqCst);
+                }
                 true
             }
             _ => false,
@@ -602,14 +611,27 @@ impl Input {
         })
     }
 
-    /// A tap: down and up at one point, through the same path a real pointer
-    /// takes (the control channel's `tap` and a click are the same events).
-    pub fn tap(&self, x: f32, y: f32) -> bool {
-        self.pointer(PointerPhase::Down, x, y) && self.pointer(PointerPhase::Up, x, y)
-    }
-
     pub fn text(&self, text: &str) -> bool {
         self.send(&HostMsg::Text(text.to_string()))
+    }
+
+    /// Tells the app where a scroll region is (the window scrolls by itself;
+    /// the app mirrors the offset for hit tests).
+    pub fn scroll_changed(&self, report: &openios_sim_host::ScrollReport, settled: bool) -> bool {
+        self.send_counted(
+            &HostMsg::ScrollChanged {
+                region: report.region,
+                key_hash: report.key_hash,
+                x: report.offset.0,
+                y: report.offset.1,
+                phase: if settled {
+                    ScrollPhase::Settled
+                } else {
+                    ScrollPhase::Moving
+                },
+            },
+            false,
+        )
     }
 
     /// Input messages sent to the app on screen.
@@ -783,7 +805,10 @@ impl Launcher {
                     // Sections the window does not know are skipped, not
                     // refused: only the display list is drawn today.
                     match frame.section(openios_sim_host::pipe::TAG_DLST) {
-                        Some(list) => out.push(LaunchEvent::Frame(list.to_vec())),
+                        Some(list) => out.push(LaunchEvent::Frame {
+                            list: list.to_vec(),
+                            scroll: frame.scroll().map(<[u8]>::to_vec),
+                        }),
                         None => out.push(LaunchEvent::Notes(vec![
                             "the app sent a frame without a display list".to_string(),
                         ])),
@@ -1078,7 +1103,6 @@ mod tests {
         input.set_open(true);
         // Open, but nothing is connected.
         assert!(!input.pointer(PointerPhase::Down, 1.0, 2.0));
-        assert!(!input.tap(1.0, 2.0));
         assert_eq!(input.sent(), 0);
         assert!(input.handled_at_least(0));
         assert!(!input.handled_at_least(1));

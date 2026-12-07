@@ -14,18 +14,34 @@
 //! - turns the layout into a screen layout ([`Compositor::screen_layout`]) in
 //!   which every frame has the offsets applied, for hit tests, frame queries
 //!   and the dump,
-//! - routes wheel input ([`Compositor::wheel`]).
+//! - routes wheel input ([`Compositor::wheel`], immediate, and
+//!   [`Compositor::wheel_at`], eased over 120 ms),
+//! - routes the pointer ([`Compositor::pointer`]): a drag that passes 10 pt
+//!   along a scrollable axis becomes a scroll, tracked 1:1 with a rubber band
+//!   past the ends; letting go flings with deceleration and springs back from
+//!   an overscroll,
+//! - moves with time ([`Compositor::advance`]).
 //!
 //! The module is pure: it knows nothing about the scene, the host or a
-//! window, so the same code can run in the app process now and in a window
-//! process later. There is no inertia, rubber band or drag-scroll yet.
+//! window, so the same code runs in the window process of `openios live` (the
+//! app sends the frame with its regions, see [`wire`]) and in-process in a
+//! headless host. Time is an explicit `t_us` the caller supplies (R1); the
+//! motion itself is closed-form (see [`motion`]), so the offset at a time does
+//! not depend on how often the compositor was ticked.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use crate::display::{DisplayList, Op, Shape};
 use crate::layout::{Content, LayoutNode, Rect, ScrollInfo};
 use crate::scene::NodeId;
 
+pub mod motion;
+pub mod wire;
+
+use motion::{AxisMotion, AxisSpec, DRAG_SLOP, FLING_WINDOW_US};
+
+#[cfg(test)]
+mod inertia_tests;
 #[cfg(test)]
 mod tests;
 
@@ -133,10 +149,83 @@ pub enum Input {
     Wheel { x: f32, y: f32, dx: f32, dy: f32 },
 }
 
-/// The scroll offsets of a set of regions, by scene node id.
+/// The phase of a pointer event the compositor looks at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    Down,
+    Move,
+    Up,
+    /// The pointer was taken away (the window lost it).
+    Cancel,
+}
+
+/// What to do with a pointer event after the compositor saw it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Routed {
+    /// Not a scroll: give it to the app.
+    Pass,
+    /// This move turned the gesture into a scroll: the app that got the `Down`
+    /// must be told the gesture is cancelled; the event itself is not passed.
+    Claim,
+    /// The compositor keeps it (a scroll in progress, or the touch that
+    /// stopped a moving region).
+    Swallow,
+}
+
+/// What a region reports to the app: its offset, clamped to its content.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScrollReport {
+    pub region: NodeId,
+    pub key_hash: u64,
+    pub offset: (f32, f32),
+}
+
+/// The gesture in progress.
+#[derive(Debug, Clone, Default, PartialEq)]
+enum Gesture {
+    #[default]
+    None,
+    /// A press the app got; it may still become a scroll.
+    Pending {
+        x: f32,
+        y: f32,
+    },
+    /// A press the app keeps (it moved past the slop without a scroll to
+    /// claim it).
+    App,
+    /// A press that stopped a moving region: no tap, no scroll.
+    Stopped,
+    Drag(Drag),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Drag {
+    region: NodeId,
+    /// The pointer and the (clamped) offset when the scroll was claimed.
+    from: (f32, f32),
+    base: (f32, f32),
+    /// Pointer positions with their time, newest last.
+    samples: VecDeque<(u64, f32, f32)>,
+}
+
+/// The scroll offsets of a set of regions, by scene node id, and the motion
+/// that changes them with time.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Compositor {
+    /// What is shown now. Inside the content unless the region is moving
+    /// (an overscroll shows past the end).
     offsets: HashMap<NodeId, (f32, f32)>,
+    /// Regions that move, with what each axis does.
+    motion: HashMap<NodeId, [AxisMotion; 2]>,
+    gesture: Gesture,
+    /// The newest time seen (R1): motion starts and is evaluated against it.
+    clock_us: u64,
+    /// Device pixels per point; 0 counts as 1.
+    scale: f32,
+    /// The offsets the app was told about.
+    reported: HashMap<NodeId, (f32, f32)>,
+    /// `key_hash` of the regions of the last frame.
+    keys: HashMap<NodeId, u64>,
 }
 
 /// Width of a scroll indicator and its distance from the viewport edge.
@@ -152,9 +241,30 @@ impl Compositor {
         Self::default()
     }
 
-    /// The offset of region `id`: `(0, 0)` until it was scrolled.
+    /// Device pixels per point: an offset that comes to rest is snapped to one.
+    pub fn set_scale(&mut self, scale: f32) {
+        self.scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+    }
+
+    /// The newest time the compositor was given (microseconds).
+    pub fn clock(&self) -> u64 {
+        self.clock_us
+    }
+
+    /// The offset of region `id` as shown: `(0, 0)` until it was scrolled.
     pub fn offset(&self, id: NodeId) -> (f32, f32) {
         self.offsets.get(&id).copied().unwrap_or((0.0, 0.0))
+    }
+
+    /// True while anything moves with time: a drag, a fling, a spring, a wheel
+    /// step. The window keeps calling [`advance`](Self::advance) until it is
+    /// false.
+    pub fn is_active(&self) -> bool {
+        !self.motion.is_empty()
     }
 
     fn set(&mut self, id: NodeId, offset: (f32, f32)) {
@@ -174,23 +284,72 @@ impl Compositor {
         )
     }
 
+    /// The offset of `region` on screen: outside the content only while the
+    /// region moves (a rubber band).
+    fn shown(&self, region: &ScrollRegion) -> (f32, f32) {
+        if self.motion.contains_key(&region.id) {
+            self.offset(region.id)
+        } else {
+            self.clamped(region)
+        }
+    }
+
+    fn spec(&self, region: &ScrollRegion, axis: usize) -> AxisSpec {
+        let (max, dim) = if axis == 0 {
+            (region.max_offset.0, region.viewport.w)
+        } else {
+            (region.max_offset.1, region.viewport.h)
+        };
+        AxisSpec {
+            max,
+            dim,
+            scale: if self.scale > 0.0 { self.scale } else { 1.0 },
+        }
+    }
+
     /// Adopts the regions of a new frame: forgets the offsets of regions that
-    /// are gone and clamps the others to their (possibly smaller) content.
+    /// are gone and clamps the others to their (possibly smaller) content. A
+    /// region that is new but has the `key_hash` of one that is gone (the app
+    /// restarted: its node ids changed) inherits that offset.
     pub fn sync(&mut self, regions: &[ScrollRegion]) {
         let known: HashMap<NodeId, &ScrollRegion> = regions.iter().map(|r| (r.id, r)).collect();
+        let mut gone: Vec<(NodeId, u64, (f32, f32))> = self
+            .keys
+            .iter()
+            .filter(|(id, _)| !known.contains_key(id))
+            .map(|(id, key)| (*id, *key, self.offset(*id)))
+            .collect();
+        gone.sort_by_key(|g| g.0);
         self.offsets.retain(|id, _| known.contains_key(id));
+        self.motion.retain(|id, _| known.contains_key(id));
+        self.reported.retain(|id, _| known.contains_key(id));
+        for region in regions {
+            if !self.keys.contains_key(&region.id) && region.key_hash != 0 {
+                if let Some(at) = gone.iter().position(|g| g.1 == region.key_hash) {
+                    let (_, _, offset) = gone.remove(at);
+                    self.set(region.id, offset);
+                }
+            }
+        }
+        self.keys = regions.iter().map(|r| (r.id, r.key_hash)).collect();
         let clamped: Vec<(NodeId, (f32, f32))> = regions
             .iter()
+            .filter(|region| !self.motion.contains_key(&region.id))
             .map(|region| (region.id, self.clamped(region)))
             .collect();
         for (id, offset) in clamped {
             self.set(id, offset);
         }
+        if let Gesture::Drag(drag) = &self.gesture {
+            if !known.contains_key(&drag.region) {
+                self.gesture = Gesture::None;
+            }
+        }
     }
 
     /// Sets the offset of region `id` to `(x, y)`, clamped; an axis the region
     /// does not scroll on stays 0. Programmatic, so `.scrollDisabled` does not
-    /// stop it. Returns the offset that was set.
+    /// stop it. Any motion of the region ends. Returns the offset that was set.
     pub fn scroll_to(
         &mut self,
         regions: &[ScrollRegion],
@@ -207,6 +366,7 @@ impl Compositor {
             if y.is_finite() { y } else { 0.0 },
         );
         let offset = region.moved((0.0, 0.0), x, y);
+        self.motion.remove(&id);
         self.set(id, offset);
         Ok(offset)
     }
@@ -219,18 +379,10 @@ impl Compositor {
         }
     }
 
-    /// Scrolls the innermost region under the point (screen points) that can
-    /// move by `(dx, dy)`: a region at its limit passes the request to the one
-    /// around it (R2). Disabled regions do not move. Returns the region that
-    /// moved.
-    pub fn wheel(
-        &mut self,
-        regions: &[ScrollRegion],
-        x: f32,
-        y: f32,
-        dx: f32,
-        dy: f32,
-    ) -> Option<NodeId> {
+    /// The regions under the point (screen points) that the point is inside
+    /// of, innermost first, as indexes into `regions`. A region counts only if
+    /// every region around it is hit too.
+    fn hit_chain(&self, regions: &[ScrollRegion], x: f32, y: f32) -> Vec<usize> {
         // Where each region sits on screen now, and whether the point is
         // inside it and all regions around it.
         let mut shift: HashMap<NodeId, (f32, f32)> = HashMap::new();
@@ -251,24 +403,438 @@ impl Compositor {
                 .and_then(|p| index.get(&p))
                 .is_none_or(|&p| hit[p]);
             hit.push(inside && parent_hit);
-            let (ox, oy) = self.clamped(region);
+            let (ox, oy) = self.shown(region);
             shift.insert(region.id, (base.0 - ox, base.1 - oy));
             index.insert(region.id, i);
         }
         // The innermost (last in pre-order) region under the point, then
         // outwards.
+        let mut chain = Vec::new();
         let mut current = (0..regions.len()).rev().find(|&i| hit[i]);
         while let Some(i) = current {
+            chain.push(i);
+            current = regions[i].parent.and_then(|p| index.get(&p).copied());
+        }
+        chain
+    }
+
+    /// Scrolls the innermost region under the point (screen points) that can
+    /// move by `(dx, dy)`: a region at its limit passes the request to the one
+    /// around it (R2). Disabled regions do not move. The offset changes at
+    /// once (see [`wheel_at`](Self::wheel_at) for the eased wheel). Returns the
+    /// region that moved.
+    pub fn wheel(
+        &mut self,
+        regions: &[ScrollRegion],
+        x: f32,
+        y: f32,
+        dx: f32,
+        dy: f32,
+    ) -> Option<NodeId> {
+        for i in self.hit_chain(regions, x, y) {
             let region = &regions[i];
             let from = self.clamped(region);
             let to = region.moved(from, dx, dy);
             if !region.disabled && to != from {
+                self.motion.remove(&region.id);
                 self.set(region.id, to);
                 return Some(region.id);
             }
-            current = region.parent.and_then(|p| index.get(&p).copied());
         }
         None
+    }
+
+    /// Like [`wheel`](Self::wheel), but the offset eases to its target over
+    /// 120 ms from time `t_us`, and steps that come while it is still moving
+    /// add up (R2). Returns the region that will move.
+    pub fn wheel_at(
+        &mut self,
+        regions: &[ScrollRegion],
+        x: f32,
+        y: f32,
+        (dx, dy): (f32, f32),
+        t_us: u64,
+    ) -> Option<NodeId> {
+        self.advance(regions, t_us);
+        let t = self.clock_us;
+        for i in self.hit_chain(regions, x, y) {
+            let region = &regions[i];
+            if region.disabled {
+                continue;
+            }
+            let shown = self.shown(region);
+            let motion = self.motion.get(&region.id).copied();
+            let mut next = motion.unwrap_or([AxisMotion::Rest; 2]);
+            let mut changed = false;
+            for (axis, (on, by, max, now)) in [
+                (region.horizontal, dx, region.max_offset.0, shown.0),
+                (region.vertical, dy, region.max_offset.1, shown.1),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if !on || !by.is_finite() || by == 0.0 {
+                    continue;
+                }
+                // Steps add up on where the last one is going.
+                let base = match next[axis] {
+                    AxisMotion::Ease { to, .. } => to.clamp(0.0, max),
+                    _ => now.clamp(0.0, max),
+                };
+                let to = (base + by).clamp(0.0, max);
+                if to != base {
+                    next[axis] = AxisMotion::Ease {
+                        t0: t,
+                        from: now,
+                        to,
+                    };
+                    changed = true;
+                }
+            }
+            if changed {
+                self.motion.insert(region.id, next);
+                self.advance(regions, t);
+                return Some(region.id);
+            }
+        }
+        None
+    }
+
+    /// Moves every moving region to time `t_us`. Returns whether anything
+    /// still moves (then the caller ticks again). A time before the newest one
+    /// seen counts as the newest.
+    pub fn advance(&mut self, regions: &[ScrollRegion], t_us: u64) -> bool {
+        self.clock_us = self.clock_us.max(t_us);
+        let t = self.clock_us;
+        let ids: Vec<NodeId> = self.motion.keys().copied().collect();
+        for id in ids {
+            let Some(region) = regions.iter().find(|r| r.id == id) else {
+                self.motion.remove(&id);
+                continue;
+            };
+            let mut axes = self
+                .motion
+                .get(&id)
+                .copied()
+                .unwrap_or([AxisMotion::Rest; 2]);
+            let mut offset = self.offset(id);
+            for (axis, slot) in axes.iter_mut().enumerate() {
+                if slot.is_rest() {
+                    continue;
+                }
+                let (value, next) = motion::axis_at(*slot, t, self.spec(region, axis));
+                *slot = next;
+                if axis == 0 {
+                    offset.0 = value;
+                } else {
+                    offset.1 = value;
+                }
+            }
+            self.set(id, offset);
+            if axes.iter().all(AxisMotion::is_rest) {
+                self.motion.remove(&id);
+            } else {
+                self.motion.insert(id, axes);
+            }
+        }
+        self.is_active()
+    }
+
+    /// Feeds one pointer event (screen points, time on the caller's clock).
+    /// The answer says whether the app sees it (R2): a press that stops a
+    /// moving region is swallowed together with its release; a drag past the
+    /// slop along an axis a region under the press scrolls on is claimed and
+    /// tracked; everything else passes.
+    pub fn pointer(
+        &mut self,
+        regions: &[ScrollRegion],
+        phase: Phase,
+        x: f32,
+        y: f32,
+        t_us: u64,
+    ) -> Routed {
+        self.advance(regions, t_us);
+        let t = self.clock_us;
+        let (x, y) = (
+            if x.is_finite() { x } else { 0.0 },
+            if y.is_finite() { y } else { 0.0 },
+        );
+        match phase {
+            Phase::Down => self.press(regions, x, y, t),
+            Phase::Move => match std::mem::take(&mut self.gesture) {
+                Gesture::Pending { x: x0, y: y0 } => self.slop(regions, (x0, y0), (x, y), t),
+                Gesture::Drag(mut drag) => {
+                    self.track(regions, &mut drag, x, y, t);
+                    self.gesture = Gesture::Drag(drag);
+                    Routed::Swallow
+                }
+                Gesture::Stopped => {
+                    self.gesture = Gesture::Stopped;
+                    Routed::Swallow
+                }
+                other => {
+                    self.gesture = other;
+                    Routed::Pass
+                }
+            },
+            Phase::Up | Phase::Cancel => match std::mem::take(&mut self.gesture) {
+                Gesture::Drag(mut drag) => {
+                    if phase == Phase::Up {
+                        drag.samples.push_back((t, x, y));
+                    } else {
+                        drag.samples.clear();
+                    }
+                    self.let_go(regions, drag, t);
+                    Routed::Swallow
+                }
+                Gesture::Stopped => Routed::Swallow,
+                _ => Routed::Pass,
+            },
+        }
+    }
+
+    /// A press: a region under it that moves is stopped (and the press eaten),
+    /// else it goes to the app and may become a scroll.
+    fn press(&mut self, regions: &[ScrollRegion], x: f32, y: f32, t: u64) -> Routed {
+        let mut stopped = false;
+        for i in self.hit_chain(regions, x, y) {
+            let region = &regions[i];
+            let Some(mut axes) = self.motion.get(&region.id).copied() else {
+                continue;
+            };
+            stopped = true;
+            let shown = self.shown(region);
+            for (axis, slot) in axes.iter_mut().enumerate() {
+                let (now, max) = if axis == 0 {
+                    (shown.0, region.max_offset.0)
+                } else {
+                    (shown.1, region.max_offset.1)
+                };
+                *slot = if now < 0.0 || now > max {
+                    // Held past an end: it keeps springing back from here.
+                    let bound = if now < 0.0 {
+                        motion::Bound::Start
+                    } else {
+                        motion::Bound::End
+                    };
+                    AxisMotion::Spring {
+                        t0: t,
+                        bound,
+                        u0: now - if now < 0.0 { 0.0 } else { max },
+                        v0: 0.0,
+                    }
+                } else {
+                    AxisMotion::Rest
+                };
+            }
+            if axes.iter().all(AxisMotion::is_rest) {
+                self.motion.remove(&region.id);
+            } else {
+                self.motion.insert(region.id, axes);
+            }
+        }
+        if stopped {
+            self.gesture = Gesture::Stopped;
+            Routed::Swallow
+        } else {
+            self.gesture = Gesture::Pending { x, y };
+            Routed::Pass
+        }
+    }
+
+    /// A move of a press the app has: once it is past the slop, the innermost
+    /// region under the press that scrolls along the dominant axis takes it.
+    fn slop(
+        &mut self,
+        regions: &[ScrollRegion],
+        down: (f32, f32),
+        now: (f32, f32),
+        t: u64,
+    ) -> Routed {
+        let (dx, dy) = (now.0 - down.0, now.1 - down.1);
+        if dx.hypot(dy) < DRAG_SLOP {
+            self.gesture = Gesture::Pending {
+                x: down.0,
+                y: down.1,
+            };
+            return Routed::Pass;
+        }
+        let horizontal = dx.abs() > dy.abs();
+        let claimer = self
+            .hit_chain(regions, down.0, down.1)
+            .into_iter()
+            .find(|&i| {
+                let r = &regions[i];
+                !r.disabled
+                    && if horizontal {
+                        r.horizontal && r.max_offset.0 > 0.0
+                    } else {
+                        r.vertical && r.max_offset.1 > 0.0
+                    }
+            });
+        let Some(i) = claimer else {
+            self.gesture = Gesture::App;
+            return Routed::Pass;
+        };
+        let region = &regions[i];
+        let base = self.clamped(region);
+        self.motion.remove(&region.id);
+        let mut axes = [AxisMotion::Rest; 2];
+        if region.horizontal && region.max_offset.0 > 0.0 {
+            axes[0] = AxisMotion::Drag { raw: base.0 };
+        }
+        if region.vertical && region.max_offset.1 > 0.0 {
+            axes[1] = AxisMotion::Drag { raw: base.1 };
+        }
+        self.motion.insert(region.id, axes);
+        let mut drag = Drag {
+            region: region.id,
+            from: now,
+            base,
+            samples: VecDeque::from([(t, now.0, now.1)]),
+        };
+        self.track(regions, &mut drag, now.0, now.1, t);
+        self.gesture = Gesture::Drag(drag);
+        Routed::Claim
+    }
+
+    /// The content follows the pointer 1:1; past an end it follows with a
+    /// rubber band.
+    fn track(&mut self, regions: &[ScrollRegion], drag: &mut Drag, x: f32, y: f32, t: u64) {
+        drag.samples.push_back((t, x, y));
+        // Older samples than twice the fling window are of no use.
+        while drag
+            .samples
+            .front()
+            .is_some_and(|s| t.saturating_sub(s.0) > 2 * FLING_WINDOW_US)
+        {
+            drag.samples.pop_front();
+        }
+        let Some(region) = regions.iter().find(|r| r.id == drag.region) else {
+            return;
+        };
+        let mut axes = self
+            .motion
+            .get(&region.id)
+            .copied()
+            .unwrap_or([AxisMotion::Rest; 2]);
+        let mut offset = self.offset(region.id);
+        let wanted = (
+            drag.base.0 - (x - drag.from.0),
+            drag.base.1 - (y - drag.from.1),
+        );
+        for (axis, slot) in axes.iter_mut().enumerate() {
+            if let AxisMotion::Drag { .. } = slot {
+                let raw = if axis == 0 { wanted.0 } else { wanted.1 };
+                *slot = AxisMotion::Drag { raw };
+                let value = self.spec(region, axis).dragged(raw);
+                if axis == 0 {
+                    offset.0 = value;
+                } else {
+                    offset.1 = value;
+                }
+            }
+        }
+        self.motion.insert(region.id, axes);
+        self.set(region.id, offset);
+    }
+
+    /// The pointer let go: fling with the speed of the last 100 ms, or spring
+    /// back from an overscroll.
+    fn let_go(&mut self, regions: &[ScrollRegion], drag: Drag, t: u64) {
+        let Some(region) = regions.iter().find(|r| r.id == drag.region) else {
+            return;
+        };
+        let newest = drag.samples.back().copied();
+        let oldest = drag
+            .samples
+            .iter()
+            .find(|s| s.0 + FLING_WINDOW_US >= t)
+            .copied();
+        // Pointer speed in pt/ms; the content moves the other way.
+        let speed = match (oldest, newest) {
+            (Some(a), Some(b)) if b.0 > a.0 && t.saturating_sub(b.0) <= FLING_WINDOW_US => {
+                let ms = (b.0 - a.0) as f64 / 1000.0;
+                (-f64::from(b.1 - a.1) / ms, -f64::from(b.2 - a.2) / ms)
+            }
+            _ => (0.0, 0.0),
+        };
+        let mut axes = self
+            .motion
+            .get(&region.id)
+            .copied()
+            .unwrap_or([AxisMotion::Rest; 2]);
+        let shown = self.offset(region.id);
+        for (axis, slot) in axes.iter_mut().enumerate() {
+            if let AxisMotion::Drag { raw } = *slot {
+                let (now, v) = if axis == 0 {
+                    (shown.0, speed.0)
+                } else {
+                    (shown.1, speed.1)
+                };
+                *slot = motion::release(raw, now, v, t, self.spec(region, axis));
+            }
+        }
+        // Slow or still: the offset comes to rest where it is (a pixel).
+        let mut offset = shown;
+        for (axis, slot) in axes.iter().enumerate() {
+            if slot.is_rest() {
+                let spec = self.spec(region, axis);
+                let v = if axis == 0 { offset.0 } else { offset.1 };
+                let snapped = (v * spec.scale).round() / spec.scale;
+                let snapped = snapped.clamp(0.0, spec.max.max(0.0));
+                if axis == 0 {
+                    offset.0 = snapped;
+                } else {
+                    offset.1 = snapped;
+                }
+            }
+        }
+        self.set(region.id, offset);
+        if axes.iter().all(AxisMotion::is_rest) {
+            self.motion.remove(&region.id);
+        } else {
+            self.motion.insert(region.id, axes);
+        }
+    }
+
+    /// The offsets the app has not been told about, clamped to the content.
+    /// A region that still moves is left out unless `force` (the app is about
+    /// to get a pointer event and must hit-test what is on screen); settled
+    /// regions are always reported (R2).
+    pub fn take_reports(&mut self, regions: &[ScrollRegion], force: bool) -> Vec<ScrollReport> {
+        let mut out = Vec::new();
+        for region in regions {
+            if !force && self.motion.contains_key(&region.id) {
+                continue;
+            }
+            let offset = self.clamped_shown(region);
+            let last = self.reported.get(&region.id).copied().unwrap_or((0.0, 0.0));
+            if offset != last {
+                self.reported.insert(region.id, offset);
+                out.push(ScrollReport {
+                    region: region.id,
+                    key_hash: region.key_hash,
+                    offset,
+                });
+            }
+        }
+        out
+    }
+
+    fn clamped_shown(&self, region: &ScrollRegion) -> (f32, f32) {
+        let (x, y) = self.shown(region);
+        (
+            x.clamp(0.0, region.max_offset.0),
+            y.clamp(0.0, region.max_offset.1),
+        )
+    }
+
+    /// Forgets what the app was told: a new app starts with every region at
+    /// offset 0, so the next [`take_reports`](Self::take_reports) lists all
+    /// that are not.
+    pub fn forget_reports(&mut self) {
+        self.reported.clear();
     }
 
     /// Replaces every region of `frame` by a clip to its viewport and a
@@ -299,7 +865,7 @@ impl Compositor {
                     }
                     let mut visible = None;
                     if let Some(region) = known {
-                        let (ox, oy) = self.clamped(region);
+                        let (ox, oy) = self.shown(region);
                         let v = region.viewport;
                         ops.push(Op::PushClip {
                             rect: [v.x, v.y, v.w, v.h],
@@ -324,7 +890,7 @@ impl Compositor {
                     if let Some(region) = group.region {
                         ops.push(Op::PopTranslate);
                         ops.push(Op::PopClip);
-                        indicators(region, self.clamped(region), &mut ops);
+                        indicators(region, self.shown(region), &mut ops);
                     }
                 }
                 _ => {
@@ -378,7 +944,7 @@ impl Compositor {
                 info.viewport.x += by.0;
                 info.viewport.y += by.1;
                 let region = ScrollRegion::from_info(node.node, None, info);
-                let (ox, oy) = self.clamped(&region);
+                let (ox, oy) = self.shown(&region);
                 inner = (by.0 - ox, by.1 - oy);
             }
             _ => {}
@@ -438,7 +1004,7 @@ fn indicators(region: &ScrollRegion, offset: (f32, f32), ops: &mut Vec<Op>) {
         }
         let track = (view - 2.0 * INDICATOR_INSET).max(0.0);
         let length = (track * view / content).clamp(INDICATOR_MIN_LENGTH.min(track), track);
-        let along = INDICATOR_INSET + (track - length) * (at / max);
+        let along = INDICATOR_INSET + (track - length) * (at / max).clamp(0.0, 1.0);
         let rect = if vertical {
             [
                 v.x + v.w - INDICATOR_WIDTH - INDICATOR_INSET,

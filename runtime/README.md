@@ -137,8 +137,9 @@ the banner says so for a few seconds). Values that are not `Codable` (an
 `@Observable` model, a class) are not stored and are counted as skipped. The
 SwiftData stand-in keeps its store in `app-state/swiftdata/`. Entries carry a
 kind (`state` today; `scroll` is reserved for settled scroll offsets, keyed by
-identity path alone) and never a node id. Scroll offsets are not saved: nothing
-scrolls yet. A live session starts without the state of an earlier one.
+identity path alone) and never a node id. Scroll offsets are not saved in the
+snapshot: the window process keeps them across a restart and matches regions by
+their identity hash. A live session starts without the state of an earlier one.
 
 ### Control channel
 
@@ -149,6 +150,8 @@ it work without a display):
 | command | effect |
 | --- | --- |
 | `{"cmd":"tap","x":100,"y":200}` | press and release at that point (device points), answers when the app has drawn the result |
+| `{"cmd":"wheel","x":200,"y":400,"dy":120}` | a wheel turn at that point (`"pixels":true` for a touchpad); answers when the scrolling came to rest, with the offset of every scroll region |
+| `{"cmd":"swipe","x0":200,"y0":600,"x1":200,"y1":400,"ms":100}` | a drag, let go after `hold_ms` more: the window process decides if it scrolls (fling, rubber band) or the app gets it; answers like `wheel` |
 | `{"cmd":"type","text":"hi"}` | keyboard text for the app (no text field takes keyboard input yet; the app notes that it ignored it) |
 | `{"cmd":"dump"}` | the layout JSON of the frame on screen |
 | `{"cmd":"screenshot","path":"shot.png"}` | the pixels of the window as a PNG |
@@ -159,6 +162,27 @@ it work without a display):
 `id` is echoed in the answer. The session also ends when stdin closes. The
 MCP tool `live_state` returns the same `state.json` (and optionally the
 picture) of a running session to an agent.
+
+### Scrolling runs in the window process
+
+The app sends each frame as painted: scrolled content stays in content
+coordinates between `PushScroll`/`PopScroll`, and a `SCRL` section lists the
+regions. The window process keeps that frame and a `Compositor`
+(`openios_engine::compose`): the mouse wheel and a pointer drag (past 10 pt
+along a scrollable axis it becomes a scroll and the app gets a `Cancel`) move
+it, a release flings with deceleration, an overscroll springs back, and a
+redraw timer flattens the kept frame at the new offsets and rasterizes it, so a
+long list scrolls without any call into the app. The app is told the offsets
+(`ScrollChanged`) when a region settles and before a pointer event it gets,
+only to mirror them for hit tests. A press that stops a moving region is not a
+tap. All motion is a closed-form function of explicit times (microseconds).
+
+Headless script steps (`OPENIOS_SIM_SCRIPT`, `;` separated) for this:
+`swipe:x0,y0,x1,y1,ms[,hold_ms]` presses, drags in 16 ms steps and lets go on
+a clock the script owns; `tick:ms` moves that clock on, advances the motion,
+draws, and prints `TICK|clock_ms|active`; `swheel:x,y,dx,dy[,pixels]` is an
+eased wheel turn; `offset:n` prints `OFFSET|n|x|y`. (`wheel:` is the immediate,
+unanimated one.)
 
 ## SwiftUI surface
 

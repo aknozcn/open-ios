@@ -15,6 +15,9 @@ pub const EVENT_MOVE: u32 = 3;
 /// `EVENT_MOVE` with the pointer position just before it, so the receiver
 /// knows where the wheel was turned.
 pub const EVENT_SCROLL: u32 = 4;
+/// Like `EVENT_SCROLL`, from a touchpad: the distance is in points (not
+/// notches) and the content follows the fingers 1:1, without easing.
+pub const EVENT_SCROLL_PIXELS: u32 = 5;
 /// Points scrolled by one notch of a line-based wheel (used by the window only).
 #[cfg(windows)]
 pub const SCROLL_LINE_POINTS: f32 = 60.0;

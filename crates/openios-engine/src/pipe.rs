@@ -4,7 +4,7 @@
 //! crate's `link` moves the bytes, and a headless host can loop the same
 //! messages back in-process through [`AppMsg::encode`] and [`AppMsg::read`].
 //!
-//! Framing (protocol [`PROTO`] 2): every message is an 8-byte header and a
+//! Framing (protocol [`PROTO`] 3): every message is an 8-byte header and a
 //! body. The header is `u32` body length, `u16` message type, `u16` reserved
 //! (must be zero), all little endian. The body fields follow, little endian:
 //! `u8`/`u16`/`u32`/`u64`, `f32`, and strings and byte blobs as `u32` length
@@ -31,7 +31,11 @@ use std::io::Read;
 /// First four bytes of a hello body.
 pub const MAGIC: [u8; 4] = *b"OIPE";
 /// Version of the messages below. A different number is refused.
-pub const PROTO: u16 = 2;
+///
+/// 3: a frame's display list keeps its scroll regions (`PushScroll`) and the
+/// `SCRL` section describes them, so the window process scrolls by itself; the
+/// window reports settled offsets with [`HostMsg::ScrollChanged`].
+pub const PROTO: u16 = 3;
 /// Length of the header in front of every body.
 pub const HEADER_LEN: usize = 8;
 /// Largest body of one message (a display list of a busy screen is far
@@ -79,6 +83,7 @@ pub mod ty {
     pub const REQUEST: u16 = 0x0104;
     pub const SAVE_STATE: u16 = 0x0105;
     pub const CLOSE: u16 = 0x0106;
+    pub const SCROLL_CHANGED: u16 = 0x010a;
 }
 
 /// Type numbers kept for later phases (scroll and animation, P9). They are
@@ -94,20 +99,15 @@ pub mod reserved {
     pub const KEY: u16 = 0x0108;
     /// Window to app: a time step (`Tick{time_us}`).
     pub const TICK: u16 = 0x0109;
-    /// Window to app: a settled scroll offset (`ScrollChanged{..}`).
-    pub const SCROLL_CHANGED: u16 = 0x010a;
 
     pub fn is_reserved(ty: u16) -> bool {
-        matches!(
-            ty,
-            SCROLL_TO | DIAGNOSTICS | WHEEL | KEY | TICK | SCROLL_CHANGED
-        )
+        matches!(ty, SCROLL_TO | DIAGNOSTICS | WHEEL | KEY | TICK)
     }
 }
 
 /// Section tags of a [`Frame`].
 pub const TAG_DLST: [u8; 4] = *b"DLST";
-/// Reserved: scroll regions.
+/// The scroll regions of the display list (see `compose::wire`).
 pub const TAG_SCRL: [u8; 4] = *b"SCRL";
 /// Reserved: layer animation descriptors.
 pub const TAG_ANIM: [u8; 4] = *b"ANIM";
@@ -228,8 +228,10 @@ pub struct Section {
     pub data: Vec<u8>,
 }
 
-/// One picture of the app. Only the `DLST` section is filled today; the
-/// others are reserved tags a window must skip, not reject.
+/// One picture of the app: the `DLST` section (the display list, with
+/// `PushScroll`/`PopScroll` around scrolled content) and the `SCRL` section
+/// (its regions). The other tags are reserved: a window must skip them, not
+/// reject them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frame {
     /// Counts the frames of this app, from 1.
@@ -267,6 +269,31 @@ impl Frame {
     pub fn list(&self) -> Option<&[u8]> {
         self.section(TAG_DLST)
     }
+
+    /// The scroll regions (`compose::wire` bytes), if the frame has any.
+    pub fn scroll(&self) -> Option<&[u8]> {
+        self.section(TAG_SCRL)
+    }
+
+    /// A frame with a display list and the scroll regions it refers to.
+    pub fn with_scroll(seq: u64, time_us: u64, list: Vec<u8>, scroll: Vec<u8>) -> Self {
+        let mut frame = Self::with_list(seq, time_us, list);
+        frame.sections.push(Section {
+            tag: TAG_SCRL,
+            data: scroll,
+        });
+        frame
+    }
+}
+
+/// Whether a reported offset is final or the region still moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollPhase {
+    /// The region came to rest.
+    Settled,
+    /// The region still moves; sent only just before a pointer event so the
+    /// app hit-tests what is on screen.
+    Moving,
 }
 
 /// Whether a [`AppMsg::State`] reports a restore (at launch) or a save.
@@ -364,6 +391,19 @@ pub enum HostMsg {
         y: f32,
         seq: u64,
         time_us: u64,
+    },
+    /// Where a scroll region is (points from the top left of its content). The
+    /// window process scrolls by itself; this is only the news, in order with
+    /// the pointer events: one is always sent before a `Pointer` whose
+    /// offsets changed, and one when a region settles.
+    ScrollChanged {
+        /// The region's node id, and the hash of its identity path (the id of
+        /// an app that restarted differs, the hash does not).
+        region: u64,
+        key_hash: u64,
+        x: f32,
+        y: f32,
+        phase: ScrollPhase,
     },
     /// Keyboard text for the focused field.
     Text(String),
@@ -700,6 +740,27 @@ impl HostMsg {
                 o.u64(*time_us);
                 o.finish()
             }
+            Self::ScrollChanged {
+                region,
+                key_hash,
+                x,
+                y,
+                phase,
+            } => {
+                if !x.is_finite() || !y.is_finite() || *x < 0.0 || *y < 0.0 {
+                    return Err(PipeError::BadValue("scroll offset"));
+                }
+                let mut o = Out::new(ty::SCROLL_CHANGED);
+                o.u64(*region);
+                o.u64(*key_hash);
+                o.f32(*x);
+                o.f32(*y);
+                o.u8(match phase {
+                    ScrollPhase::Settled => 0,
+                    ScrollPhase::Moving => 1,
+                });
+                o.finish()
+            }
             Self::Text(text) => {
                 if text.len() > MAX_TYPED {
                     return Err(PipeError::TooLarge(text.len()));
@@ -735,6 +796,26 @@ impl HostMsg {
                     y: r.finite()?,
                     seq: r.u64()?,
                     time_us: r.u64()?,
+                }
+            }
+            ty::SCROLL_CHANGED => {
+                let region = r.u64()?;
+                let key_hash = r.u64()?;
+                let (x, y) = (r.finite()?, r.finite()?);
+                if x < 0.0 || y < 0.0 {
+                    return Err(PipeError::BadValue("scroll offset"));
+                }
+                let phase = match r.u8()? {
+                    0 => ScrollPhase::Settled,
+                    1 => ScrollPhase::Moving,
+                    _ => return Err(PipeError::BadValue("scroll phase")),
+                };
+                Self::ScrollChanged {
+                    region,
+                    key_hash,
+                    x,
+                    y,
+                    phase,
                 }
             }
             ty::TEXT => Self::Text(r.string(MAX_TYPED)?),
@@ -862,6 +943,20 @@ mod tests {
             },
             HostMsg::SaveState,
             HostMsg::Close,
+            HostMsg::ScrollChanged {
+                region: 7,
+                key_hash: u64::MAX,
+                x: 0.0,
+                y: 494.5,
+                phase: ScrollPhase::Settled,
+            },
+            HostMsg::ScrollChanged {
+                region: 1,
+                key_hash: 0,
+                x: 12.25,
+                y: 3.0,
+                phase: ScrollPhase::Moving,
+            },
         ];
         for (i, phase) in [
             PointerPhase::Down,
@@ -970,6 +1065,7 @@ mod tests {
             ty::REQUEST,
             ty::SAVE_STATE,
             ty::CLOSE,
+            ty::SCROLL_CHANGED,
             reserved::TICK,
             0x7fff,
         ];
@@ -986,6 +1082,65 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_carries_its_scroll_regions_and_scroll_changed_is_checked() {
+        let frame = Frame::with_scroll(4, 9, b"OIDL".to_vec(), vec![0, 0, 0, 0]);
+        let bytes = AppMsg::Frame(frame.clone()).encode().unwrap();
+        let AppMsg::Frame(back) = AppMsg::read(&mut &bytes[..]).unwrap() else {
+            panic!("not a frame")
+        };
+        assert_eq!(back.list(), Some(&b"OIDL"[..]));
+        assert_eq!(back.scroll(), Some(&[0u8, 0, 0, 0][..]));
+        assert_eq!(back, frame);
+        assert_eq!(Frame::with_list(1, 0, vec![]).scroll(), None);
+        // A NaN, infinite or negative offset is refused both ways.
+        for (x, y) in [
+            (f32::NAN, 0.0),
+            (0.0, f32::INFINITY),
+            (-1.0, 0.0),
+            (0.0, -0.5),
+        ] {
+            let msg = HostMsg::ScrollChanged {
+                region: 1,
+                key_hash: 2,
+                x,
+                y,
+                phase: ScrollPhase::Settled,
+            };
+            assert!(msg.encode().is_err(), "{x} {y}");
+        }
+        let good = HostMsg::ScrollChanged {
+            region: 1,
+            key_hash: 2,
+            x: 1.0,
+            y: 2.0,
+            phase: ScrollPhase::Settled,
+        }
+        .encode()
+        .unwrap();
+        let t = type_of(&good);
+        let mut nan = body(&good).to_vec();
+        nan[16..20].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(HostMsg::decode(t, &nan).is_err());
+        let mut negative = body(&good).to_vec();
+        negative[20..24].copy_from_slice(&(-2.0f32).to_le_bytes());
+        assert!(HostMsg::decode(t, &negative).is_err());
+        let mut phase = body(&good).to_vec();
+        phase[24] = 7;
+        assert_eq!(
+            HostMsg::decode(t, &phase),
+            Err(PipeError::BadValue("scroll phase"))
+        );
+        let mut trailing = body(&good).to_vec();
+        trailing.push(0);
+        assert_eq!(HostMsg::decode(t, &trailing), Err(PipeError::Trailing));
+        // It is a window message: the app side does not take it.
+        assert_eq!(
+            AppMsg::decode(t, body(&good)),
+            Err(PipeError::UnknownType(t))
+        );
+    }
+
+    #[test]
     fn reserved_types_are_told_apart_from_unknown_ones() {
         for t in [
             reserved::SCROLL_TO,
@@ -993,7 +1148,6 @@ mod tests {
             reserved::WHEEL,
             reserved::KEY,
             reserved::TICK,
-            reserved::SCROLL_CHANGED,
         ] {
             assert!(reserved::is_reserved(t));
             assert_eq!(AppMsg::decode(t, &[]), Err(PipeError::Reserved(t)));

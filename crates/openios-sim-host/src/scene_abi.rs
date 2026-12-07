@@ -13,6 +13,13 @@
 //! without laying out again. Hit tests, `oi_scene_frame` and the dump use
 //! screen-space frames with the offsets applied.
 //!
+//! Time and gestures (the scroll inertia of `openios_engine::compose`): the
+//! host has no clock of its own. `oi_scene_advance` moves the motion to a time
+//! in microseconds that the caller chooses, `oi_scene_pointer` and
+//! `oi_scene_wheel` start motion at a time, and the next `oi_scene_render`
+//! shows where it is. In an app of `openios live` the window process does all
+//! this by itself and only tells the app the offsets (`apply_scroll_report`).
+//!
 //! Functions that copy text return its full length in bytes and copy at most
 //! `cap` bytes (cut at a character boundary); call with `cap` 0 to get the
 //! size first. Nothing allocated here is handed to the caller.
@@ -20,7 +27,8 @@
 use std::panic::AssertUnwindSafe;
 use std::time::Instant;
 
-use openios_engine::compose::{Compositor, Frame, Input};
+use openios_engine::compose::wire::encode_regions;
+use openios_engine::compose::{Compositor, Frame, Input, Phase, Routed};
 use openios_engine::diag::Diagnostics;
 use openios_engine::display::{paint_frame, rasterize};
 use openios_engine::geometry::{Report, Tracker};
@@ -63,13 +71,15 @@ impl SceneState {
     pub fn new(scale: f32) -> Self {
         let mut device = Device::default().info();
         device.scale = (scale.round() as u32).clamp(1, 3);
+        let mut compositor = Compositor::new();
+        compositor.set_scale(scale);
         Self {
             scene: Scene::new(),
             device,
             layout: None,
             base: None,
             frame: None,
-            compositor: Compositor::new(),
+            compositor,
             dirty: false,
             diagnostics: Vec::new(),
             last_error: String::new(),
@@ -189,16 +199,18 @@ fn render(host: &OiHost) -> i32 {
     let Some(frame) = state.frame.as_ref() else {
         return -3;
     };
-    let list = state.compositor.flatten(frame, 0);
-    // In an `openios live` app the window process rasterizes: send it the
-    // display list. Otherwise this process draws and presents the frame.
+    // In an `openios live` app the window process rasterizes and scrolls: send
+    // it the frame as painted (scrolled content in content coordinates) with
+    // its regions. Otherwise this process draws and presents the frame.
     if let Some(link) = host.pipe() {
         drop(text);
+        let (list, regions) = (frame.list.encode(), encode_regions(&frame.regions));
         refresh_screen_layout(state);
         state.last_error.clear();
-        link.send_frame(list.encode());
+        link.send_scroll_frame(list, regions);
         return 0;
     }
+    let list = state.compositor.flatten(frame, state.compositor.clock());
     let pixmap = match rasterize(&list, host.scale, text.system()) {
         Ok(pixmap) => pixmap,
         Err(error) => {
@@ -415,6 +427,160 @@ pub unsafe extern "C" fn oi_scene_input(
         }
         moved.unwrap_or(0)
     })
+}
+
+/// `oi_scene_pointer` result: the app gets the event.
+pub const POINTER_PASS: i32 = 0;
+/// The gesture became a scroll with this event: cancel it in the app, which
+/// does not get the event.
+pub const POINTER_CLAIMED: i32 = 1;
+/// The compositor keeps the event (a scroll, or a touch that stopped one).
+pub const POINTER_SWALLOWED: i32 = 2;
+
+/// Feeds a pointer event to the compositor at time `t_us` (microseconds, on
+/// the caller's clock; see `compose`). `phase` is 1 down, 2 up, 3 move, 4
+/// cancel (the numbers of `EVENT_*`). Returns 0 if the app should get the
+/// event, 1 if this event turned the gesture into a scroll (cancel the press
+/// in the app, do not pass the event), 2 if the event is consumed; the view
+/// shows the new offset after the next `oi_scene_render`. Negative on error.
+///
+/// # Safety
+/// `host` from `oi_host_create`.
+#[no_mangle]
+pub unsafe extern "C" fn oi_scene_pointer(
+    host: *mut OiHost,
+    phase: u32,
+    x: f32,
+    y: f32,
+    t_us: u64,
+) -> i32 {
+    // SAFETY: caller guarantees `host` is live.
+    let Some(host) = (unsafe { host.as_ref() }) else {
+        return -1;
+    };
+    let phase = match phase {
+        1 => Phase::Down,
+        2 => Phase::Up,
+        3 => Phase::Move,
+        4 => Phase::Cancel,
+        _ => return -1,
+    };
+    guarded(-9, || {
+        let Ok(mut state) = host.scene.lock() else {
+            return -2;
+        };
+        let state = &mut *state;
+        let Some(frame) = state.frame.as_ref() else {
+            return POINTER_PASS;
+        };
+        let routed = state.compositor.pointer(&frame.regions, phase, x, y, t_us);
+        refresh_screen_layout(state);
+        match routed {
+            Routed::Pass => POINTER_PASS,
+            Routed::Claim => POINTER_CLAIMED,
+            Routed::Swallow => POINTER_SWALLOWED,
+        }
+    })
+}
+
+/// A wheel turn at `(x, y)` that eases over 120 ms from time `t_us` (see
+/// `oi_scene_input` for the immediate one). `pixels` is 1 for a touchpad
+/// (`dx`, `dy` in points, applied at once), 0 for wheel notches (eased).
+/// Returns the id of the region that will move, or 0.
+///
+/// # Safety
+/// `host` from `oi_host_create`.
+#[no_mangle]
+pub unsafe extern "C" fn oi_scene_wheel(
+    host: *mut OiHost,
+    x: f32,
+    y: f32,
+    dx: f32,
+    dy: f32,
+    pixels: u32,
+    t_us: u64,
+) -> u64 {
+    // SAFETY: caller guarantees `host` is live.
+    let Some(host) = (unsafe { host.as_ref() }) else {
+        return 0;
+    };
+    guarded(0, || {
+        let Ok(mut state) = host.scene.lock() else {
+            return 0;
+        };
+        let state = &mut *state;
+        let Some(frame) = state.frame.as_ref() else {
+            return 0;
+        };
+        state.compositor.advance(&frame.regions, t_us);
+        let moved = if pixels != 0 {
+            state.compositor.wheel(&frame.regions, x, y, dx, dy)
+        } else {
+            state
+                .compositor
+                .wheel_at(&frame.regions, x, y, (dx, dy), t_us)
+        };
+        refresh_screen_layout(state);
+        moved.unwrap_or(0)
+    })
+}
+
+/// Moves the scroll motion (a fling, a spring back, an eased wheel step) to
+/// time `t_us` (microseconds; the clock never goes back). The result is a
+/// pure function of the time, not of how often this is called. Returns 1 while
+/// something still moves, 0 when everything rests, negative on error. Render
+/// afterwards to see it.
+///
+/// # Safety
+/// `host` from `oi_host_create`.
+#[no_mangle]
+pub unsafe extern "C" fn oi_scene_advance(host: *mut OiHost, t_us: u64) -> i32 {
+    // SAFETY: caller guarantees `host` is live.
+    let Some(host) = (unsafe { host.as_ref() }) else {
+        return -1;
+    };
+    guarded(-9, || {
+        let Ok(mut state) = host.scene.lock() else {
+            return -2;
+        };
+        let state = &mut *state;
+        let Some(frame) = state.frame.as_ref() else {
+            return 0;
+        };
+        let active = state.compositor.advance(&frame.regions, t_us);
+        refresh_screen_layout(state);
+        i32::from(active)
+    })
+}
+
+/// The window process told the app where a scroll region is. The app only
+/// mirrors it, so hit tests, frame queries and the dump see what is on screen;
+/// nothing is laid out or sent. A region is found by id, else by `key_hash`
+/// (an app that restarted has new ids). Unknown regions are ignored.
+pub(crate) fn apply_scroll_report(host: &OiHost, region: u64, key_hash: u64, x: f32, y: f32) {
+    let Ok(mut state) = host.scene.lock() else {
+        return;
+    };
+    let state = &mut *state;
+    let Some(frame) = state.frame.as_ref() else {
+        return;
+    };
+    let id = frame
+        .regions
+        .iter()
+        .find(|r| r.id == region)
+        .or_else(|| {
+            frame
+                .regions
+                .iter()
+                .find(|r| key_hash != 0 && r.key_hash == key_hash)
+        })
+        .map(|r| r.id);
+    if let Some(id) = id {
+        if state.compositor.scroll_to(&frame.regions, id, x, y).is_ok() {
+            refresh_screen_layout(state);
+        }
+    }
 }
 
 /// Sets the scroll offset of scroll view `id` to `(x, y)` points from the top
