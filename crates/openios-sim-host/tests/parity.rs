@@ -7,7 +7,8 @@
 //!
 //! Equality rule: both dumps are flattened in pre-order and reduced to the
 //! VISUAL nodes: Text, Rectangle, RoundedRectangle, Circle, Capsule, Color,
-//! Divider, Placeholder, Spacer, Button, ClipShape and Opacity. Node ids,
+//! Divider, Placeholder, Spacer, Button, ClipShape, Opacity, Symbol, Switch,
+//! Slider, ProgressView and Stepper. Node ids,
 //! source lines and every wrapper that only positions or carries environment
 //! (stacks, Padding, Frame, Background, Overlay, Offset) are ignored. The two
 //! lists must have the same length, the same kinds in the same order, and
@@ -180,6 +181,11 @@ const VISUAL: &[&str] = &[
     "Button",
     "ClipShape",
     "Opacity",
+    "Symbol",
+    "Switch",
+    "Slider",
+    "ProgressView",
+    "Stepper",
 ];
 
 type Visual = (String, [f64; 4]);

@@ -34,6 +34,8 @@ struct _Env {
     var pageStyle = false
     var scrollIndicators = true
     var scrollDisabled = false
+    /// `.symbolRenderingMode`: 0 monochrome, 1 hierarchical, 2 palette, 3 multicolor.
+    var symbolMode: UInt8 = 0
     func tinted(_ c: RGBA) -> RGBA {
         var c = c
         c.a = UInt8((Float(c.a) * opacity).rounded())
@@ -84,10 +86,23 @@ final class Node {
         case alignmentGuide(vertical: Bool, key: Float, offset: Float, width: Float, height: Float)
         /// Navigation and presentation chrome the engine draws (see Chrome.swift).
         case chrome(_ChromeSpec)
+        /// `Image(systemName:)`: the engine draws a stand-in icon in `color` at the font `size`.
+        case symbol(name: String, size: Float, weight: Int, color: RGBA, mode: UInt8, resizable: Bool)
+        /// The switch of a `Toggle`; `tint` only when one was set.
+        case toggleSwitch(on: Bool, tint: RGBA?)
+        /// A `Slider`: the knob is at `fraction` (0 to 1).
+        case slider(fraction: Float, tint: RGBA?)
+        /// A `ProgressView`: linear for a fraction, a spinner without.
+        case progress(fraction: Float?, tint: RGBA?)
+        /// The pill of a `Stepper`.
+        case stepper(color: RGBA)
     }
     let kind: Kind
     var children: [Node]
     var action: (() -> Void)?
+    /// For a button around a slider: called with the knob position (0 to 1)
+    /// while the pointer is down on it.
+    var drag: ((Float) -> Void)?
     var tag: AnyHashable?
     /// Tab bar title and icon (SF Symbol name) of a TabView child (set by `.tabItem`).
     var tabTitle: String?

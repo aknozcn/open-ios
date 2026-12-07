@@ -225,7 +225,7 @@ impl Evaluator<'_> {
     fn state_text(&self, value: Syntax) -> Option<String> {
         let text = self.text(value).trim();
         let name = text.strip_prefix('$').unwrap_or(text);
-        match self.state_literal(name) {
+        match self.state_source(name) {
             Some(literal) => Some(literal.trim().trim_matches('"').to_string()),
             None if name == text => Some(text.trim_matches('"').to_string()),
             None => None,

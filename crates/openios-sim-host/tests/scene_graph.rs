@@ -309,3 +309,102 @@ fn scroll_offset_is_engine_state_that_survives_updates() {
         "the second tap hit nothing: {out}"
     );
 }
+
+/// The `SHOT <path>` sections of the output: the path and its `FRAME|kind|x|y|w|h|text` rows.
+fn shot_frames(stdout: &str) -> Vec<(String, Vec<Vec<String>>)> {
+    let mut shots: Vec<(String, Vec<Vec<String>>)> = Vec::new();
+    for line in stdout.lines() {
+        if let Some(path) = line.strip_prefix("SHOT ") {
+            shots.push((path.trim().to_string(), Vec::new()));
+        } else if let Some(row) = line.strip_prefix("FRAME|") {
+            if let Some(last) = shots.last_mut() {
+                last.1.push(row.split('|').map(str::to_string).collect());
+            }
+        }
+    }
+    shots
+}
+
+/// The first row of `kind`: `[kind, x, y, w, h, text]`.
+fn first_of<'a>(rows: &'a [Vec<String>], kind: &str) -> &'a Vec<String> {
+    rows.iter()
+        .find(|row| row[0] == kind)
+        .unwrap_or_else(|| panic!("no {kind} in {rows:?}"))
+}
+
+fn number(text: &str) -> f32 {
+    text.parse().expect("number")
+}
+
+/// The pixel at (x, y) points of a headless shot (3 pixels per point).
+fn pixel_at(path: &str, x: f32, y: f32) -> (u8, u8, u8) {
+    let bytes = std::fs::read(path).expect("shot");
+    let pixmap = tiny_skia::Pixmap::decode_png(&bytes).expect("png");
+    let p = pixmap
+        .pixel((x * 3.0) as u32, (y * 3.0) as u32)
+        .expect("inside");
+    (p.red(), p.green(), p.blue())
+}
+
+#[test]
+fn controls_react_to_taps_and_drags_and_the_engine_draws_them() {
+    let script = "shot:{shot}.0.png;dump:{shot}.a.json;tapbutton:0;shot:{shot}.1.png;\
+                  dump:{shot}.b.json;dragbutton:1,0.2,0.5;shot:{shot}.2.png;\
+                  tapbutton:3;tapbutton:3;tapbutton:2;wait:50;shot:{shot}.3.png";
+    let Some(out) = run("controls", script) else {
+        return;
+    };
+    let shots = shot_frames(&out);
+    assert_eq!(shots.len(), 4, "{out}");
+    // The Toggle: its switch is off, then on after the tap, and the text and the
+    // dump (the text got shorter) change with it.
+    let switch = |n: usize| first_of(&shots[n].1, "switch").clone();
+    assert_eq!(switch(0)[5], "off");
+    assert_eq!(switch(1)[5], "on");
+    let (x, y, w, h) = (
+        number(&switch(1)[1]),
+        number(&switch(1)[2]),
+        number(&switch(1)[3]),
+        number(&switch(1)[4]),
+    );
+    assert_eq!((w, h), (51.0, 31.0));
+    // Left of the knob: grey when off, system green when on.
+    let track = |n: usize| pixel_at(&shots[n].0, x + 8.0, y + h / 2.0);
+    assert_ne!(track(0), (0x34, 0xC7, 0x59), "off is not green");
+    let on = track(1);
+    assert!(
+        on.1 > 180 && on.0 < 90,
+        "the on switch is green, got {on:?}"
+    );
+    let base = shots[0].0.trim_end_matches(".0.png").to_string();
+    let dump = |name: &str| std::fs::read_to_string(format!("{base}.{name}.json")).unwrap();
+    assert_ne!(dump("a"), dump("b"), "the dump changes after the tap");
+    assert!(
+        dump("b").contains("\"kind\": \"Switch\""),
+        "the engine placed a Switch"
+    );
+    assert!(
+        has(&frames(&out)[0], "State: off") && frames(&out).iter().any(|f| has(f, "State: on"))
+    );
+    // The Slider: a drag to the middle sets the binding through the engine's frame.
+    let level = frames(&out)
+        .iter()
+        .flat_map(|f| f.iter())
+        .find_map(|t| {
+            t.strip_prefix("Level ")?
+                .parse::<i32>()
+                .ok()
+                .filter(|v| *v > 0)
+        })
+        .unwrap_or_else(|| panic!("no level after the drag:\n{out}"));
+    assert!((48..=51).contains(&level), "level {level}");
+    assert_eq!(first_of(&shots[2].1, "slider")[0], "slider");
+    // The Stepper: + twice, - once.
+    assert!(has(&last(&out), "Count 1"), "{:?}", last(&out));
+    // A Label is a symbol and a text; a name without a stand-in is reported.
+    assert!(shots[0]
+        .1
+        .iter()
+        .any(|row| row[0] == "symbol" && row[5] == "house"));
+    assert!(out.contains("NOTE|layout|warning[OI3060]"), "{out}");
+}

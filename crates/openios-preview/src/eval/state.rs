@@ -63,7 +63,7 @@ impl<'a> Evaluator<'a> {
     }
 
     /// The source text of the literal initial value of the `@State` property `name`.
-    pub(super) fn state_literal(&self, name: &str) -> Option<&'a str> {
+    pub(super) fn state_source(&self, name: &str) -> Option<&'a str> {
         let range = self.state.values.get(name)?;
         self.source.get(range.clone())
     }
@@ -83,5 +83,21 @@ impl<'a> Evaluator<'a> {
         }
         root.named_descendant_for_byte_range(range.start, range.end)
             .unwrap_or(node)
+    }
+}
+
+impl<'a> Evaluator<'a> {
+    /// The initial value of the `@State` property `name` (a literal), found
+    /// in the tree of `anchor`. Only inside the `body`.
+    pub(super) fn state_literal<'t>(&self, name: &str, anchor: Syntax<'t>) -> Option<Syntax<'t>> {
+        if !self.state.body.contains(&anchor.start_byte()) {
+            return None;
+        }
+        let range = self.state.values.get(name)?;
+        let mut root = anchor;
+        while let Some(parent) = root.parent() {
+            root = parent;
+        }
+        root.named_descendant_for_byte_range(range.start, range.end)
     }
 }

@@ -3,7 +3,7 @@
 
 use super::scroll_tests::{assert_frame, color, find, lay, layout, node, ops_of, scene_of, sized};
 use super::*;
-use crate::display::{DisplayList, Op};
+use crate::display::Op;
 use crate::scene::nested::{Node, NodeKind};
 use crate::scene::ModalStyle;
 
@@ -172,9 +172,14 @@ fn bar_items_sit_at_the_bar_edges_and_the_back_button_draws_a_chevron() {
         done.frame
     );
     let ops = ops_of(&layout);
-    assert!(ops
-        .iter()
-        .any(|op| matches!(op, Op::Icon { name, bold: true, .. } if name == "chevron.left")));
+    // The chevron is a path in the tint color.
+    assert!(ops.iter().any(|op| matches!(
+        op,
+        Op::FillPath {
+            rgba: [0, 122, 255, 255],
+            ..
+        }
+    )));
     assert!(ops
         .iter()
         .any(|op| matches!(op, Op::Text { text, .. } if text == "Back")));
@@ -206,21 +211,15 @@ fn a_tab_view_puts_the_bar_at_the_bottom_and_gives_the_rest_to_the_content() {
     // The bar background reaches the bottom of the screen.
     assert!(ops.iter().any(|op| matches!(op,
         Op::FillShape { rect, rgba: [249, 249, 249, 255], .. } if rect[1] == bar_y && rect[1] + rect[3] == 852.0)));
-    // The selected tab is tinted and solid, the other gray and outlined.
+    // The selected tab's icon is tinted, the other one gray.
     let icons: Vec<_> = ops
         .iter()
         .filter_map(|op| match op {
-            Op::Icon { name, rgba, .. } => Some((name.as_str(), *rgba)),
+            Op::FillPath { rgba, .. } => Some(*rgba),
             _ => None,
         })
         .collect();
-    assert_eq!(
-        icons,
-        vec![
-            ("house.fill", [0, 122, 255, 255]),
-            ("gear", [0x8E, 0x8E, 0x93, 255])
-        ]
-    );
+    assert_eq!(icons, vec![[0, 122, 255, 255], [0x8E, 0x8E, 0x93, 255]]);
 }
 
 #[test]
@@ -389,24 +388,6 @@ fn a_confirmation_dialog_sits_at_the_bottom_with_the_cancel_button_apart() {
     // The cancel button is 8 below the others.
     let gap = buttons[2].frame.y - (buttons[1].frame.y + buttons[1].frame.h);
     assert!((gap - 8.0).abs() < 0.6, "{gap}");
-}
-
-#[test]
-fn chrome_icons_survive_the_display_list_wire_format() {
-    let list = DisplayList {
-        width: 10.0,
-        height: 10.0,
-        background: [255, 255, 255, 255],
-        ops: vec![Op::Icon {
-            origin: (1.0, 2.0),
-            size: 25.0,
-            bold: true,
-            rgba: [1, 2, 3, 4],
-            name: "house.fill".into(),
-        }],
-    };
-    let bytes = list.encode();
-    assert_eq!(DisplayList::parse(&bytes).expect("parse"), list);
 }
 
 #[test]

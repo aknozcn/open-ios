@@ -1,24 +1,28 @@
 import Foundation
 
 // Controls: Image, Label, Toggle, Picker, Slider, TextField, ProgressView,
-// Link, Menu. Everything is lowered to the basic nodes (text, fills, stacks,
-// buttons). Approximations: Image(systemName:) is a labelled placeholder (SF
-// Symbols are Apple assets, so a note "unsupported-symbol|name" is reported);
-// a Picker in menu style cycles to the next option on tap; a Slider shows its
-// position but cannot be dragged; a TextField shows its text but cannot be
-// edited; a Menu shows only its label.
+// Stepper, Link, Menu. Image(systemName:), Toggle, Slider, ProgressView and
+// Stepper are drawn by the Rust engine (stand-in icons and the look of the
+// controls: see `crates/openios-engine/src/layout/controls.rs`); this file only
+// resolves the views, wraps the controls in buttons and updates the bindings.
+// Approximations: the symbols are look-alikes, never SF Symbols; a Picker in
+// menu style cycles to the next option on tap; a TextField shows its text but
+// cannot be edited; a Menu shows only its label.
 
-private func _oiMuted(_ env: _Env, _ alpha: Float = 0.25) -> RGBA {
-    var c = env.color
-    c.a = UInt8(Float(c.a) * alpha)
-    return env.tinted(c)
+/// `.symbolRenderingMode`.
+public struct SymbolRenderingMode {
+    let raw: UInt8
+    public static let monochrome = SymbolRenderingMode(raw: 0)
+    public static let hierarchical = SymbolRenderingMode(raw: 1)
+    public static let palette = SymbolRenderingMode(raw: 2)
+    public static let multicolor = SymbolRenderingMode(raw: 3)
 }
 
-/// A rounded square with `letter` inside, `side` points wide.
 public struct Image: View, _Primitive {
     enum Source { case symbol(String), asset(String) }
     let source: Source
     var isResizable = false
+    var mode: SymbolRenderingMode?
     public init(systemName: String) { source = .symbol(systemName) }
     public init(_ name: String, bundle: Bundle? = nil) { source = .asset(name) }
     public init(_ name: String, variableValue: Double?, bundle: Bundle? = nil) { source = .asset(name) }
@@ -33,15 +37,27 @@ public struct Image: View, _Primitive {
         return copy
     }
     public func resizable(capInsets: EdgeInsets, resizingMode: Any? = nil) -> Image { resizable() }
+    public func symbolRenderingMode(_ mode: SymbolRenderingMode?) -> Image {
+        var copy = self
+        copy.mode = mode
+        return copy
+    }
     func _nodes(_ env: _Env) -> [Node] {
-        // Symbols and bitmaps are not available: a visible placeholder, as in `openios preview`.
         switch source {
-        case .symbol(let name): _OIContext.note("unsupported-symbol", name)
-        case .asset(let name): _OIContext.note("unsupported-image", name)
+        case .symbol(let name):
+            // The engine draws a look-alike icon; a name it does not know becomes a
+            // placeholder and a diagnostic there.
+            let mode = mode?.raw ?? env.symbolMode
+            return [Node(.symbol(
+                name: name, size: env.size, weight: env.weight, color: env.tinted(env.color), mode: mode,
+                resizable: isResizable))]
+        case .asset(let name):
+            // Bitmaps are not available: a visible placeholder, as in `openios preview`.
+            _OIContext.note("unsupported-image", name)
+            let node = Node(.fill(RGBA(r: 0, g: 0, b: 0, a: 0), radius: 0))
+            node.placeholder = "Image"
+            return [node]
         }
-        let node = Node(.fill(RGBA(r: 0, g: 0, b: 0, a: 0), radius: 0))
-        node.placeholder = "Image"
-        return [node]
     }
 }
 
@@ -93,12 +109,7 @@ public struct Toggle<Label: View>: View, _Primitive {
     public var body: Never { fatalError() }
     func _nodes(_ env: _Env) -> [Node] {
         let on = isOn.wrappedValue
-        let track = on ? env.tintColor : RGBA(r: 120, g: 120, b: 128, a: 80)
-        let knob = Node(.fill(RGBA.white, radius: -1))
-        let knobBox = Node(.frame(w: 27, h: 27, maxW: nil, maxH: nil, ax: 0.5, ay: 0.5), [knob])
-        let pad = Node(.padding(top: 2, left: 2, bottom: 2, right: 2), [knobBox])
-        let aligned = Node(.frame(w: 51, h: 31, maxW: nil, maxH: nil, ax: on ? 1 : 0, ay: 0.5), [pad])
-        let sw = Node(.layer(back: true), [aligned, Node(.fill(env.tinted(track), radius: -1))])
+        let sw = Node(.toggleSwitch(on: on, tint: env.tint.map { env.tinted($0) }))
         let switchButton = Node(.button, [sw], action: env.enabled ? { isOn.wrappedValue.toggle() } : {})
         var parts = env.iconOnly ? [] : _oiResolve(label, env)
         if env.hideLabels { parts = [] }
@@ -192,20 +203,26 @@ extension Picker where Label == Text {
 public struct Slider<Label: View, ValueLabel: View>: View, _Primitive {
     let value: Binding<Double>
     let range: ClosedRange<Double>
+    let step: Double?
     public typealias Body = Never
     public var body: Never { fatalError() }
     func _nodes(_ env: _Env) -> [Node] {
-        let span = max(range.upperBound - range.lowerBound, .leastNonzeroMagnitude)
-        let frac = Float(max(0, min(1, (value.wrappedValue - range.lowerBound) / span)))
-        let track = Node(.frame(w: nil, h: 4, maxW: .infinity, maxH: nil, ax: 0.5, ay: 0.5),
-                         [Node(.fill(env.tinted(RGBA(r: 120, g: 120, b: 128, a: 80)), radius: -1))])
-        let done = Node(.frame(w: 220 * frac, h: 4, maxW: nil, maxH: nil, ax: 0.5, ay: 0.5),
-                        [Node(.fill(env.tinted(env.tintColor), radius: -1))])
-        let line = Node(.frame(w: nil, h: nil, maxW: .infinity, maxH: nil, ax: 0, ay: 0.5), [done])
-        let knob = Node(.frame(w: 28, h: 28, maxW: nil, maxH: nil, ax: 0.5, ay: 0.5),
-                        [Node(.fill(RGBA.white, radius: -1))])
-        _OIContext.note("slider", "shown but not draggable")
-        return [Node(.layer(back: true), [Node(.stack(vertical: false, spacing: 0, cross: 0.5), [knob, line]), track])]
+        let low = range.lowerBound
+        let span = max(range.upperBound - low, .leastNonzeroMagnitude)
+        let fraction = Float(max(0, min(1, (value.wrappedValue - low) / span)))
+        let slider = Node(.slider(fraction: fraction, tint: env.tint.map { env.tinted($0) }))
+        let button = Node(.button, [slider])
+        if env.enabled {
+            let (step, binding) = (step, value)
+            let upper = range.upperBound
+            // The pointer's position along the track, 0 to 1.
+            button.drag = { f in
+                var v = low + Double(f) * span
+                if let step, step > 0 { v = low + ((v - low) / step).rounded() * step }
+                binding.wrappedValue = max(low, min(upper, v))
+            }
+        }
+        return [button]
     }
 }
 
@@ -215,12 +232,14 @@ extension Slider where Label == EmptyView, ValueLabel == EmptyView {
     ) where V.Stride: BinaryFloatingPoint {
         self.value = Binding(get: { Double(value.wrappedValue) }, set: { value.wrappedValue = V($0) })
         range = Double(bounds.lowerBound)...Double(bounds.upperBound)
+        step = nil
     }
     public init<V: BinaryFloatingPoint>(
         value: Binding<V>, in bounds: ClosedRange<V>, step: V.Stride, onEditingChanged: @escaping (Bool) -> Void = { _ in }
     ) where V.Stride: BinaryFloatingPoint {
         self.value = Binding(get: { Double(value.wrappedValue) }, set: { value.wrappedValue = V($0) })
         range = Double(bounds.lowerBound)...Double(bounds.upperBound)
+        self.step = Double(step)
     }
 }
 
@@ -267,19 +286,13 @@ public struct ProgressView<Label: View>: View, _Primitive {
     public typealias Body = Never
     public var body: Never { fatalError() }
     func _nodes(_ env: _Env) -> [Node] {
-        if let fraction {
-            let f = Float(max(0, min(1, fraction)))
-            let track = Node(.frame(w: nil, h: 4, maxW: .infinity, maxH: nil, ax: 0.5, ay: 0.5),
-                             [Node(.fill(env.tinted(RGBA(r: 120, g: 120, b: 128, a: 60)), radius: -1))])
-            let done = Node(.frame(w: 200 * f, h: 4, maxW: nil, maxH: nil, ax: 0.5, ay: 0.5),
-                            [Node(.fill(env.tinted(env.tintColor), radius: -1))])
-            let line = Node(.frame(w: nil, h: nil, maxW: .infinity, maxH: nil, ax: 0, ay: 0.5), [done])
-            return [Node(.layer(back: true), [line, track])]
-        }
-        _OIContext.note("progress", "spinner drawn as a placeholder dot")
-        let dot = Node(.frame(w: 18, h: 18, maxW: nil, maxH: nil, ax: 0.5, ay: 0.5),
-                       [Node(.fill(_oiMuted(env, 0.4), radius: -1))])
-        return [dot]
+        let shown = fraction.map { Float(max(0, min(1, $0))) }
+        let bar = Node(.progress(fraction: shown, tint: env.tint.map { env.tinted($0) }))
+        guard let label else { return [bar] }
+        let title = _oiResolve(label, env)
+        // A bar has its title above it at the leading edge; a spinner has it below.
+        if shown != nil { return [Node(.stack(vertical: true, spacing: nil, cross: 0), title + [bar])] }
+        return [Node(.stack(vertical: true, spacing: nil, cross: 0.5), [bar] + title)]
     }
 }
 
@@ -288,6 +301,80 @@ extension ProgressView where Label == EmptyView {
     public init<V: BinaryFloatingPoint>(value: V?, total: V = 1) {
         label = nil
         fraction = value.map { Double($0) / max(Double(total), .leastNonzeroMagnitude) }
+    }
+}
+
+extension ProgressView where Label == Text {
+    public init(_ title: LocalizedStringKey) { label = Text(title); fraction = nil }
+    public init<S: StringProtocol>(_ title: S) { label = Text(title); fraction = nil }
+    public init<V: BinaryFloatingPoint>(_ title: LocalizedStringKey, value: V?, total: V = 1) {
+        label = Text(title)
+        fraction = value.map { Double($0) / max(Double(total), .leastNonzeroMagnitude) }
+    }
+    public init<S: StringProtocol, V: BinaryFloatingPoint>(_ title: S, value: V?, total: V = 1) {
+        label = Text(title)
+        fraction = value.map { Double($0) / max(Double(total), .leastNonzeroMagnitude) }
+    }
+}
+
+/// A title, then the pill with a minus and a plus; the engine draws the pill and
+/// each half is a button.
+public struct Stepper<Label: View>: View, _Primitive {
+    let label: Label
+    let increment: () -> Void
+    let decrement: () -> Void
+    public typealias Body = Never
+    public var body: Never { fatalError() }
+    public init<V: Strideable>(
+        value: Binding<V>, in bounds: ClosedRange<V>, step: V.Stride = 1,
+        onEditingChanged: @escaping (Bool) -> Void = { _ in }, @ViewBuilder label: () -> Label
+    ) where V.Stride: SignedNumeric {
+        self.label = label()
+        increment = { value.wrappedValue = min(bounds.upperBound, value.wrappedValue.advanced(by: step)) }
+        decrement = { value.wrappedValue = max(bounds.lowerBound, value.wrappedValue.advanced(by: -step)) }
+    }
+    public init<V: Strideable>(
+        value: Binding<V>, step: V.Stride = 1, onEditingChanged: @escaping (Bool) -> Void = { _ in },
+        @ViewBuilder label: () -> Label
+    ) where V.Stride: SignedNumeric {
+        self.label = label()
+        increment = { value.wrappedValue = value.wrappedValue.advanced(by: step) }
+        decrement = { value.wrappedValue = value.wrappedValue.advanced(by: -step) }
+    }
+    func _nodes(_ env: _Env) -> [Node] {
+        func area(_ action: @escaping () -> Void) -> Node {
+            Node(.button, [Node(.fill(RGBA(r: 0, g: 0, b: 0, a: 0), radius: 0))], action: env.enabled ? action : {})
+        }
+        let halves = Node(.stack(vertical: false, spacing: 0, cross: 0.5), [area(decrement), area(increment)])
+        let pill = Node(.layer(back: false), [Node(.stepper(color: env.tinted(env.color))), halves])
+        let parts = env.iconOnly || env.hideLabels ? [] : _oiResolve(label, env)
+        return [Node(.stack(vertical: false, spacing: 8, cross: 0.5), parts + [Node(.spacer), pill])]
+    }
+}
+
+extension Stepper where Label == Text {
+    public init<V: Strideable>(
+        _ title: LocalizedStringKey, value: Binding<V>, in bounds: ClosedRange<V>, step: V.Stride = 1,
+        onEditingChanged: @escaping (Bool) -> Void = { _ in }
+    ) where V.Stride: SignedNumeric {
+        self.init(value: value, in: bounds, step: step, onEditingChanged: onEditingChanged) { Text(title) }
+    }
+    public init<S: StringProtocol, V: Strideable>(
+        _ title: S, value: Binding<V>, in bounds: ClosedRange<V>, step: V.Stride = 1,
+        onEditingChanged: @escaping (Bool) -> Void = { _ in }
+    ) where V.Stride: SignedNumeric {
+        self.init(value: value, in: bounds, step: step, onEditingChanged: onEditingChanged) { Text(title) }
+    }
+    public init<V: Strideable>(
+        _ title: LocalizedStringKey, value: Binding<V>, step: V.Stride = 1,
+        onEditingChanged: @escaping (Bool) -> Void = { _ in }
+    ) where V.Stride: SignedNumeric {
+        self.init(value: value, step: step, onEditingChanged: onEditingChanged) { Text(title) }
+    }
+    public init<S: StringProtocol, V: Strideable>(
+        _ title: S, value: Binding<V>, step: V.Stride = 1, onEditingChanged: @escaping (Bool) -> Void = { _ in }
+    ) where V.Stride: SignedNumeric {
+        self.init(value: value, step: step, onEditingChanged: onEditingChanged) { Text(title) }
     }
 }
 
@@ -351,6 +438,13 @@ extension Menu where Label == Text {
 }
 
 extension View {
+    public func symbolRenderingMode(_ mode: SymbolRenderingMode?) -> some View {
+        _Modified(content: self, apply: { env in
+            var env = env
+            env.symbolMode = mode?.raw ?? 0
+            return env
+        }, wrap: nil)
+    }
     public func pickerStyle<S: PickerStyle>(_ style: S) -> some View {
         _Modified(content: self, apply: { env in
             var env = env

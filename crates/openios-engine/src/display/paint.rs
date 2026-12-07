@@ -3,6 +3,7 @@
 use super::{DisplayList, Op, Shape};
 use crate::compose::{self, Compositor, Frame};
 use crate::device::DeviceInfo;
+use crate::icons;
 use crate::layout::{Content, Deco, LayoutNode, Rect};
 use crate::render::status_bar;
 use crate::scene::ShapeKind;
@@ -138,6 +139,13 @@ fn walk(node: &LayoutNode, ops: &mut Vec<Op>) {
         Content::Text { block, color } => {
             ops.extend(text_op(block, (frame.x, frame.y), *color));
         }
+        Content::Symbol { .. }
+        | Content::Switch { .. }
+        | Content::Slider { .. }
+        | Content::Progress { .. }
+        | Content::Stepper { .. } => {
+            super::controls::push(&node.content, frame, ops);
+        }
         Content::Placeholder { label } => {
             ops.push(Op::DashedBorder {
                 rect: rect(frame),
@@ -184,12 +192,21 @@ fn deco_op(deco: &Deco, ops: &mut Vec<Op>) {
             origin,
             size,
             color,
-        } => ops.push(Op::Icon {
-            origin: *origin,
-            size: *size,
-            bold: *bold,
-            rgba: rgba(*color),
-            name: name.clone(),
-        }),
+        } => {
+            let weight = if *bold {
+                icons::Weight::Bold
+            } else {
+                icons::Weight::Regular
+            };
+            // A name without a stand-in draws nothing.
+            if let Some(path) = icons::lookup(name, weight)
+                .and_then(|icon| icon.to_path_at(origin.0, origin.1, *size))
+            {
+                ops.push(Op::FillPath {
+                    path,
+                    rgba: rgba(*color),
+                });
+            }
+        }
     }
 }
