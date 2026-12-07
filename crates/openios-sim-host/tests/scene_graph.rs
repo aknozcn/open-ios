@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 
+/// Tests of the `scroll` fixture share its output folder: one at a time.
+static SCROLL: Mutex<()> = Mutex::new(());
+
 /// Serializes the runtime build; the module libraries are then copied per test.
 static RUNTIME: Mutex<Option<PathBuf>> = Mutex::new(None);
 
@@ -284,6 +287,7 @@ fn offsets(stdout: &str) -> Vec<(f32, f32)> {
 
 #[test]
 fn scroll_offset_is_engine_state_that_survives_updates() {
+    let _only = SCROLL.lock().unwrap_or_else(|e| e.into_inner());
     // Wheel down 200 pt, tap the button (a state update), wheel far past the
     // end, then tap where the button was: it is scrolled out of the view.
     let Some(out) = run(
@@ -502,4 +506,105 @@ fn controls_react_to_taps_and_drags_and_the_engine_draws_them() {
         .iter()
         .any(|row| row[0] == "symbol" && row[5] == "house"));
     assert!(out.contains("NOTE|layout|warning[OI3060]"), "{out}");
+}
+
+/// The `TICK|clock_ms|active` lines of the `tick:ms` script step, in order.
+fn ticks(stdout: &str) -> Vec<(u64, u32)> {
+    stdout
+        .lines()
+        .filter_map(|l| l.strip_prefix("TICK|"))
+        .map(|l| {
+            let (clock, active) = l.split_once('|').expect("two fields");
+            (clock.parse().expect("ms"), active.parse().expect("flag"))
+        })
+        .collect()
+}
+
+fn close(seen: f32, want: f32, eps: f32) {
+    assert!(
+        (seen - want).abs() <= eps,
+        "{seen} is not within {eps} of {want}"
+    );
+}
+
+#[test]
+fn scroll_inertia_runs_on_the_script_clock_without_the_app() {
+    let _only = SCROLL.lock().unwrap_or_else(|e| e.into_inner());
+    // Press at y 600, move up 100 pt in 100 ms (1 pt/ms) and let go: the content
+    // follows (offset 84 at the release: the drag claims after 16 pt and tracks
+    // from there), then a fling: 84 + 90.63 at +100 ms, 84 + 315.93 at +500 ms,
+    // at rest (on a device pixel) after 2.3 s. The ticks move a clock the script
+    // owns; the button under the press is not tapped.
+    let Some(out) = run(
+        "scroll",
+        "swipe:200,600,200,500,100;offset:0;tick:100;offset:0;tick:400;offset:0;tick:3000;offset:0;wait:50",
+    ) else {
+        return;
+    };
+    let seen = offsets(&out);
+    assert_eq!(seen.len(), 4, "{out}");
+    close(seen[0].1, 84.0, 0.01);
+    close(seen[1].1, 84.0 + 90.63, 0.05);
+    close(seen[2].1, 84.0 + 315.93, 0.05);
+    close(seen[3].1, 84.0 + 494.5, 0.2);
+    assert!(seen.iter().all(|o| o.0 == 0.0));
+    assert_eq!(
+        ticks(&out),
+        vec![(200, 1), (600, 1), (3600, 0)],
+        "motion is active until it settles: {out}"
+    );
+    // No Swift call per frame: the swipe causes the one update that follows a
+    // pointer event, the ticks cause none, and nothing was committed again.
+    assert_eq!(frames(&out).len(), 2, "{out}");
+    assert!(has(&last(&out), "Count: 0"), "the press was no tap: {out}");
+    assert_eq!(ops(&out).iter().filter(|n| **n > 0).count(), 1, "{out}");
+}
+
+#[test]
+fn dragging_past_the_top_rubber_bands_and_springs_back() {
+    let _only = SCROLL.lock().unwrap_or_else(|e| e.into_inner());
+    // Press at y 300, pull down 200 pt in 100 ms, hold 300 ms (no fling), let go.
+    // The view shows 168 pt of pull (from the claim) as a rubber band (a
+    // negative offset, -82.37 for a 759 pt view) and returns to 0 by itself.
+    let Some(out) = run(
+        "scroll",
+        "swipe:200,300,200,500,100,300;offset:0;tick:100;offset:0;tick:2000;offset:0;wait:50",
+    ) else {
+        return;
+    };
+    let seen = offsets(&out);
+    assert_eq!(seen.len(), 3, "{out}");
+    close(seen[0].1, -82.37, 0.05);
+    assert!(seen[1].1 > seen[0].1 && seen[1].1 < 0.0, "{seen:?}");
+    assert_eq!(seen[2], (0.0, 0.0), "{out}");
+    assert_eq!(ticks(&out), vec![(500, 1), (2500, 0)], "{out}");
+}
+
+#[test]
+fn the_picture_at_a_fixed_tick_is_the_same_every_run() {
+    let _only = SCROLL.lock().unwrap_or_else(|e| e.into_inner());
+    // Fixed ticks give fixed pixels, and a fling in progress differs from the
+    // picture at rest.
+    let script = |tick: u32| format!("swipe:200,600,200,500,100;tick:{tick};shot:{{shot}};wait:50");
+    let shot_path = |name: &str| {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        profile_dir(&root)
+            .parent()
+            .expect("target")
+            .join("sim-scene-graph")
+            .join(name)
+            .join("shot.png")
+    };
+    let mut pictures = Vec::new();
+    for tick in [150, 150, 3000] {
+        let Some(_) = run("scroll", &script(tick)) else {
+            return;
+        };
+        pictures.push(std::fs::read(shot_path("scroll")).expect("shot.png"));
+    }
+    assert_eq!(pictures[0], pictures[1], "same tick, same pixels");
+    assert_ne!(
+        pictures[0], pictures[2],
+        "a fling in progress is not at rest"
+    );
 }

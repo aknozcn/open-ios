@@ -13,6 +13,7 @@ pub mod link;
 pub mod live;
 mod scene_abi;
 mod shared;
+pub mod surface;
 mod text;
 #[cfg(windows)]
 mod window;
@@ -28,14 +29,16 @@ use openios_engine::Device;
 
 pub use link::{AppLink, HostLink, LinkEvent, Listener, StateCounts, ENV_PIPE, ENV_TOKEN};
 pub use live::{Banner, BannerKind, LiveWindow};
+pub use openios_engine::compose::{Phase as ScrollInput, Routed, ScrollReport};
 pub use openios_engine::display::{rasterize, DisplayList, DisplayListError, Op};
 /// The messages of the pipe (they live in the engine, so a headless host can
 /// loop them back in-process).
 pub use openios_engine::pipe;
 pub use shared::{
     EventFn, WindowOptions, EVENT_CANCEL, EVENT_CLOSE, EVENT_DOWN, EVENT_MOVE, EVENT_SAVE_STATE,
-    EVENT_SCROLL, EVENT_TEXT, EVENT_UP,
+    EVENT_SCROLL, EVENT_SCROLL_PIXELS, EVENT_TEXT, EVENT_UP,
 };
+pub use surface::Surface;
 pub use text::{Shaped, TextEngine};
 
 use shared::Shared;
@@ -117,6 +120,15 @@ fn start_piped(host: &OiHost, callback: EventFn, ctx: *mut c_void) -> Option<i32
                 };
                 callback(kind, x, y, ctx.0);
             }
+            // The window process scrolls by itself; this only mirrors the
+            // offset so hit tests see what is on screen. No Swift code runs.
+            HostMsg::ScrollChanged {
+                region,
+                key_hash,
+                x,
+                y,
+                ..
+            } => scene_abi::apply_scroll_report(host, region, key_hash, x, y),
             HostMsg::Text(text) => {
                 if let Ok(mut queue) = host.typed.lock() {
                     queue.push(text);

@@ -14,6 +14,9 @@ enum _OIRuntime {
     nonisolated(unsafe) static var pressed: UInt64?
     /// Where the pointer was when the wheel turned (the window sends it first).
     nonisolated(unsafe) static var pointer: (x: Float, y: Float) = (0, 0)
+    /// The headless script's clock for scroll motion (microseconds); only the
+    /// script moves it, so a run is the same every time.
+    nonisolated(unsafe) static var scriptClock: UInt64 = 0
     nonisolated(unsafe) static var windowed = false
     /// Windowed or headless: state changes schedule an update.
     nonisolated(unsafe) static var live = false
@@ -80,7 +83,7 @@ enum _OIRuntime {
         case 3:
             pointer = (x, y)
             drag(x)
-        case 4: wheel(x, y)
+        case 4, 5: wheel(x, y)
         case 9: exit(0)
         case 20:
             // The live loop is about to replace this process: keep the state. This
@@ -285,6 +288,28 @@ enum _OIRuntime {
                 if let i = Int(parts[1]), i < buttons.count {
                     if let f = frame(of: buttons[i]) { tap(f.x + f.w / 2, f.y + f.h / 2) }
                 }
+            case "swipe":
+                // "swipe:x0,y0,x1,y1,ms[,hold_ms]": press at the first point, move to the
+                // second in 16 ms steps over `ms`, hold still for `hold_ms`, release. The
+                // compositor decides whether it is a scroll (then it flings, springs back);
+                // time moves on with the gesture, not afterwards (see `tick`).
+                let v = parts[1].split(separator: ",").compactMap { Float($0) }
+                if v.count >= 5 { swipe(v[0], v[1], v[2], v[3], UInt64(max(v[4], 1)), UInt64(max(v.count > 5 ? v[5] : 0, 0))) }
+            case "swheel":
+                // "swheel:x,y,dx,dy[,pixels]": an eased wheel turn at the script clock.
+                let v = parts[1].split(separator: ",").compactMap { Float($0) }
+                if v.count >= 4 {
+                    _ = oi_scene_wheel(host, v[0], v[1], v[2], v[3], v.count > 4 && v[4] != 0 ? 1 : 0, scriptClock)
+                    _ = oi_scene_render(host)
+                }
+            case "tick":
+                // "tick:ms": the script clock moves on by `ms`, scroll motion follows, and
+                // the result is drawn. Prints TICK|clock_ms|active (1 while something moves).
+                let ms = UInt64(max(Double(parts[1]) ?? 0, 0))
+                scriptClock += ms * 1000
+                let active = oi_scene_advance(host, scriptClock)
+                _ = oi_scene_render(host)
+                print("TICK|\(scriptClock / 1000)|\(active)")
             case "wheel":
                 // "wheel:x,y,dx,dy": a wheel turn at the point, as the window sends it.
                 let v = parts[1].split(separator: ",").compactMap { Float($0) }
@@ -324,6 +349,31 @@ enum _OIRuntime {
         var raster: UInt64 = 0, present: UInt64 = 0
         oi_host_stats(host, &raster, &present)
         print("STATS raster_us=\(raster) present_us=\(present)")
+    }
+
+    /// A pointer gesture through the compositor, as the window process routes it.
+    @MainActor static func swipe(_ x0: Float, _ y0: Float, _ x1: Float, _ y1: Float, _ ms: UInt64, _ hold: UInt64) {
+        func send(_ kind: UInt32, _ x: Float, _ y: Float) {
+            let result = oi_scene_pointer(host, kind, x, y, scriptClock)
+            switch result {
+            case 0: handle(kind, x, y)
+            case 1: handle(22, x, y)
+            default: break
+            }
+            _ = oi_scene_render(host)
+        }
+        send(1, x0, y0)
+        var spent: UInt64 = 0
+        while spent < ms {
+            let step = min(16, ms - spent)
+            spent += step
+            scriptClock += step * 1000
+            let f = Float(spent) / Float(ms)
+            send(3, x0 + (x1 - x0) * f, y0 + (y1 - y0) * f)
+        }
+        scriptClock += hold * 1000
+        send(2, x1, y1)
+        update()
     }
 
     @MainActor static func tap(_ x: Float, _ y: Float) {

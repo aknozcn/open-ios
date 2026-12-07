@@ -10,7 +10,9 @@ typedef struct OiDevice {
   float width_pt, height_pt, scale, safe_top, safe_bottom;
 } OiDevice;
 
-/* kind: 1 = pointer down, 2 = pointer up, 3 = pointer move, 9 = close requested.
+/* kind: 1 = pointer down, 2 = pointer up, 3 = pointer move, 4 = wheel notches (x, y are the
+ * distance in points), 5 = touchpad scroll (same, 1:1), 9 = close requested,
+ * 22 = the window took the press back (it became a scroll).
  * Only when this app was started by `openios live` (oi_host_piped): 20 = write the
  * state snapshot and exit, 21 = typed text is waiting (oi_host_take_text).
  * Runs on the window thread (or the pipe reader thread). */
@@ -59,6 +61,17 @@ size_t oi_scene_dump(OiHost *host, uint8_t *buf, size_t cap);
 uint64_t oi_scene_input(OiHost *host, uint32_t kind, float x, float y, float dx, float dy);
 int32_t oi_scene_scroll_to(OiHost *host, uint64_t id, float x, float y);
 int32_t oi_scene_scroll_offset(OiHost *host, uint64_t id, float *out);
+/* Scroll motion (inertia, rubber band, eased wheel). The host has no clock: every call
+ * names a time t_us in microseconds on the caller's clock, and the motion is a closed-form
+ * function of it (same result for any number of oi_scene_advance calls). Render afterwards.
+ * oi_scene_pointer: phase 1 down, 2 up, 3 move, 4 cancel; returns 0 = the app gets the
+ * event, 1 = this event made the gesture a scroll (cancel the press in the app, do not
+ * pass the event), 2 = consumed, negative on error. oi_scene_wheel: like OI_INPUT_WHEEL,
+ * eased over 120 ms when pixels is 0 (notches), applied at once when 1 (touchpad).
+ * oi_scene_advance: 1 while something still moves, else 0. */
+int32_t oi_scene_pointer(OiHost *host, uint32_t phase, float x, float y, uint64_t t_us);
+uint64_t oi_scene_wheel(OiHost *host, float x, float y, float dx, float dy, uint32_t pixels, uint64_t t_us);
+int32_t oi_scene_advance(OiHost *host, uint64_t t_us);
 
 /* GeometryReader and custom Layout (crates/openios-sim-host/src/layout_abi.rs).
  * A GeometryReader's content depends on its size: after oi_scene_render, call

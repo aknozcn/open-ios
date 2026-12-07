@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use crate::shared::{
     parse_pos, EventFn, Shared, WindowOptions, EVENT_CLOSE, EVENT_DOWN, EVENT_MOVE, EVENT_SCROLL,
-    EVENT_UP, SCROLL_LINE_POINTS,
+    EVENT_SCROLL_PIXELS, EVENT_UP, SCROLL_LINE_POINTS,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
@@ -188,16 +188,20 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::MouseWheel { delta, .. } => {
                 // The content moves with the fingers: a wheel turned towards
                 // the user (negative `y`) shows later content.
-                let (dx, dy) = match delta {
-                    MouseScrollDelta::LineDelta(x, y) => {
-                        (-x * SCROLL_LINE_POINTS, -y * SCROLL_LINE_POINTS)
-                    }
-                    MouseScrollDelta::PixelDelta(p) => {
-                        (-(p.x as f32) / self.scale, -(p.y as f32) / self.scale)
-                    }
+                let (kind, dx, dy) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => (
+                        EVENT_SCROLL,
+                        -x * SCROLL_LINE_POINTS,
+                        -y * SCROLL_LINE_POINTS,
+                    ),
+                    MouseScrollDelta::PixelDelta(p) => (
+                        EVENT_SCROLL_PIXELS,
+                        -(p.x as f32) / self.scale,
+                        -(p.y as f32) / self.scale,
+                    ),
                 };
                 self.emit(EVENT_MOVE);
-                (self.callback)(EVENT_SCROLL, dx, dy, self.ctx.0);
+                (self.callback)(kind, dx, dy, self.ctx.0);
             }
             WindowEvent::MouseInput {
                 state,

@@ -411,6 +411,18 @@ impl AppLink {
         )))
     }
 
+    /// Sends a display list that still has its scroll regions, with the
+    /// `SCRL` bytes that describe them: the window process scrolls it.
+    pub fn send_scroll_frame(&self, list: Vec<u8>, scroll: Vec<u8>) -> bool {
+        let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
+        self.send(&AppMsg::Frame(Frame::with_scroll(
+            seq,
+            self.frame_time(),
+            list,
+            scroll,
+        )))
+    }
+
     /// Reports one more input message as handled.
     pub fn ack_input(&self) -> bool {
         if let Some(time) = self.pending.lock().ok().and_then(|mut q| q.pop_front()) {
