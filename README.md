@@ -5,172 +5,329 @@
   </picture>
 </h1>
 
-A Windows-first toolkit, written in Rust, for previewing a documented subset of SwiftUI without a Mac.
+<p align="center"><b>Build, run and install iPhone apps from Windows. No Mac required.</b></p>
 
-**Preview output is an approximation. It is not real iOS** and may differ from what a device or the
-Apple simulator shows.
+<p align="center">
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
+  <img alt="Platform: Windows" src="https://img.shields.io/badge/platform-Windows-0078D4.svg">
+  <img alt="Status: experimental" src="https://img.shields.io/badge/status-experimental-orange.svg">
+</p>
 
-**Early project:** `openios preview` renders `Text` literals (text styles,
-`.system(size:weight:)`, `.fontWeight`, `.bold`, wrapping, `.multilineTextAlignment`,
-`.lineLimit`), `Button` (default style; actions are never run), `Divider`, `VStack`, `HStack`,
-`ZStack`, `Spacer`, `Rectangle`, `RoundedRectangle`, `Circle`, `Capsule` and colors, with
-`.padding`, `.frame`, `.background`, `.overlay`, `.fill`, `.foregroundColor`/`.foregroundStyle`,
-`.tint`, `.cornerRadius`, `.clipShape`, `.opacity` and `.offset`. `@State` properties with a literal
-value are treated as constants. A status bar is drawn for both devices (`--device iphone-16`, the
-default, or `iphone-se`). Text uses the bundled Inter font (regular, medium, semibold and bold).
-Other views are drawn as dashed placeholders and other modifiers are ignored, each with a diagnostic
-([codes](crates/openios-preview/src/diag.rs)).
+OpeniOS is a command-line toolkit written in Rust. On native Windows it compiles SwiftUI apps
+(single files, SwiftPM packages or Xcode projects) for iPhone, signs them with your own Apple
+developer account and installs them on a USB-connected iPhone. Its simulator runs your app in a
+window on the PC and rebuilds it on every save, and AI agents can see and drive it over MCP.
 
-## Preview command
+> [!WARNING]
+> Early, experimental software. Building, signing and installing have been verified end to end on
+> Windows 10 with a real iPhone (iOS 27), but they cover only part of what Xcode does. The simulator
+> is an approximation: it is not real iOS and does not look exactly like a device. Read
+> [Compatibility](#compatibility) before relying on it.
 
+OpeniOS ships no Apple software. You provide Apple's SDK yourself, from your own copy of Xcode.
+
+## Contents
+
+- [Features](#features)
+- [Simulator](#simulator)
+- [Compatibility](#compatibility)
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Quick start](#quick-start)
+- [Command reference](#command-reference)
+- [Security and privacy](#security-and-privacy)
+- [Architecture](#architecture)
+- [Contributing](#contributing)
+- [License](#license)
+
+## Features
+
+| Command | What it does |
+|---|---|
+| `openios build` | Compiles SwiftUI sources, a SwiftPM package or an Xcode project into an iPhone arm64 executable, `.app` or `.ipa`. |
+| `openios run` | Builds, signs, installs and starts an app on a USB-connected iPhone in one step. |
+| `openios sign` | Signs an app with an Apple development certificate, creating or reusing the certificate, App ID and provisioning profile through the App Store Connect API. |
+| `openios install` | Installs a signed `.ipa` on a USB-connected iPhone. |
+| `openios devices` | Lists connected iPhones (read-only). |
+| `openios live` | Opens a window that follows a project folder: an instant preview on every save and, with `--run`, the real app running in the simulator. |
+| `openios preview` | Renders a SwiftUI file to an **approximate** PNG, with an optional layout dump and watch mode. |
+| `openios mcp` | Runs a stdio MCP server so AI agents can render previews and read a running simulator session. |
+| `openios doctor` | Checks the local installation. |
+
+Highlights:
+
+- **Native Windows.** No WSL, no virtual machine, no cloud Mac.
+- **Real Xcode projects.** Reads `.xcodeproj` files directly: targets, configurations, build
+  settings, `Info.plist` variables, string catalogs and asset catalogs.
+- **SwiftData on Windows.** Apple's SwiftData macro plugin exists only for macOS; OpeniOS ships its
+  own compiler plugin (`@Model`, `@Relationship`, `@Attribute`, `@Transient`, `@Query`).
+- **Third-party packages.** SwiftPM dependencies such as Alamofire and Moya resolve and build.
+- **Your own account.** Signing uses your App Store Connect API key. The key never leaves your
+  machine and is never copied.
+- **Built for AI agents.** JSON output, layout dumps, a control channel and an MCP server let an
+  agent edit code and check the result on its own.
+- **Honest diagnostics.** Anything unsupported is reported with a stable code (`OIxxxx`) and is
+  never dropped silently.
+
+## Simulator
+
+```powershell
+openios live MyApp --run
 ```
-openios preview <file.swift> [-o <out.png>] [--device iphone-16|iphone-se] [--view <Name>]
-                [--json] [--dump-layout <out.json>] [--watch]
+
+`openios live` watches the app's source folder. On every save it first shows an instant preview of
+the changed view, then compiles your unmodified app for Windows against OpeniOS's own
+SwiftUI-compatible runtime and runs it in the window. The app keeps its `@State` across rebuilds,
+so you stay on the screen you were editing.
+
+What works today:
+
+- Common SwiftUI: stacks, lists, forms, `ScrollView`, `NavigationStack`, `TabView`, sheets and
+  alerts, `GeometryReader`, custom `Layout`, and many controls and modifiers.
+- Mouse clicks, wheel and drag scrolling with inertia and rubber banding.
+- SwiftData (`@Model`, `@Query`) over a local stand-in store.
+- Apple frameworks without hardware behind them (camera, microphone, App Store, photo library) are
+  inert stubs that report themselves. A scenario file can change their answers.
+- A control channel (`--control`) for scripts and agents: tap, wheel, swipe, type, layout dump,
+  screenshot.
+
+Not yet: keyboard input into text fields, opening menus, the dark appearance, and exact iOS
+styling. Icons are look-alikes (SF Symbols are Apple assets and are not included), and text uses
+the bundled Inter font. Anything unsupported is drawn as a labelled placeholder with a diagnostic.
+
+## Compatibility
+
+Status of the iPhone build pipeline. ✅ supported · ⚠️ partial · ❌ not yet
+
+| Area | Status | Notes |
+|---|---|---|
+| SwiftUI, UIKit and system frameworks | ✅ | Compiled against your SDK; runs on the device's real frameworks. |
+| Observation (`@Observable`), `#Predicate` | ✅ | |
+| SwiftData (`@Model`, `@Query`, relationships) | ✅ | `#Unique`, `#Index`, `@ModelActor` and transformable attributes are not yet supported. |
+| SwiftUI `@State` | ⚠️ | Rewritten to the property wrapper, because the SwiftUI macro plugin is macOS-only. |
+| `#Preview` | ⚠️ | Removed from build inputs. |
+| SwiftPM packages and remote dependencies | ✅ | Executable products; see [SwiftPM packages](#swiftpm-packages). |
+| Xcode projects (`.xcodeproj`) | ⚠️ | App target, sources, settings, `Info.plist`, resources. Xcode 16 synchronized folders are not yet supported. |
+| String catalogs (`.xcstrings`) and `.strings` | ✅ | Plural variations that start with `%@` are skipped. |
+| Asset catalogs (app icon, images, colors) | ⚠️ | Compiled without `actool`; not yet verified on a device. |
+| Storyboards, XIBs, Core Data models | ❌ | Out of scope: OpeniOS targets SwiftUI apps. |
+| Core ML, Metal | ❌ | |
+| App extensions, widgets, App Clips | ❌ | The main app is built; extensions are reported as skipped. |
+| Objective-C / C sources, binary frameworks | ❌ | |
+| `@Entry`, App Intents, TipKit macros | ❌ | Their Apple plugins are macOS-only. |
+| Development signing and USB install | ✅ | Verified on a real iPhone. |
+| Starting the app from the PC | ⚠️ | `openios run` starts it and can print its output; there is no debugger. |
+| App Store distribution | ❌ | Planned. |
+
+## Requirements
+
+| | Needed for |
+|---|---|
+| Windows 10 (19045+) or 11, x64 | everything |
+| [Rust](https://rustup.rs) stable, MSVC toolchain | building OpeniOS; also provides `rust-lld`, used as the Mach-O linker |
+| [Swift for Windows](https://www.swift.org/install/windows/) 6.x | `build`, `run`, `live --run` |
+| Your own copy of Xcode, unpacked (its `Contents/Developer` folder) | `build`, `run` |
+| A paid Apple Developer Program membership and an App Store Connect API key | `sign`, `run` |
+| Apple Devices (Microsoft Store) or iTunes, opened once | `devices`, `install`, `run` |
+| An iPhone with Developer Mode on | running apps on a device |
+
+OpeniOS does not download Apple software. Obtaining and using Apple's SDK is your responsibility
+under Apple's license terms.
+
+## Installation
+
+```powershell
+git clone https://github.com/aknozcn/open-ios.git
+cd open-ios
+cargo build --release -p openios-cli -p openios-sim-host
+.\target\release\openios.exe doctor
 ```
 
-The exit code is 0 if everything asked for was written (warnings allowed), 1 on failure and 2 on a
-usage error. Without `--json`, diagnostics are printed to stderr:
+Then point OpeniOS at your SDK (or pass `--sdk` to each build):
+
+```powershell
+$env:OPENIOS_SDK = "C:\path\to\Xcode.app\Contents\Developer"
+```
+
+## Quick start
+
+From an Xcode project to an app on your iPhone:
+
+```powershell
+# 1. Once: register your App Store Connect API key (Users and Access > Integrations > App Store Connect API)
+openios signing setup --key-id ABC123XYZ9 --issuer-id <issuer-uuid> --key-path C:\keys\AuthKey_ABC123XYZ9.p8
+
+# 2. Build, sign, install and start (--register-device only the first time Apple sees the phone)
+openios run MyApp.xcodeproj --register-device
+```
+
+To work on the same app in the simulator instead:
+
+```powershell
+openios live MyApp --run
+```
+
+## Command reference
+
+Run `openios <command> --help` for every option. Exit codes: `0` success (warnings allowed), `1`
+failure, `2` usage error. Diagnostics print to stderr as:
 
 ```
 warning[OI2002]: unsupported modifier '.shadow' (ignored)
   --> ContentView.swift:12:9
 ```
 
-- `--json` prints one JSON object on a single line to stdout, and diagnostics only inside it, not on
-  stderr. Usage errors (exit code 2) print no JSON.
-
-  ```
-  {"ok":true,"output":"preview.png","device":{"name":"iphone-16","width_pt":393,"height_pt":852,"scale":3},
-   "view":"ContentView","diagnostics":[],"duration_ms":41}
-  ```
-
-  Each diagnostic has `severity`, `code`, `message`, `file`, `line` and `col`. On failure `ok` is
-  `false` and every key is still present:
-  - `output` is the PNG written by this render, or `null` if none was. It is set if only the layout
-    file could not be written.
-  - `view` is the rendered view, or `null` if nothing was rendered (unreadable file, syntax error,
-    view not found). It is set if only writing an output failed.
-  - `diagnostics` says why. Problems with a whole file (it cannot be read, written or watched) point
-    at line 1, column 1 of that file.
-- `--dump-layout <out.json>` writes `{"device": {...}, "root": node}`, where each node is
-  `{"kind", "frame": {"x", "y", "w", "h"}, "line", "children"}`, in points from the top left of the
-  screen.
-- `--watch` renders once, then again whenever the file is saved, until Ctrl+C. A failed render is
-  reported and leaves the previous PNG in place. With `--json`, each render prints its own line.
-  Status messages go to stderr.
-
-The PNG and the layout file are replaced atomically, so a reader never sees a partial file. An `-o`
-or `--dump-layout` path that names the input file, or the same file for both, is refused with exit
-code 1 before anything is written.
-
-## MCP server
-
-`openios mcp [--root <dir>]` is a stdio MCP server, so that an AI agent can edit SwiftUI and see the
-result. It offers three read-only tools: `preview_diagnostics`, `preview_layout` (frames in points)
-and `preview_render` (a PNG). Each takes `path` (a `.swift` file inside the root, by default the
-current directory) or `source` (inline Swift), and optionally `view` and `device`; `preview_render`
-also takes `scale` (1, 2 by default, or 3). Previews are an approximation, not real iOS.
-
-To use it from Claude Code, build the binary and register its absolute path:
+### build
 
 ```
-cargo build --release -p openios-cli
-claude mcp add openios -- C:\path\to\OpeniOS\target\release\openios.exe mcp --root C:\path\to\project
+openios build <file.swift>... | <package-dir> | <Project.xcodeproj>
+              [-o <out | Name.app | Name.ipa>] [--sdk <Developer dir>] [--bundle-id <id>]
 ```
 
-The server writes no files and refuses UNC and device paths from the client. Sources are limited to 1 MiB and a call to 10 seconds.
+- **Swift files:** one file must declare the `@main` app. Options: `--module-name`, `--min-ios`.
+- **Xcode project:** builds the application target (`--target` if there are several) in the
+  `--configuration` (default `Debug`). Bundle id, version and `Info.plist` come from the project;
+  `--bundle-id` overrides the bundle id.
+- **Output:** a bare executable by default; an `-o` ending in `.app` or `.ipa` writes an unsigned
+  app. `--bundle-id` is required for `.app`/`.ipa` built from sources or packages.
+- Your source files are never modified; rewrites are applied to temporary copies and reported.
 
-## Experimental: iPhone builds on Windows
+#### SwiftPM packages
 
-```
-openios build <file.swift>... [-o <out>] [--sdk <Developer dir>] [--min-ios 17.0]
-              [--module-name <Name>]
-```
+`openios build <package>` uses SwiftPM from your Swift toolchain with a Swift SDK bundle generated
+for your Apple SDK. Options: `--product`, `--release`. `SDKROOT` must name the toolchain's Windows
+SDK (the Swift installer sets it), because manifests are compiled for the host.
 
-Compiles SwiftUI sources into an **unsigned iPhone arm64 Mach-O executable**. It is not an
-installable app: there is no signature, and the output has not been run on a device (see below for
-`.app` and `.ipa` outputs).
+- A copy of the package and SwiftPM's build folder live in `<package>/.build/openios/`.
+- Dependencies are checked out with Git symbolic links disabled and long paths enabled, which some
+  packages need on Windows.
+- Not supported: packages without an executable product, registry dependencies, local path
+  dependencies outside the package folder.
 
-**You supply Apple's SDK yourself.** OpenIOS ships no Apple files and downloads none. Apple's SDK
-license restricts its use on non-Apple hardware; read it and decide whether you may use it.
-
-You need:
-
-- the `Xcode.app/Contents/Developer` folder of your own unpacked copy of Xcode, given with `--sdk`
-  or `OPENIOS_SDK`;
-- a Swift toolchain with `swiftc` on `PATH` (or `OPENIOS_SWIFTC`);
-- a Mach-O linker: the `rust-lld` of your Rust toolchain, found through `rustc` (or `OPENIOS_LLD`).
-
-Apple ships most SwiftUI macro plugins only for macOS. Temporary copies of your sources (never the
-originals) are therefore rewritten, and each rewrite is reported: `@State` becomes an alias of the
-`SwiftUI.State` property wrapper, and top-level `#Preview` blocks are removed. `@Entry`,
-`@Animatable` and SwiftData's `@Model` are not handled and fail to compile. The default output name
-is the module name (`OpenIOSApp`). Exit codes are as for `preview`.
-
-### SwiftPM packages
+### run
 
 ```
-openios build <package-dir | Package.swift> [-o <out>] [--sdk <Developer dir>]
-              [--product <Name>] [--release]
+openios run <sources | package | Project.xcodeproj> [--udid <UDID>] [--register-device]
+            [--no-launch | --follow] [--out <dir>] [--json]
 ```
 
-**Building a package runs its manifest and build plugins, and those of its dependencies,
-unsandboxed on your machine.** Build only packages you trust.
+Builds, signs, installs and starts the app in one step, with the same inputs as `build`. Results go
+to `./openios-run`. `--follow` prints the app's output until it stops; `--json` prints one report.
 
-SwiftPM from the folder of `swiftc` does the build, with `swift` and `llvm-ar` taken from there and
-a Swift SDK bundle that `openios` generates for your Apple SDK. It uses
-`--build-system native`, which SwiftPM has deprecated and may remove. On Windows `SDKROOT` must name
-the toolchain's Windows SDK (the Swift installer sets it), because the manifest is compiled for your
-machine. SwiftPM may also warn that it cannot create a `debug` or `release` symbolic link.
-
-- Your files are not modified. A copy of the package, the SDK bundle and SwiftPM's build folder live
-  in `<package>/.build/openios/`. The same `@State` and `#Preview` rewrites are applied to that copy
-  and to SwiftPM's dependency checkouts there; manifests are never rewritten. A dependency that
-  declares its own attribute named `State` would be rewritten wrongly and fail to compile.
-- SwiftPM fetches remote dependencies over the network. Your `Package.resolved` is used if present;
-  otherwise the one in the copy is kept between builds.
-- `.git`, `.build`, symbolic links and junctions are not copied; skipped links are reported.
-- The output is the executable of the one executable product (`--product` if there are several),
-  named after it unless `-o` says otherwise. Resource `*.bundle` folders are copied next to it.
-- Not supported, with an error: packages without an executable product, local path dependencies
-  outside the package folder (or given as absolute paths), registry dependencies, and `--min-ios` or
-  `--module-name` (the manifest decides).
-
-### Unsigned `.app` and `.ipa`
+### signing setup, sign
 
 ```
-openios build <sources | package> -o <Name.app | Name.ipa> --bundle-id <ID>
-              [--app-version 1.0] [--build-number 1]
+openios signing setup --key-id <id> --issuer-id <uuid> --key-path <AuthKey.p8>
+openios sign <App.app | App.ipa> --bundle-id <id> --udid <UDID> [--register-device] [--out <dir>]
 ```
 
-An `-o` ending in `.app` writes an app folder, one ending in `.ipa` an archive of it. Both are
-**unsigned: they will not install on an iPhone until you sign them, and have never been run on a
-device.** They hold the executable, a generated `Info.plist`, `PkgInfo` and, for a package, its
-resource bundles. The app is declared for iPhone only (`UIDeviceFamily` 1), because iPad support is
-unverified. There is no icon.
+`sign` ensures, through the App Store Connect API, that your account has:
 
-An existing `.app` is replaced only if it is an unchanged earlier output of `openios build`,
-recognized by the `.openios-output` file list inside it; after signing or editing it, remove it
-yourself.
+1. the device (registered only with `--register-device`),
+2. an Apple Development certificate (its private key is generated and kept locally),
+3. the App ID,
+4. a development profile named `OpenIOS Dev <bundle id>`.
 
-### Paths of your machine
+Existing items are reused, so repeated runs create nothing new. Nothing is ever revoked or deleted,
+except an outdated `OpenIOS Dev` profile that OpeniOS itself created. The app is then signed, checked
+by an independent structural verifier and written as `.app` and `.ipa` (default folder
+`openios-signed`).
 
-Every executable `openios build` writes is linked without debug symbols, so it cannot be debugged or
-symbolicated. Remaining paths of your machine (the home, package, source, temporary, SDK and
-toolchain folders, as in `#filePath` or the build-folder fallback of `Bundle.module`) are then
-overwritten in the binary with a neutral text of the same length, and the count is reported. A user
-name that is still part of some path afterwards is reported as a warning. Resource files are your
-content and are copied unchanged; check them yourself.
-
-## Build
+### devices, install
 
 ```
-cargo run -p openios-cli -- doctor
-cargo run -p openios-cli -- preview fixtures/18-login.swift -o preview.png --dump-layout layout.json
-cargo run -p openios-cli -- preview fixtures/18-login.swift --json --watch
+openios devices [--json]
+openios install <App.ipa> [--udid <UDID>]
 ```
+
+Both talk to Apple's USB service (`127.0.0.1:27015` on Windows). They never pair with the phone,
+never uninstall anything and never change Developer Mode. If the phone is locked, untrusted or the
+service is not running, you get one plain message saying what to do.
+
+### live
+
+```
+openios live <project-dir | file.swift> [--run] [--device iphone-16|iphone-se] [--scale 1-3]
+             [--state-dir <dir>] [--no-window] [--control]
+```
+
+Without `--run`, the window shows the instant preview only. On every update `screen.png`,
+`layout.json` and `state.json` are written to the state folder (default `<project>/.openios-live`),
+so a script or agent can read what is on screen. With `--control`, JSON-line commands on stdin
+(`tap`, `wheel`, `swipe`, `type`, `dump`, `screenshot`, `state`, `wait`, `quit`) are answered on
+stdout.
+
+### preview
+
+```
+openios preview <file.swift> [-o out.png] [--device iphone-16|iphone-se] [--view <Name>]
+                [--json] [--dump-layout layout.json] [--watch]
+```
+
+Renders an **approximation** of a SwiftUI view using the bundled Inter font. Unsupported views are
+drawn as dashed placeholders, each with a diagnostic. `--json` prints one result object per render;
+`--dump-layout` writes every view's frame in points; `--watch` re-renders on save. Outputs are
+written atomically.
+
+### mcp
+
+```
+openios mcp [--root <dir>]
+```
+
+A stdio MCP server with four read-only tools: `preview_render`, `preview_layout`,
+`preview_diagnostics` and `live_state` (the state and picture of a running `live` session). To use
+it with Claude Code:
+
+```powershell
+claude mcp add openios -- C:\path\to\openios.exe mcp --root C:\path\to\project
+```
+
+The server writes no files, refuses paths outside the root, UNC and device paths, and limits
+sources to 1 MiB and calls to 10 seconds.
+
+## Security and privacy
+
+- **API key.** `signing setup` stores only the Key ID, the Issuer ID and the *path* to your `.p8`
+  under `%LOCALAPPDATA%\OpenIOS\signing\`. Keys and state inside the current project folder are
+  refused. Tokens and keys are never printed or logged.
+- **Package builds run code.** Building a SwiftPM package runs its manifest and build plugins, and
+  those of its dependencies, unsandboxed. Build only packages you trust.
+- **No host paths in binaries.** Executables are linked without debug symbols, and remaining paths
+  of your machine are overwritten with neutral text of the same length (reported as `OI2013`).
+- **Read-only device access.** See [devices, install](#devices-install).
+- **Local simulator.** The simulator talks to your app over `127.0.0.1` with a one-time token.
+
+## Architecture
+
+| Part | Role |
+|---|---|
+| `crates/openios-cli` | The `openios` binary: commands, build driver, Xcode project reader, packaging, live loop. |
+| `crates/openios-engine` | Shared engine: scene tree, layout, text, rendering, compositor, simulator protocol. |
+| `crates/openios-preview` | Instant preview: tree-sitter parse of SwiftUI into engine scenes. |
+| `crates/openios-sim-host` | The simulator window and the host library the app talks to. |
+| `crates/openios-deploy` | App Store Connect client, code signing (via `apple-codesign`), signature verifier, USB device access (via `idevice`). |
+| `crates/openios-macros` | Compiler plugin that implements the SwiftData macros for the Swift compiler on Windows. |
+| `runtime/` | The SwiftUI-compatible Swift modules and framework stubs your app is compiled against in the simulator. |
+
+## Contributing
+
+Issues and pull requests are welcome. Before opening a pull request:
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+End-to-end build tests run only when `OPENIOS_SDK` is set. Commit messages follow
+[Conventional Commits](https://www.conventionalcommits.org). The most useful contributions today
+are the ❌ rows of the [compatibility table](#compatibility).
 
 ## License
 
-MIT, see [LICENSE](LICENSE). The bundled Inter fonts are under the SIL Open Font License, see
-[OFL.txt](crates/openios-engine/assets/fonts/OFL.txt).
+MIT, see [LICENSE](LICENSE). The bundled Inter font is under the SIL Open Font License, see
+[OFL.txt](crates/openios-engine/assets/fonts/OFL.txt). Simulator icons are drawn from
+[Phosphor](https://phosphoricons.com) (MIT). OpeniOS uses
+[apple-codesign](https://github.com/indygreg/apple-platform-rs) (MPL-2.0) and
+[idevice](https://github.com/jkcoxson/idevice) (MIT).
