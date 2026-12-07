@@ -505,9 +505,10 @@ extension UIViewRepresentable where Coordinator == Void {
 }
 
 extension UIViewRepresentable {
-    /// The simulator does not host UIKit views: a placeholder is shown instead.
+    /// The simulator does not run UIKit: text views are drawn as text, anything
+    /// else as a labelled placeholder (see Hosting.swift).
     public var body: some View {
-        Text("UIKit view (not rendered in the OpenIOS simulator)")
+        _OIHostedUIView(representable: self)
     }
 }
 
@@ -532,6 +533,6 @@ extension UIViewControllerRepresentable where Coordinator == Void {
 
 extension UIViewControllerRepresentable {
     public var body: some View {
-        Text("UIKit view controller (not rendered in the OpenIOS simulator)")
+        _OIPlaceholderView(label: "UIKit view controller (not rendered in the OpenIOS simulator)")
     }
 }
