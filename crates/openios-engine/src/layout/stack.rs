@@ -81,11 +81,22 @@ impl Allocation {
 impl Layout<'_> {
     /// A `Spacer`, possibly wrapped in modifiers that do not add to its size.
     fn spacer_like(&self, id: NodeId) -> bool {
+        self.wraps(id, |kind| matches!(kind, Kind::Spacer { .. }))
+    }
+
+    /// A `Text`, possibly wrapped in modifiers that do not add to its size.
+    fn text_like(&self, id: NodeId) -> bool {
+        self.wraps(id, |kind| matches!(kind, Kind::Text { .. }))
+    }
+
+    /// True if `id` is a view of the kind `leaf` accepts, possibly wrapped in
+    /// modifiers that do not add to its size.
+    fn wraps(&self, id: NodeId, leaf: fn(&Kind) -> bool) -> bool {
         let Some(node) = self.scene.node(id) else {
             return false;
         };
         match &node.kind {
-            Kind::Spacer { .. } => true,
+            kind if leaf(kind) => true,
             Kind::Modified(
                 Modifier::Frame { .. }
                 | Modifier::Clip(_)
@@ -97,7 +108,7 @@ impl Layout<'_> {
                 | Modifier::Environment(_)
                 | Modifier::LayoutPriority(_)
                 | Modifier::AlignmentGuide { .. },
-            ) => node.children.first().is_some_and(|&c| self.spacer_like(c)),
+            ) => node.children.first().is_some_and(|&c| self.wraps(c, leaf)),
             _ => false,
         }
     }
@@ -119,11 +130,13 @@ impl Layout<'_> {
         0.0
     }
 
-    fn gaps(&self, spacing: Option<f32>, children: &[NodeId]) -> Vec<f32> {
+    fn gaps(&self, axis: Axis, spacing: Option<f32>, children: &[NodeId]) -> Vec<f32> {
         let mut gaps = vec![0.0; children.len()];
         for (gap, pair) in gaps.iter_mut().skip(1).zip(children.windows(2)) {
             *gap = spacing.unwrap_or_else(|| {
-                if pair.iter().any(|&c| self.spacer_like(c)) {
+                // Lines of text stack without a gap (iPhone16,1, iOS 27.2.1).
+                let lines = axis == Axis::Vertical && pair.iter().all(|&c| self.text_like(c));
+                if lines || pair.iter().any(|&c| self.spacer_like(c)) {
                     0.0
                 } else {
                     DEFAULT_SPACING
@@ -142,7 +155,7 @@ impl Layout<'_> {
         let Stack { axis, children, .. } = stack;
         let env = env.within(Some(axis));
         let (along, across) = axis.order(proposal.w, proposal.h);
-        let gaps = self.gaps(stack.spacing, children);
+        let gaps = self.gaps(axis, stack.spacing, children);
         let spacing: f32 = gaps.iter().sum();
         let items = match along {
             Some(total) if total != f32::INFINITY => {
