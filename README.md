@@ -1,4 +1,9 @@
-# OpenIOS
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/openios-wordmark-white.svg">
+    <img alt="OpeniOS" src=".github/assets/openios-wordmark-dark.svg" width="420">
+  </picture>
+</h1>
 
 A Windows-first toolkit, written in Rust, for previewing a documented subset of SwiftUI without a Mac.
 
