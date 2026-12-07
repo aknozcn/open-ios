@@ -64,8 +64,11 @@ final class Node {
         /// A colored shape. Radius -1 is a capsule, -2 a circle, -3 an ellipse (the
         /// engine has none: a placeholder).
         case fill(RGBA, radius: Float)
-        /// Fixed and/or maximum size around one child; align = (x, y) factors.
-        case frame(w: Float?, h: Float?, maxW: Float?, maxH: Float?, ax: Float, ay: Float)
+        /// Fixed, minimum, ideal and/or maximum size around one child; align =
+        /// (x, y) factors. A fixed size wins over the others on its axis.
+        case frame(w: Float?, h: Float?, maxW: Float?, maxH: Float?,
+                   minW: Float? = nil, idealW: Float? = nil, minH: Float? = nil, idealH: Float? = nil,
+                   ax: Float, ay: Float)
         /// Children share one rect, aligned by (ax, ay).
         case zstack(ax: Float, ay: Float)
         /// children[0] decides the size; the rest fill the same rect, drawn

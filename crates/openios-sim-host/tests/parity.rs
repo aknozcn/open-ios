@@ -48,12 +48,6 @@ const KNOWN: &[(&str, &str, &str, &str)] = &[
         "class (b): the interpreter cannot evaluate `@State` holding a `NavigationPath` (`path.count`) and shows a placeholder",
     ),
     (
-        "07-frames",
-        "node 6 (the Color before `Color.blue.frame(minWidth: 293)`)",
-        "A Color 100 wide vs B Color 196.667 wide",
-        "class (b): the Swift runtime does not honor `.frame(minWidth:)` (Shapes.swift), so B splits the HStack evenly; A matches the iPhone recording",
-    ),
-    (
         "47-custom-layout",
         "node 0 (the EqualRow container)",
         "A Placeholder (a labelled box) vs B three Color views placed by the Swift layout",

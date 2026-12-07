@@ -250,9 +250,11 @@ extension View {
         alignment: Alignment = .center
     ) -> some View {
         _Modified(content: self, apply: { $0 }, wrap: { nodes in
-            // minWidth/minHeight are not honored (no layout support yet).
-            guard maxWidth != nil || maxHeight != nil else { return nodes }
+            guard minWidth != nil || idealWidth != nil || maxWidth != nil
+                || minHeight != nil || idealHeight != nil || maxHeight != nil else { return nodes }
             return [Node(.frame(w: nil, h: nil, maxW: maxWidth.map { Float($0) }, maxH: maxHeight.map { Float($0) },
+                                minW: minWidth.map { Float($0) }, idealW: idealWidth.map { Float($0) },
+                                minH: minHeight.map { Float($0) }, idealH: idealHeight.map { Float($0) },
                                 ax: alignment.x, ay: alignment.y), nodes)]
         })
     }
