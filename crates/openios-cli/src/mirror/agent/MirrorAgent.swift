@@ -164,14 +164,13 @@ final class OpeniOSMirrorAgent: @unchecked Sendable {
 
     // MARK: network
 
-    private func startListener() {
-        func make(_ port: NWEndpoint.Port?) throws -> NWListener {
-            if let port = port { return try NWListener(using: .tcp, on: port) }
-            return try NWListener(using: .tcp)
-        }
-        let first = NWEndpoint.Port(rawValue: OpeniOSMirrorAgent.preferredPort)
-        guard let l = (try? make(first)) ?? (try? make(nil)) else {
-            log("cannot create a listener")
+    /// Listens on the preferred port, or on any free port when another app
+    /// built with --mirror already holds it (the PC finds the port by Bonjour).
+    private func startListener(preferred: Bool = true) {
+        let port = preferred ? NWEndpoint.Port(rawValue: OpeniOSMirrorAgent.preferredPort) : nil
+        let made = try? (port.map { try NWListener(using: .tcp, on: $0) } ?? NWListener(using: .tcp))
+        guard let l = made else {
+            if preferred { startListener(preferred: false) } else { log("cannot create a listener") }
             return
         }
         // The instance name is the bundle id, so the PC can pick the app.
@@ -181,6 +180,14 @@ final class OpeniOSMirrorAgent: @unchecked Sendable {
         }
         l.stateUpdateHandler = { [weak self, weak l] state in
             self?.log("listener \(state) port \(l?.port?.rawValue ?? 0)")
+            // A port in use is reported here, not by the initializer.
+            if case .failed = state, preferred {
+                DispatchQueue.main.async {
+                    guard let self = self, self.listener === l else { return }
+                    l?.cancel()
+                    self.startListener(preferred: false)
+                }
+            }
         }
         l.start(queue: netQueue)
         listener = l
