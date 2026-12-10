@@ -340,6 +340,10 @@ final class OpeniOSMirrorAgent: @unchecked Sendable {
             lastPNG = nil
         case "ping":
             sendStatus()
+        case "debug":
+            if let client = active {
+                send(client, kind: 0x44, payload: Data(debugReport(rest).utf8))
+            }
         case "touch":
             let a = rest.split(separator: " ")
             guard a.count == 3, let x = Double(a[1]), let y = Double(a[2]), x.isFinite, y.isFinite else {
@@ -365,6 +369,31 @@ final class OpeniOSMirrorAgent: @unchecked Sendable {
         default:
             report("protocol: unknown command '\(command)'")
         }
+    }
+
+    /// `debug windows` | `debug hit X Y`: what the agent sees, for diagnosing taps.
+    private func debugReport(_ request: String) -> String {
+        let parts = request.split(separator: " ")
+        var out: [String] = []
+        let key = keyWindow()
+        for scene in UIApplication.shared.connectedScenes {
+            guard let ws = scene as? UIWindowScene else { continue }
+            out.append("scene state=\(ws.activationState.rawValue)")
+            for w in ws.windows {
+                out.append("  window \(type(of: w)) level=\(w.windowLevel.rawValue) key=\(w.isKeyWindow) hidden=\(w.isHidden) alpha=\(w.alpha) frame=\(w.frame) chosen=\(w === key)")
+            }
+        }
+        if parts.first == "hit", parts.count == 3, let x = Double(parts[1]), let y = Double(parts[2]), let w = key {
+            var chain: [String] = []
+            var v: UIView? = w.hitTest(CGPoint(x: x, y: y), with: nil)
+            while let view = v, chain.count < 12 {
+                let grs = (view.gestureRecognizers ?? []).map { "\(type(of: $0))[s=\($0.state.rawValue)]" }.joined(separator: ",")
+                chain.append("\(type(of: view))(ui=\(view.isUserInteractionEnabled),gr=\(grs))")
+                v = view.superview
+            }
+            out.append("hit: " + (chain.isEmpty ? "nil" : chain.joined(separator: " < ")))
+        }
+        return out.joined(separator: "\n")
     }
 
     private func firstResponder() -> UIResponder? {
