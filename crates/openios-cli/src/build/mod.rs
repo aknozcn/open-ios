@@ -83,6 +83,11 @@ pub struct BuildArgs {
     /// Print the swiftc and linker command lines of an Xcode project build
     #[arg(long, hide = true)]
     show_commands: bool,
+    /// Add the live-mirror agent to the app, so that `openios mirror` can show
+    /// and drive it from this PC (development builds only: the agent uses
+    /// private iOS API; needs a .app or .ipa output)
+    #[arg(long)]
+    pub(crate) mirror: bool,
 }
 
 const DEFAULT_MIN_IOS: &str = "17.0";
@@ -95,6 +100,11 @@ pub(crate) struct Built {
     bundles: Vec<PathBuf>,
     /// Set if `output` is an app rather than a bare executable.
     app: Option<app::Kind>,
+}
+
+/// `clap` value parser for a bundle identifier.
+pub(crate) fn bundle_id_parser(text: &str) -> Result<String, String> {
+    app::bundle_id(text)
 }
 
 fn ios_version(text: &str) -> Result<String, String> {
@@ -203,8 +213,18 @@ fn build_files(args: &BuildArgs, app: Option<&app::Options>) -> Result<Built, Di
     let plugin = macro_plugin(&mut std::io::stderr());
     let temp =
         TempDir::new().map_err(|e| internal(format!("cannot create a temporary folder: {e}")))?;
-    let sources = prepare(&args.files, temp.path(), &mut std::io::stderr())?;
+    let mut sources = prepare(&args.files, temp.path(), &mut std::io::stderr())?;
     let min_ios = args.min_ios.as_deref().unwrap_or(DEFAULT_MIN_IOS);
+    let mut objects = Vec::new();
+    if app.is_some_and(|options| options.mirror.is_some()) {
+        objects.push(add_mirror(
+            &swiftc,
+            &sdk,
+            min_ios,
+            temp.path(),
+            &mut sources,
+        )?);
+    }
     let shim = foundation_shim(&swiftc, &sdk, min_ios, temp.path(), &mut std::io::stderr());
     let job = Job {
         sdk: &sdk,
@@ -216,6 +236,7 @@ fn build_files(args: &BuildArgs, app: Option<&app::Options>) -> Result<Built, Di
         module_cache: &temp.path().join("cache"),
         sources: &sources,
         object: &temp.path().join("main.o"),
+        objects: &objects,
         executable: &temp.path().join("executable"),
     };
     run_tool(
@@ -262,6 +283,25 @@ fn build_files(args: &BuildArgs, app: Option<&app::Options>) -> Result<Built, Di
         bundles: Vec::new(),
         app: app.map(|options| options.kind),
     })
+}
+
+/// Adds the mirror agent to a build: its Swift source goes into `sources`, and
+/// the compiled constructor that starts it is returned, to be linked.
+fn add_mirror(
+    swiftc: &Path,
+    sdk: &toolchain::Sdk,
+    min_ios: &str,
+    dir: &Path,
+    sources: &mut Vec<PathBuf>,
+) -> Result<PathBuf, Diagnostic> {
+    use crate::mirror::agent;
+    sources.push(
+        agent::write_source(dir)
+            .map_err(|e| internal(format!("cannot write a temporary file: {e}")))?,
+    );
+    let clang = toolchain::beside(swiftc, "clang").map_err(setup)?;
+    agent::compile_constructor(&clang, &sdk.root, min_ios, dir)
+        .map_err(|why| Diagnostic::file_error(BUILD_FAILED, NO_FILE, why))
 }
 
 /// The SwiftData macro plugin, or `None` with a warning: a build that uses no

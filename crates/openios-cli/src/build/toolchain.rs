@@ -329,6 +329,8 @@ pub struct Job<'a> {
     pub module_cache: &'a Path,
     pub sources: &'a [PathBuf],
     pub object: &'a Path,
+    /// More objects to link, after `object`.
+    pub objects: &'a [PathBuf],
     pub executable: &'a Path,
 }
 
@@ -411,10 +413,10 @@ pub fn linker_args(job: &Job) -> Vec<OsString> {
             // No debug map: it would name files on this host.
             &"-S",
             &job.object,
-            &"-o",
-            &job.executable,
         ],
     );
+    args.extend(job.objects.iter().map(|o| o.as_os_str().to_os_string()));
+    push(&mut args, &[&"-o", &job.executable]);
     args
 }
 
@@ -581,6 +583,7 @@ pub mod tests {
             module_cache: Path::new("/cache"),
             sources: &sources,
             object: Path::new("/main.o"),
+            objects: &[],
             executable: Path::new("/app"),
         };
         let line = |args: Vec<OsString>| -> String {
