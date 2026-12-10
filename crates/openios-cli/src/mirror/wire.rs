@@ -7,6 +7,8 @@ pub const VERSION: u32 = 1;
 pub const KIND_FRAME: u8 = b'F';
 pub const KIND_STATUS: u8 = b'S';
 pub const KIND_ERROR: u8 = b'E';
+/// Answer to a `debug` command: plain text.
+pub const KIND_DEBUG: u8 = b'D';
 /// More than any frame of a phone screen.
 const MAX_PAYLOAD: usize = 32 * 1024 * 1024;
 

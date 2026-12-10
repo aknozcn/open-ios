@@ -175,6 +175,7 @@ impl Shown {
                 self.status = raw;
                 self.write_status();
             }
+            Event::Debug(text) => eprintln!("debug:\n{text}"),
             Event::Problem { code, text } => {
                 eprintln!("error[{code}]: {text}");
                 if matches!(code, session::LOST | session::NOT_FOUND) {

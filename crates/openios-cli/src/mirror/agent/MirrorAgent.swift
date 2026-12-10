@@ -90,6 +90,9 @@ final class OpeniOSMirrorAgent: @unchecked Sendable {
     private var scale = 2
     private var lastPNG: Data?
     private var lastRenderMs = 0.0
+    private var lastEncodeMs = 0.0
+    private var motionUntil = Date.distantPast
+    private var lastFrameScale = 0
     private var lastSize = CGSize.zero
     private var framesThisSecond = 0
     private var sentFPS = 0
@@ -164,14 +167,13 @@ final class OpeniOSMirrorAgent: @unchecked Sendable {
 
     // MARK: network
 
-    private func startListener() {
-        func make(_ port: NWEndpoint.Port?) throws -> NWListener {
-            if let port = port { return try NWListener(using: .tcp, on: port) }
-            return try NWListener(using: .tcp)
-        }
-        let first = NWEndpoint.Port(rawValue: OpeniOSMirrorAgent.preferredPort)
-        guard let l = (try? make(first)) ?? (try? make(nil)) else {
-            log("cannot create a listener")
+    /// Listens on the preferred port, or on any free port when another app
+    /// built with --mirror already holds it (the PC finds the port by Bonjour).
+    private func startListener(preferred: Bool = true) {
+        let port = preferred ? NWEndpoint.Port(rawValue: OpeniOSMirrorAgent.preferredPort) : nil
+        let made = try? (port.map { try NWListener(using: .tcp, on: $0) } ?? NWListener(using: .tcp))
+        guard let l = made else {
+            if preferred { startListener(preferred: false) } else { log("cannot create a listener") }
             return
         }
         // The instance name is the bundle id, so the PC can pick the app.
@@ -181,6 +183,14 @@ final class OpeniOSMirrorAgent: @unchecked Sendable {
         }
         l.stateUpdateHandler = { [weak self, weak l] state in
             self?.log("listener \(state) port \(l?.port?.rawValue ?? 0)")
+            // A port in use is reported here, not by the initializer.
+            if case .failed = state, preferred {
+                DispatchQueue.main.async {
+                    guard let self = self, self.listener === l else { return }
+                    l?.cancel()
+                    self.startListener(preferred: false)
+                }
+            }
         }
         l.start(queue: netQueue)
         listener = l
@@ -333,6 +343,10 @@ final class OpeniOSMirrorAgent: @unchecked Sendable {
             lastPNG = nil
         case "ping":
             sendStatus()
+        case "debug":
+            if let client = active {
+                send(client, kind: 0x44, payload: Data(debugReport(rest).utf8))
+            }
         case "touch":
             let a = rest.split(separator: " ")
             guard a.count == 3, let x = Double(a[1]), let y = Double(a[2]), x.isFinite, y.isFinite else {
@@ -358,6 +372,31 @@ final class OpeniOSMirrorAgent: @unchecked Sendable {
         default:
             report("protocol: unknown command '\(command)'")
         }
+    }
+
+    /// `debug windows` | `debug hit X Y`: what the agent sees, for diagnosing taps.
+    private func debugReport(_ request: String) -> String {
+        let parts = request.split(separator: " ")
+        var out: [String] = []
+        let key = keyWindow()
+        for scene in UIApplication.shared.connectedScenes {
+            guard let ws = scene as? UIWindowScene else { continue }
+            out.append("scene state=\(ws.activationState.rawValue)")
+            for w in ws.windows {
+                out.append("  window \(type(of: w)) level=\(w.windowLevel.rawValue) key=\(w.isKeyWindow) hidden=\(w.isHidden) alpha=\(w.alpha) frame=\(w.frame) chosen=\(w === key)")
+            }
+        }
+        if parts.first == "hit", parts.count == 3, let x = Double(parts[1]), let y = Double(parts[2]), let w = key {
+            var chain: [String] = []
+            var v: UIView? = w.hitTest(CGPoint(x: x, y: y), with: nil)
+            while let view = v, chain.count < 12 {
+                let grs = (view.gestureRecognizers ?? []).map { "\(type(of: $0))[s=\($0.state.rawValue)]" }.joined(separator: ",")
+                chain.append("\(type(of: view))(ui=\(view.isUserInteractionEnabled),gr=\(grs))")
+                v = view.superview
+            }
+            out.append("hit: " + (chain.isEmpty ? "nil" : chain.joined(separator: " < ")))
+        }
+        return out.joined(separator: "\n")
     }
 
     private func firstResponder() -> UIResponder? {
@@ -427,19 +466,27 @@ final class OpeniOSMirrorAgent: @unchecked Sendable {
         lastTick = now
         window.layoutIfNeeded()
         let format = UIGraphicsImageRendererFormat()
-        format.scale = CGFloat(scale)
+        // While the picture is moving, draw at 1x (a quarter of the pixels at
+        // 2x); once it settles, one more frame at the full scale sharpens it.
+        let frameScale = now < motionUntil ? 1 : scale
+        format.scale = CGFloat(frameScale)
         format.opaque = true
         let renderer = UIGraphicsImageRenderer(bounds: window.bounds, format: format)
         let image = renderer.image { ctx in window.layer.render(in: ctx.cgContext) }
+        let rendered = Date()
+        lastRenderMs = rendered.timeIntervalSince(now) * 1000
         guard let png = image.pngData() else { return }
-        lastRenderMs = Date().timeIntervalSince(now) * 1000
+        lastEncodeMs = Date().timeIntervalSince(rendered) * 1000
         lastSize = window.bounds.size
         if png == lastPNG { return }
+        // A change at an unchanged scale is real motion (not just sharpening).
+        if frameScale == lastFrameScale { motionUntil = now.addingTimeInterval(0.35) }
+        lastFrameScale = frameScale
         lastPNG = png
         var payload = Data()
         let w = UInt16(min(65535, max(0, Int(window.bounds.width.rounded()))))
         let h = UInt16(min(65535, max(0, Int(window.bounds.height.rounded()))))
-        payload.append(contentsOf: [UInt8(w >> 8), UInt8(w & 0xff), UInt8(h >> 8), UInt8(h & 0xff), UInt8(scale)])
+        payload.append(contentsOf: [UInt8(w >> 8), UInt8(w & 0xff), UInt8(h >> 8), UInt8(h & 0xff), UInt8(frameScale)])
         payload.append(png)
         client.framesInFlight += 1
         client.conn.send(content: message(kind: 0x46, payload: payload), completion: .contentProcessed { [weak client] _ in
@@ -463,6 +510,7 @@ final class OpeniOSMirrorAgent: @unchecked Sendable {
             "fps": sentFPS,
             "targetFps": fps,
             "renderMs": (lastRenderMs * 10).rounded() / 10,
+            "encodeMs": (lastEncodeMs * 10).rounded() / 10,
             "width": Int(lastSize.width.rounded()),
             "height": Int(lastSize.height.rounded()),
             "scale": scale,
@@ -578,18 +626,68 @@ final class TouchInjector {
     }
 
     /// `phase` is down, move or up. Returns an error text on failure.
+    private var downPoint: CGPoint?
+    private var axEnabled = false
+
+    /// SwiftUI builds its accessibility tree only when automation asks for it.
+    private func enableAccessibilityTree() {
+        guard !axEnabled else { return }
+        axEnabled = true
+        if let lib = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
+           let sym = dlsym(lib, "_AXSSetAutomationEnabled") {
+            unsafeBitCast(sym, to: (@convention(c) (Bool) -> Void).self)(true)
+        }
+    }
+
+    /// Activates the smallest accessibility element that contains `point`.
+    private func activate(at point: CGPoint, in root: NSObject) -> Bool {
+        var best: (NSObject, CGFloat)?
+        func walk(_ o: NSObject, _ depth: Int) {
+            guard depth < 40 else { return }
+            if o.isAccessibilityElement {
+                let f = o.accessibilityFrame
+                if f.contains(point) {
+                    let area = f.width * f.height
+                    if best == nil || area < best!.1 { best = (o, area) }
+                }
+            }
+            if let list = o.accessibilityElements as? [NSObject] {
+                list.forEach { walk($0, depth + 1) }
+            } else {
+                let n = o.accessibilityElementCount()
+                if n != NSNotFound && n > 0 {
+                    for i in 0..<n { if let e = o.accessibilityElement(at: i) as? NSObject { walk(e, depth + 1) } }
+                }
+            }
+            if let v = o as? UIView { v.subviews.forEach { walk($0, depth + 1) } }
+        }
+        walk(root, 0)
+        guard let (element, _) = best else { return false }
+        return element.accessibilityActivate()
+    }
+
     func handle(phase name: String, point: CGPoint, window: UIWindow) -> String? {
         do {
             switch name {
             case "down":
+                downPoint = point
                 try send(phase: 0, point: point, window: window)
             case "move":
                 guard touch != nil else { return nil }
+                if let d = downPoint, hypot(d.x - point.x, d.y - point.y) > 10 { downPoint = nil }
                 try send(phase: 1, point: point, window: window)
             case "up":
                 guard touch != nil else { return nil }
                 try send(phase: 3, point: point, window: window)
                 touch = nil
+                // SwiftUI's own tap gestures ignore synthesized touches, but its
+                // buttons answer to accessibility activation (public API).
+                if downPoint != nil, let hit = window.hitTest(point, with: nil),
+                   String(describing: type(of: hit)).contains("HostingView") {
+                    downPoint = nil
+                    enableAccessibilityTree()
+                    if !activate(at: point, in: hit) { return "tap: nothing to activate at \(Int(point.x)),\(Int(point.y))" }
+                }
             default:
                 return "protocol: touch phase must be down, move or up"
             }

@@ -43,6 +43,8 @@ pub enum Event {
         png: Vec<u8>,
     },
     Status(Status, serde_json::Value),
+    /// The answer to a `debug` command.
+    Debug(String),
     /// A diagnostic: stable code and plain text. The session keeps trying.
     Problem {
         code: &'static str,
@@ -283,6 +285,12 @@ fn deliver(message: Message, tx: &Sender<Event>) -> Ended {
             if let Some((status, raw)) = wire::parse_status(&json) {
                 let _ = tx.send(Event::Status(status, raw));
             }
+            None
+        }
+        wire::KIND_DEBUG => {
+            let _ = tx.send(Event::Debug(
+                String::from_utf8_lossy(&message.payload).into_owned(),
+            ));
             None
         }
         wire::KIND_ERROR => {
