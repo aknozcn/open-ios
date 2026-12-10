@@ -626,18 +626,68 @@ final class TouchInjector {
     }
 
     /// `phase` is down, move or up. Returns an error text on failure.
+    private var downPoint: CGPoint?
+    private var axEnabled = false
+
+    /// SwiftUI builds its accessibility tree only when automation asks for it.
+    private func enableAccessibilityTree() {
+        guard !axEnabled else { return }
+        axEnabled = true
+        if let lib = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
+           let sym = dlsym(lib, "_AXSSetAutomationEnabled") {
+            unsafeBitCast(sym, to: (@convention(c) (Bool) -> Void).self)(true)
+        }
+    }
+
+    /// Activates the smallest accessibility element that contains `point`.
+    private func activate(at point: CGPoint, in root: NSObject) -> Bool {
+        var best: (NSObject, CGFloat)?
+        func walk(_ o: NSObject, _ depth: Int) {
+            guard depth < 40 else { return }
+            if o.isAccessibilityElement {
+                let f = o.accessibilityFrame
+                if f.contains(point) {
+                    let area = f.width * f.height
+                    if best == nil || area < best!.1 { best = (o, area) }
+                }
+            }
+            if let list = o.accessibilityElements as? [NSObject] {
+                list.forEach { walk($0, depth + 1) }
+            } else {
+                let n = o.accessibilityElementCount()
+                if n != NSNotFound && n > 0 {
+                    for i in 0..<n { if let e = o.accessibilityElement(at: i) as? NSObject { walk(e, depth + 1) } }
+                }
+            }
+            if let v = o as? UIView { v.subviews.forEach { walk($0, depth + 1) } }
+        }
+        walk(root, 0)
+        guard let (element, _) = best else { return false }
+        return element.accessibilityActivate()
+    }
+
     func handle(phase name: String, point: CGPoint, window: UIWindow) -> String? {
         do {
             switch name {
             case "down":
+                downPoint = point
                 try send(phase: 0, point: point, window: window)
             case "move":
                 guard touch != nil else { return nil }
+                if let d = downPoint, hypot(d.x - point.x, d.y - point.y) > 10 { downPoint = nil }
                 try send(phase: 1, point: point, window: window)
             case "up":
                 guard touch != nil else { return nil }
                 try send(phase: 3, point: point, window: window)
                 touch = nil
+                // SwiftUI's own tap gestures ignore synthesized touches, but its
+                // buttons answer to accessibility activation (public API).
+                if downPoint != nil, let hit = window.hitTest(point, with: nil),
+                   String(describing: type(of: hit)).contains("HostingView") {
+                    downPoint = nil
+                    enableAccessibilityTree()
+                    if !activate(at: point, in: hit) { return "tap: nothing to activate at \(Int(point.x)),\(Int(point.y))" }
+                }
             default:
                 return "protocol: touch phase must be down, move or up"
             }
