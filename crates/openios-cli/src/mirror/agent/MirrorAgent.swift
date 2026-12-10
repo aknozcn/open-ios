@@ -90,6 +90,9 @@ final class OpeniOSMirrorAgent: @unchecked Sendable {
     private var scale = 2
     private var lastPNG: Data?
     private var lastRenderMs = 0.0
+    private var lastEncodeMs = 0.0
+    private var motionUntil = Date.distantPast
+    private var lastFrameScale = 0
     private var lastSize = CGSize.zero
     private var framesThisSecond = 0
     private var sentFPS = 0
@@ -463,19 +466,27 @@ final class OpeniOSMirrorAgent: @unchecked Sendable {
         lastTick = now
         window.layoutIfNeeded()
         let format = UIGraphicsImageRendererFormat()
-        format.scale = CGFloat(scale)
+        // While the picture is moving, draw at 1x (a quarter of the pixels at
+        // 2x); once it settles, one more frame at the full scale sharpens it.
+        let frameScale = now < motionUntil ? 1 : scale
+        format.scale = CGFloat(frameScale)
         format.opaque = true
         let renderer = UIGraphicsImageRenderer(bounds: window.bounds, format: format)
         let image = renderer.image { ctx in window.layer.render(in: ctx.cgContext) }
+        let rendered = Date()
+        lastRenderMs = rendered.timeIntervalSince(now) * 1000
         guard let png = image.pngData() else { return }
-        lastRenderMs = Date().timeIntervalSince(now) * 1000
+        lastEncodeMs = Date().timeIntervalSince(rendered) * 1000
         lastSize = window.bounds.size
         if png == lastPNG { return }
+        // A change at an unchanged scale is real motion (not just sharpening).
+        if frameScale == lastFrameScale { motionUntil = now.addingTimeInterval(0.35) }
+        lastFrameScale = frameScale
         lastPNG = png
         var payload = Data()
         let w = UInt16(min(65535, max(0, Int(window.bounds.width.rounded()))))
         let h = UInt16(min(65535, max(0, Int(window.bounds.height.rounded()))))
-        payload.append(contentsOf: [UInt8(w >> 8), UInt8(w & 0xff), UInt8(h >> 8), UInt8(h & 0xff), UInt8(scale)])
+        payload.append(contentsOf: [UInt8(w >> 8), UInt8(w & 0xff), UInt8(h >> 8), UInt8(h & 0xff), UInt8(frameScale)])
         payload.append(png)
         client.framesInFlight += 1
         client.conn.send(content: message(kind: 0x46, payload: payload), completion: .contentProcessed { [weak client] _ in
@@ -499,6 +510,7 @@ final class OpeniOSMirrorAgent: @unchecked Sendable {
             "fps": sentFPS,
             "targetFps": fps,
             "renderMs": (lastRenderMs * 10).rounded() / 10,
+            "encodeMs": (lastEncodeMs * 10).rounded() / 10,
             "width": Int(lastSize.width.rounded()),
             "height": Int(lastSize.height.rounded()),
             "scale": scale,
