@@ -16,7 +16,7 @@ use super::app::{self, ProjectParts};
 use super::pbxproj::{self, Dict, Value};
 use super::scrub::HostPaths;
 use super::stage::{refused, report, warning};
-use super::{assets, catalog, infokeys};
+use super::{add_mirror, assets, catalog, infokeys};
 use super::{
     foundation_shim, internal, macro_plugin, prepare, run_tool, setup, toolchain, var, BuildArgs,
     Built, TempDir, DEFAULT_MIN_IOS,
@@ -1086,6 +1086,16 @@ pub fn build(args: &BuildArgs, xcodeproj: &Path) -> Result<Built, Diagnostic> {
         sources.push(path);
     }
     let shim = foundation_shim(&swiftc, &sdk, &plan.min_ios, temp.path(), &mut log);
+    let mut objects = Vec::new();
+    if app.as_ref().is_some_and(|options| options.mirror.is_some()) {
+        objects.push(add_mirror(
+            &swiftc,
+            &sdk,
+            &plan.min_ios,
+            temp.path(),
+            &mut sources,
+        )?);
+    }
     let job = toolchain::Job {
         sdk: &sdk,
         min_ios: &plan.min_ios,
@@ -1096,6 +1106,7 @@ pub fn build(args: &BuildArgs, xcodeproj: &Path) -> Result<Built, Diagnostic> {
         module_cache: &temp.path().join("cache"),
         sources: &sources,
         object: &temp.path().join("main.o"),
+        objects: &objects,
         executable: &temp.path().join("executable"),
     };
     let commands = [

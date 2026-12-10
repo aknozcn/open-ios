@@ -50,6 +50,12 @@ pub fn package_dir(files: &[PathBuf]) -> Result<Option<PathBuf>, Diagnostic> {
 }
 
 fn refused_options(args: &BuildArgs, package: &Path) -> Result<(), Diagnostic> {
+    if args.mirror {
+        let message = "--mirror is not supported for a SwiftPM package yet; use an Xcode project \
+                       or source files"
+            .to_string();
+        return Err(refused(&package.join("Package.swift"), message));
+    }
     let options = [
         ("--min-ios", args.min_ios.is_some(), "platforms"),
         ("--module-name", args.module_name.is_some(), "targets"),
