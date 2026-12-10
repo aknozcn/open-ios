@@ -29,3 +29,8 @@ tree-sitter-swift.workspace = true
 
 [dev-dependencies]
 openios-engine.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com"] }
+winit.workspace = true
+softbuffer.workspace = true

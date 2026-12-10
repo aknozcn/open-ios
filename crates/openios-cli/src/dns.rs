@@ -1,13 +1,13 @@
-//! A small multicast-DNS client (RFC 6762) that finds the mirror agent on the
+//! A small multicast-DNS client (RFC 6762) that finds services on the
 //! local network without any dependency: it sends "legacy unicast" queries
 //! (from an ordinary UDP port, so the phone answers us directly) for
-//! `_openios-mirror._tcp.local` and follows PTR -> SRV -> A.
+//! a service name (for example `_remotepairing._tcp.local`) and follows
+//! PTR -> SRV -> A.
 
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, ToSocketAddrs, UdpSocket};
 use std::time::{Duration, Instant};
 
-pub const SERVICE_NAME: &str = "_openios-mirror._tcp.local";
 const MDNS_GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
 const MDNS_PORT: u16 = 5353;
 
@@ -119,6 +119,8 @@ fn name_at(buf: &[u8], start: usize) -> Result<(Name, usize), DnsError> {
 /// What was learned about the services so far.
 #[derive(Default)]
 pub struct Collector {
+    /// The service looked for.
+    service: Name,
     /// Instance name (as labels) of every PTR answer.
     instances: Vec<Name>,
     srv: BTreeMap<Name, (u16, Name)>,
@@ -126,7 +128,7 @@ pub struct Collector {
     addrs: BTreeMap<Name, Vec<Ipv4Addr>>,
 }
 
-/// A mirror agent found on the network.
+/// A service found on the network.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Service {
     /// The bundle id the app advertises as its instance name.
@@ -137,6 +139,14 @@ pub struct Service {
 }
 
 impl Collector {
+    /// A collector for the PTR answers of `service` (for example `_x._tcp.local`).
+    pub fn for_service(service: &str) -> Self {
+        Self {
+            service: split_name(service),
+            ..Self::default()
+        }
+    }
+
     /// Reads every record of a response (answers and additional ones).
     pub fn add_packet(&mut self, packet: &[u8]) -> Result<(), DnsError> {
         let mut r = Reader { buf: packet, at: 0 };
@@ -161,7 +171,7 @@ impl Collector {
             match kind {
                 TYPE_PTR => {
                     let (target, _) = name_at(packet, start)?;
-                    if owner == split_name(SERVICE_NAME) && !self.instances.contains(&target) {
+                    if owner == self.service && !self.instances.contains(&target) {
                         self.instances.push(target);
                     }
                 }
@@ -277,11 +287,16 @@ pub fn local_addresses() -> Vec<Ipv4Addr> {
     found
 }
 
-/// Looks for mirror agents for up to `timeout`, returning as soon as a service
 /// with an address (and, if given, the instance `want`) is known. The query
 /// goes out through every LAN adapter, because the system would send a
 /// multicast through just one, which may be a VPN.
-pub fn discover(want: Option<&str>, timeout: Duration) -> std::io::Result<Vec<Service>> {
+/// Looks for `service` for up to `timeout`, returning as soon as a service with
+/// an address and a port satisfies `accept`.
+pub fn discover_service(
+    service: &str,
+    accept: impl Fn(&Service) -> bool,
+    timeout: Duration,
+) -> std::io::Result<Vec<Service>> {
     let mut locals: Vec<Ipv4Addr> = local_addresses();
     if locals.is_empty() {
         locals.push(Ipv4Addr::UNSPECIFIED);
@@ -299,12 +314,12 @@ pub fn discover(want: Option<&str>, timeout: Duration) -> std::io::Result<Vec<Se
     }
     let group = SocketAddr::V4(SocketAddrV4::new(MDNS_GROUP, MDNS_PORT));
     let started = Instant::now();
-    let mut collector = Collector::default();
+    let mut collector = Collector::for_service(service);
     let mut next_ask = Duration::ZERO;
     let mut buf = vec![0u8; 9000];
     while started.elapsed() < timeout {
         if started.elapsed() >= next_ask {
-            let mut queries = vec![build_query(0x4f49, SERVICE_NAME, TYPE_PTR)];
+            let mut queries = vec![build_query(0x4f49, service, TYPE_PTR)];
             for (name, kind) in collector.missing() {
                 queries.push(build_query(0x4f49, &name, kind));
             }
@@ -324,7 +339,7 @@ pub fn discover(want: Option<&str>, timeout: Duration) -> std::io::Result<Vec<Se
         let found = collector.services();
         let done = found
             .iter()
-            .any(|s| !s.addrs.is_empty() && s.port != 0 && want.is_none_or(|w| s.instance == w));
+            .any(|s| !s.addrs.is_empty() && s.port != 0 && accept(s));
         if done {
             return Ok(found);
         }
@@ -335,6 +350,8 @@ pub fn discover(want: Option<&str>, timeout: Duration) -> std::io::Result<Vec<Se
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TEST_SERVICE: &str = "_demo._tcp.local";
 
     fn name(labels: &[&str]) -> Vec<u8> {
         let mut out = Vec::new();
@@ -360,9 +377,9 @@ mod tests {
     /// with names compressed to pointers.
     fn response() -> Vec<u8> {
         let mut p = vec![0x4f, 0x49, 0x84, 0, 0, 0, 0, 1, 0, 0, 0, 3];
-        // Answer: PTR _openios-mirror._tcp.local -> <instance>._openios-mirror._tcp.local
+        // Answer: PTR _demo._tcp.local -> <instance>._demo._tcp.local
         let service_at = p.len();
-        let service = name(&["_openios-mirror", "_tcp", "local"]);
+        let service = name(&["_demo", "_tcp", "local"]);
         let mut ptr_data = vec![10];
         ptr_data.extend_from_slice(b"com.test.a");
         ptr_data.extend_from_slice(&[0xC0, service_at as u8]);
@@ -385,10 +402,10 @@ mod tests {
 
     #[test]
     fn builds_the_ptr_query_of_the_service() {
-        let q = build_query(0x4f49, SERVICE_NAME, TYPE_PTR);
+        let q = build_query(0x4f49, TEST_SERVICE, TYPE_PTR);
         let mut want = vec![0x4f, 0x49, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0];
-        want.extend_from_slice(&[15]);
-        want.extend_from_slice(b"_openios-mirror");
+        want.extend_from_slice(&[5]);
+        want.extend_from_slice(b"_demo");
         want.extend_from_slice(&[4, b'_', b't', b'c', b'p', 5]);
         want.extend_from_slice(b"local");
         want.extend_from_slice(&[0, 0, 12, 0, 1]);
@@ -397,7 +414,7 @@ mod tests {
 
     #[test]
     fn reads_ptr_srv_txt_and_a_with_compressed_names() {
-        let mut c = Collector::default();
+        let mut c = Collector::for_service(TEST_SERVICE);
         c.add_packet(&response()).unwrap();
         let services = c.services();
         assert_eq!(services.len(), 1);
@@ -416,7 +433,7 @@ mod tests {
         let a_len = record(&name(&["iPhone", "local"]), TYPE_A, &[1, 2, 3, 4]).len();
         p.truncate(p.len() - a_len);
         p[11] = 2;
-        let mut c = Collector::default();
+        let mut c = Collector::for_service(TEST_SERVICE);
         c.add_packet(&p).unwrap();
         assert_eq!(c.missing(), [("iPhone.local".to_string(), TYPE_A)]);
         assert!(c.services()[0].addrs.is_empty());
@@ -425,7 +442,7 @@ mod tests {
     #[test]
     fn damaged_packets_are_errors_not_panics() {
         let good = response();
-        let mut c = Collector::default();
+        let mut c = Collector::for_service(TEST_SERVICE);
         for n in 0..good.len() {
             let _ = c.add_packet(&good[..n]);
         }
@@ -454,8 +471,8 @@ mod tests {
 
     #[test]
     fn queries_are_ignored() {
-        let mut c = Collector::default();
-        c.add_packet(&build_query(1, SERVICE_NAME, TYPE_PTR))
+        let mut c = Collector::for_service(TEST_SERVICE);
+        c.add_packet(&build_query(1, TEST_SERVICE, TYPE_PTR))
             .unwrap();
         assert!(c.services().is_empty());
     }

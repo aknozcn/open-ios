@@ -287,6 +287,8 @@ pub(crate) struct Connected {
     pub udid: String,
     /// `ProductVersion`, for example "17.4.1".
     pub ios_version: String,
+    /// Real screen size in pixels (lockdown `com.apple.mobile.iTunes`).
+    pub screen: Option<(u32, u32)>,
 }
 
 /// Connects to the chosen USB device and opens a lockdown session with the
@@ -325,6 +327,18 @@ pub(crate) async fn connect(
         .map_err(|e| classify(&e))?;
     let ios_version = version.as_string().unwrap_or_default().to_owned();
 
+    let dom = Some("com.apple.mobile.iTunes");
+    let sw = lockdown.get_value(Some("ScreenWidth"), dom).await.ok();
+    let sh = lockdown.get_value(Some("ScreenHeight"), dom).await.ok();
+    let (sw, sh) = (
+        sw.and_then(|v| v.as_unsigned_integer()),
+        sh.and_then(|v| v.as_unsigned_integer()),
+    );
+    let screen = match (sw, sh) {
+        (Some(w), Some(h)) => Some((w as u32, h as u32)),
+        _ => None,
+    };
+
     // Developer Mode: read-only; unreadable means unknown, so say nothing.
     if let Ok(mut amfi) = AmfiClient::connect(&provider).await {
         if let Ok(false) = amfi.get_developer_mode_status().await {
@@ -335,6 +349,7 @@ pub(crate) async fn connect(
         provider,
         udid: chosen.udid,
         ios_version,
+        screen,
     })
 }
 

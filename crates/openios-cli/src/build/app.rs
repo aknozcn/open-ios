@@ -48,8 +48,6 @@ pub struct Options {
     id: String,
     version: String,
     build: String,
-    /// The token of the mirror agent, for a `--mirror` build.
-    pub mirror: Option<String>,
 }
 
 /// A bundle identifier: segments of ASCII letters, digits and `-`, joined by `.`.
@@ -102,7 +100,6 @@ pub fn options_for(
             ("--bundle-id", args.bundle_id.is_some()),
             ("--app-version", args.app_version.is_some()),
             ("--build-number", args.build_number.is_some()),
-            ("--mirror", args.mirror),
         ];
         return match flags.iter().find(|(_, given)| *given) {
             None => Ok(None),
@@ -124,7 +121,6 @@ pub fn options_for(
         id,
         version: (args.app_version.clone().or(defaults.version)).unwrap_or(DEFAULT_VERSION.into()),
         build: (args.build_number.clone().or(defaults.build)).unwrap_or(DEFAULT_BUILD.into()),
-        mirror: args.mirror.then(crate::mirror::agent::new_token),
     }))
 }
 
@@ -336,24 +332,6 @@ fn project_info_plist(
     Ok(bytes)
 }
 
-/// The Info.plist `bytes` with the keys of the mirror agent added.
-fn with_mirror(bytes: &[u8], token: &str) -> Result<Vec<u8>, Diagnostic> {
-    let value = plist::Value::from_reader(io::Cursor::new(bytes)).map_err(|e| {
-        internal(format!(
-            "cannot read the Info.plist to add the mirror keys: {e}"
-        ))
-    })?;
-    let Some(mut info) = value.into_dictionary() else {
-        return Err(internal("the Info.plist is not a dictionary".to_string()));
-    };
-    crate::mirror::agent::patch_info(&mut info, token);
-    let mut out = Vec::new();
-    plist::Value::Dictionary(info)
-        .to_writer_xml(&mut out)
-        .map_err(|e| internal(format!("cannot write Info.plist: {e}")))?;
-    Ok(out)
-}
-
 fn collect(
     options: &Options,
     contents: Contents,
@@ -387,9 +365,6 @@ fn collect(
             let (sdk, family) = (contents.sdk_version, &project.device_family);
             plist = project_info_plist(info, options, name, sdk, &minimum, family)?;
         }
-    }
-    if let Some(token) = &options.mirror {
-        plist = with_mirror(&plist, token)?;
     }
     files.insert(INFO.to_string(), plist);
     files.insert(PKG_INFO.to_string(), b"APPL????".to_vec());
@@ -579,9 +554,6 @@ pub fn write(
             write_atomic(output, &bytes).map_err(|e| cannot_write(output, &e))?;
         }
     }
-    if let Some(token) = &options.mirror {
-        crate::mirror::remember_build(&options.id, token, output, log);
-    }
     Ok(())
 }
 
@@ -605,7 +577,6 @@ mod tests {
             id: "com.example.app".into(),
             version: "2.1".into(),
             build: "7".into(),
-            mirror: None,
         }
     }
 
@@ -627,38 +598,6 @@ mod tests {
         }
         let line = ["build", "a.swift"].iter().chain(line);
         <Line as clap::Parser>::try_parse_from(line).unwrap().build
-    }
-
-    #[test]
-    fn a_mirror_build_adds_the_agent_keys_to_the_info_plist() {
-        let mut with = options(Kind::App);
-        with.mirror = Some("0123456789abcdef0123456789abcdef".into());
-        let files = collect(&with, contents("Demo", &[]), &mut Vec::new()).unwrap();
-        let info = plist::Value::from_reader(io::Cursor::new(&files["Info.plist"])).unwrap();
-        let info = info.into_dictionary().unwrap();
-        assert_eq!(
-            info["OpenIOSMirrorToken"].as_string(),
-            Some("0123456789abcdef0123456789abcdef")
-        );
-        assert!(info["UIBackgroundModes"].as_array().is_some());
-        // Without --mirror nothing of it is there.
-        let plain = collect(&options(Kind::App), contents("Demo", &[]), &mut Vec::new()).unwrap();
-        let text = String::from_utf8(plain["Info.plist"].clone()).unwrap();
-        assert!(!text.contains("OpenIOSMirrorToken") && !text.contains("UIBackgroundModes"));
-    }
-
-    #[test]
-    fn mirror_needs_an_app_or_ipa_output() {
-        let wrong = options_for(&args(&["--mirror"]), None, Defaults::default());
-        assert!(wrong.is_err());
-        let ok = options_for(
-            &args(&["--mirror", "--bundle-id", "com.a.b"]),
-            Some(Path::new("x.ipa")),
-            Defaults::default(),
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(ok.mirror.as_deref().map(str::len), Some(32));
     }
 
     #[test]
