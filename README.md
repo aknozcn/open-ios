@@ -15,8 +15,10 @@
 
 OpeniOS is a command-line toolkit written in Rust. On native Windows it compiles SwiftUI apps
 (single files, SwiftPM packages or Xcode projects) for iPhone, signs them with your own Apple
-developer account and installs them on a USB-connected iPhone. Its simulator runs your app in a
-window on the PC and rebuilds it on every save, and AI agents can see and drive it over MCP.
+developer account and installs them on a USB-connected iPhone. `openios screen` then puts the real
+iPhone in a window on your PC, over USB or Wi-Fi, and your mouse and keyboard drive it. Its
+simulator runs your app in a window on the PC and rebuilds it on every save, and AI agents can see
+and drive it over MCP.
 
 <p align="center">
   <img alt="An AI agent edits a real SwiftUI app (86 files) while openios live rebuilds it on every save, about 2 seconds from save to new pixels on a desktop PC. Typing is sped up; the frames and timings are real simulator output, which is an approximation of iOS." src=".github/assets/openios-live-demo.gif" width="100%">
@@ -38,7 +40,7 @@ OpeniOS ships no Apple software. You provide Apple's SDK yourself, from your own
 - [Requirements](#requirements)
 - [Installation](#installation)
 - [Quick start](#quick-start)
-- [Show your iPhone's screen](#show-your-iphones-screen)
+- [Your iPhone on your PC, over Wi-Fi](#your-iphone-on-your-pc-over-wi-fi)
 - [Command reference](#command-reference)
 - [Security and privacy](#security-and-privacy)
 - [Architecture](#architecture)
@@ -53,6 +55,7 @@ OpeniOS ships no Apple software. You provide Apple's SDK yourself, from your own
 | <code>openios&nbsp;run</code> | Builds, signs, installs and starts an app on a USB-connected iPhone in one step. |
 | <code>openios&nbsp;sign</code> | Signs an app with an Apple development certificate, creating or reusing the certificate, App ID and provisioning profile through the App Store Connect API. |
 | <code>openios&nbsp;install</code> | Installs a signed `.ipa` on a USB-connected iPhone. |
+| <code>openios&nbsp;screen</code> | Shows the real iPhone's screen in a window on your PC, over USB or **Wi-Fi**; mouse and keyboard drive the phone. |
 | <code>openios&nbsp;devices</code> | Lists connected iPhones (read-only). |
 | <code>openios&nbsp;live</code> | Runs your app in the simulator (`--run`), or shows an instant preview, in a window that refreshes on every save. |
 | <code>openios&nbsp;preview</code> | Renders a SwiftUI file to an **approximate** PNG, with an optional layout dump and watch mode. |
@@ -62,6 +65,9 @@ OpeniOS ships no Apple software. You provide Apple's SDK yourself, from your own
 Highlights:
 
 - **Native Windows.** No WSL, no virtual machine, no cloud Mac.
+- **Your iPhone on your PC, without a cable.** `openios screen` streams the real phone's screen over
+  Wi-Fi and sends your clicks and keystrokes back as touches and typing. No helper app on the
+  phone; it uses the display service built into iOS 27.
 - **Real Xcode projects.** Reads `.xcodeproj` files directly: targets, configurations, build
   settings, `Info.plist` variables, string catalogs and asset catalogs.
 - **SwiftData on Windows.** Apple's SwiftData macro plugin exists only for macOS; OpeniOS ships its
@@ -135,6 +141,7 @@ Status of the iPhone build pipeline. ✅ supported · ⚠️ partial · ❌ not 
 | A paid Apple Developer Program membership and an App Store Connect API key | `sign`, `run` |
 | Apple Devices (Microsoft Store) or iTunes, opened once | `devices`, `install`, `run` |
 | An iPhone with Developer Mode on | running apps on a device |
+| iOS 27 or newer, "HEVC Video Extensions" (Microsoft Store) | `screen` |
 
 OpeniOS does not download Apple software. Obtaining and using Apple's SDK is your responsibility
 under Apple's license terms.
@@ -172,10 +179,14 @@ To work on the same app in the simulator instead:
 openios live MyApp --run
 ```
 
-## Show your iPhone's screen
+## Your iPhone on your PC, over Wi-Fi
+
+<p align="center">
+  <img alt="openios screen --wifi: a real iPhone mirrored in a window on a Windows PC over Wi-Fi. Mouse clicks in the window reach the phone, which reacts at the same moment. Filmed with a second phone; captions added." src=".github/assets/openios-screen-wifi.gif" width="360">
+</p>
 
 `openios screen` shows the real screen of your iPhone in a window on your PC, and mouse and keyboard
-drive the phone. It needs iOS 27 or newer, Developer Mode on, and the developer disk image mounted
+drive the phone. Plug the cable in once; after that it works over Wi-Fi. It needs iOS 27 or newer, Developer Mode on, and the developer disk image mounted
 (`openios` cannot mount it yet; it reports `OI7048` when it is missing). It is a preview for
 development.
 
@@ -245,7 +256,7 @@ to `./openios-run`. `--follow` prints the app's output until it stops; `--json` 
 openios screen [--usb | --wifi] [--udid <id>] [--scale 0.1-1.0]
 ```
 
-See [Show your iPhone's screen](#show-your-iphones-screen). Errors: `OI7047` iOS older than 27,
+See [Your iPhone on your PC, over Wi-Fi](#your-iphone-on-your-pc-over-wi-fi). Errors: `OI7047` iOS older than 27,
 `OI7048` developer disk image not mounted, `OI7049` a call or microphone app holds the media,
 `OI7058` not set up for Wi-Fi yet (plug in once), `OI7059` phone not found on the network (same
 Wi-Fi, no guest network or client isolation, VPN off), `OI7060` pairing rejected.
@@ -332,7 +343,7 @@ sources to 1 MiB and calls to 10 seconds.
 - **No host paths in binaries.** Executables are linked without debug symbols, and remaining paths
   of your machine are overwritten with neutral text of the same length (reported as `OI2013`).
 - **Read-only device access.** See [devices, install](#devices-install).
-- **Screen mirror.** See [Show your iPhone's screen](#show-your-iphones-screen): it uses Apple's own
+- **Screen mirror.** See [Your iPhone on your PC, over Wi-Fi](#your-iphone-on-your-pc-over-wi-fi): it uses Apple's own
   display service over USB or an encrypted Wi-Fi tunnel, and only for a phone paired with this PC.
 - **Local simulator.** The simulator talks to your app over `127.0.0.1` with a one-time token.
 
