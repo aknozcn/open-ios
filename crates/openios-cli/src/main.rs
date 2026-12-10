@@ -3,6 +3,7 @@ mod base64;
 mod build;
 mod debug;
 mod devices;
+mod dns;
 mod doctor;
 mod dump;
 mod install;
@@ -15,6 +16,7 @@ mod output;
 mod preview;
 mod report;
 mod run;
+mod screen;
 mod sign;
 mod sign_test;
 mod sim_build;
@@ -78,6 +80,11 @@ enum Command {
     /// a token that only builds made on this PC know; --mirror builds are for
     /// development only (they use private iOS API to inject touches).
     Mirror(mirror::MirrorArgs),
+    /// Show the real iPhone's screen (iOS 27 and newer) in a window over USB
+    ///
+    /// Needs Developer Mode and the developer disk image mounted. Mouse and
+    /// keyboard go back to the phone. This is a preview for development.
+    Screen(screen::ScreenArgs),
     /// Set up the App Store Connect account used for signing
     #[command(subcommand)]
     Signing(SigningCommand),
@@ -108,6 +115,7 @@ fn main() -> anyhow::Result<ExitCode> {
         Command::Install(args) => install::run(&args),
         Command::Run(args) => run::run(&args),
         Command::Mirror(args) => mirror::run(&args),
+        Command::Screen(args) => screen::run(&args),
         Command::Signing(SigningCommand::Setup(args)) => sign::setup(&args),
         Command::Devices { json } => devices::run(json),
         Command::Mcp { root } => mcp::run(root),

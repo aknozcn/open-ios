@@ -119,6 +119,8 @@ fn name_at(buf: &[u8], start: usize) -> Result<(Name, usize), DnsError> {
 /// What was learned about the services so far.
 #[derive(Default)]
 pub struct Collector {
+    /// The service looked for (the mirror agent's when not set).
+    service: Option<Name>,
     /// Instance name (as labels) of every PTR answer.
     instances: Vec<Name>,
     srv: BTreeMap<Name, (u16, Name)>,
@@ -137,6 +139,14 @@ pub struct Service {
 }
 
 impl Collector {
+    /// A collector for the PTR answers of `service` (for example `_x._tcp.local`).
+    pub fn for_service(service: &str) -> Self {
+        Self {
+            service: Some(split_name(service)),
+            ..Self::default()
+        }
+    }
+
     /// Reads every record of a response (answers and additional ones).
     pub fn add_packet(&mut self, packet: &[u8]) -> Result<(), DnsError> {
         let mut r = Reader { buf: packet, at: 0 };
@@ -161,7 +171,13 @@ impl Collector {
             match kind {
                 TYPE_PTR => {
                     let (target, _) = name_at(packet, start)?;
-                    if owner == split_name(SERVICE_NAME) && !self.instances.contains(&target) {
+                    if owner
+                        == self
+                            .service
+                            .clone()
+                            .unwrap_or_else(|| split_name(SERVICE_NAME))
+                        && !self.instances.contains(&target)
+                    {
                         self.instances.push(target);
                     }
                 }
@@ -282,6 +298,20 @@ pub fn local_addresses() -> Vec<Ipv4Addr> {
 /// goes out through every LAN adapter, because the system would send a
 /// multicast through just one, which may be a VPN.
 pub fn discover(want: Option<&str>, timeout: Duration) -> std::io::Result<Vec<Service>> {
+    discover_service(
+        SERVICE_NAME,
+        |s| want.is_none_or(|w| s.instance == w),
+        timeout,
+    )
+}
+
+/// Like [`discover`] for any service name; returns as soon as a service with
+/// an address and a port satisfies `accept`.
+pub fn discover_service(
+    service: &str,
+    accept: impl Fn(&Service) -> bool,
+    timeout: Duration,
+) -> std::io::Result<Vec<Service>> {
     let mut locals: Vec<Ipv4Addr> = local_addresses();
     if locals.is_empty() {
         locals.push(Ipv4Addr::UNSPECIFIED);
@@ -299,12 +329,12 @@ pub fn discover(want: Option<&str>, timeout: Duration) -> std::io::Result<Vec<Se
     }
     let group = SocketAddr::V4(SocketAddrV4::new(MDNS_GROUP, MDNS_PORT));
     let started = Instant::now();
-    let mut collector = Collector::default();
+    let mut collector = Collector::for_service(service);
     let mut next_ask = Duration::ZERO;
     let mut buf = vec![0u8; 9000];
     while started.elapsed() < timeout {
         if started.elapsed() >= next_ask {
-            let mut queries = vec![build_query(0x4f49, SERVICE_NAME, TYPE_PTR)];
+            let mut queries = vec![build_query(0x4f49, service, TYPE_PTR)];
             for (name, kind) in collector.missing() {
                 queries.push(build_query(0x4f49, &name, kind));
             }
@@ -324,7 +354,7 @@ pub fn discover(want: Option<&str>, timeout: Duration) -> std::io::Result<Vec<Se
         let found = collector.services();
         let done = found
             .iter()
-            .any(|s| !s.addrs.is_empty() && s.port != 0 && want.is_none_or(|w| s.instance == w));
+            .any(|s| !s.addrs.is_empty() && s.port != 0 && accept(s));
         if done {
             return Ok(found);
         }

@@ -3,7 +3,6 @@
 //! it. See `agent` for the phone side.
 
 pub mod agent;
-mod dns;
 mod script;
 pub mod session;
 pub mod state;

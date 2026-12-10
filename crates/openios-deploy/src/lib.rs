@@ -11,9 +11,12 @@ mod jwt;
 mod launch;
 mod profile;
 mod provision;
+pub mod screen;
+mod screen_session;
 mod sign;
 pub mod test_only;
 mod walk;
+pub mod wifi;
 
 pub use account::{
     refuse_inside, state_root, Account, AccountError, ENV_ISSUER_ID, ENV_KEY_ID, ENV_KEY_PATH,
@@ -34,6 +37,7 @@ pub use profile::{Profile, ProfileError};
 pub use provision::{
     generate_rsa_key, make_csr, provision, Actions, KeyGen, Outcome, ProvisionError, Provisioned,
 };
+pub use screen_session::{ScreenError, ScreenInfo, ScreenSession, Target};
 pub use sign::{sign_app, SignError, SigningInput};
 pub use x509_certificate::{CapturedX509Certificate, InMemorySigningKeyPair};
 

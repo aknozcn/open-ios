@@ -8,8 +8,9 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use super::state;
 use super::wire::{self, FrameHeader, Message, Parser, Status};
-use super::{dns, state};
+use crate::dns;
 
 pub const NOT_FOUND: &str = "OI7040";
 pub const WRONG_TOKEN: &str = "OI7041";
