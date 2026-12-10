@@ -10,7 +10,6 @@ mod install;
 mod live;
 mod live_run;
 mod mcp;
-mod mirror;
 mod oracle;
 mod output;
 mod preview;
@@ -69,17 +68,6 @@ enum Command {
     Install(install::InstallArgs),
     /// Build, sign, install and start an app on a USB-connected iPhone
     Run(run::RunArgs),
-    /// Show an app that runs on your iPhone (also in the background) in a
-    /// window on this PC, and drive it with mouse and keyboard
-    ///
-    /// The app must be built and started with `openios run <project> --mirror`.
-    /// This is the real app on the real phone, but the pictures are drawn in
-    /// software by the app itself: blur and material effects and some
-    /// animations are missing, and some things (video, camera, Metal) may not
-    /// show. Phone and PC must be on the same Wi-Fi. The link is protected by
-    /// a token that only builds made on this PC know; --mirror builds are for
-    /// development only (they use private iOS API to inject touches).
-    Mirror(mirror::MirrorArgs),
     /// Show the real iPhone's screen (iOS 27 and newer) in a window over USB
     ///
     /// Needs Developer Mode and the developer disk image mounted. Mouse and
@@ -114,7 +102,6 @@ fn main() -> anyhow::Result<ExitCode> {
         Command::Sign(args) => sign::run(&args),
         Command::Install(args) => install::run(&args),
         Command::Run(args) => run::run(&args),
-        Command::Mirror(args) => mirror::run(&args),
         Command::Screen(args) => screen::run(&args),
         Command::Signing(SigningCommand::Setup(args)) => sign::setup(&args),
         Command::Devices { json } => devices::run(json),

@@ -38,7 +38,7 @@ OpeniOS ships no Apple software. You provide Apple's SDK yourself, from your own
 - [Requirements](#requirements)
 - [Installation](#installation)
 - [Quick start](#quick-start)
-- [Mirror your app from the iPhone](#mirror-your-app-from-the-iphone)
+- [Show your iPhone's screen](#show-your-iphones-screen)
 - [Command reference](#command-reference)
 - [Security and privacy](#security-and-privacy)
 - [Architecture](#architecture)
@@ -172,42 +172,25 @@ To work on the same app in the simulator instead:
 openios live MyApp --run
 ```
 
-## Mirror your app from the iPhone
+## Show your iPhone's screen
 
-`openios mirror` shows the screen of your real app, running on your real iPhone, in a window on
-your PC over Wi-Fi. Mouse, mouse wheel and keyboard drive the app. The app keeps running and
-updating while you use other apps on the phone.
+`openios screen` shows the real screen of your iPhone in a window on your PC, and mouse and keyboard
+drive the phone. It needs iOS 27 or newer, Developer Mode on, and the developer disk image mounted
+(`openios` cannot mount it yet; it reports `OI7048` when it is missing). It is a preview for
+development.
 
 ```powershell
-# Build, sign, install and start with the mirror agent added (--mirror), then open the window
-openios run MyApp.xcodeproj --mirror
-openios mirror                      # the app last built with --mirror; or: openios mirror com.example.myapp
+openios screen            # USB if the cable is plugged in, otherwise Wi-Fi
 ```
 
-- **What you see is a software rendering.** The app draws its own screen into a picture, so blur
-  and material effects, and some animations and effects of Core Animation, are missing; video,
-  camera and Metal content may not show. It is the real app on the real phone, but not a
-  pixel-exact copy of what the phone shows.
-- **Input.** Left button = touch, wheel = a short drag (lists scroll), typing goes to the focused
-  text field (Backspace and Enter work; arrow keys do not yet).
-- **How it works.** `--mirror` adds a small agent to the app, adds `UIBackgroundModes: audio` (it
-  plays silence to stay alive in the background), `NSBonjourServices` and a local-network
-  description to its `Info.plist`, and a random token. The PC finds the phone with Bonjour (or
-  `--host <ip>`).
-- **Limits.** `--mirror` works for source files and Xcode projects (not SwiftPM packages yet) and
-  needs a `.app`/`.ipa` output (`run` always has one). Phone and PC must be on the same Wi-Fi, and
-  iOS asks for Local Network access on the first start. The window is Windows-only for now (other
-  systems: `--no-window`). Not tested: a locked phone, long sessions, iPad, apps that use UIKit
-  storyboards or several windows.
-- **Security.** The agent listens on your local network only, accepts one PC at a time, and only
-  after `hello <token>`; the token is made at build time and kept on this PC (`<out>/mirror-token`
-  and under `%LOCALAPPDATA%\OpenIOS\signing\mirror\<bundle id>\`). Anyone who has the token and is
-  on your network can see and drive the app, so keep it private.
-- **Development builds only.** Touch injection uses private iOS API and the silent audio is a
-  keep-alive trick; an app built with `--mirror` must never go to the App Store.
-- **Headless.** `openios mirror --no-window --out <dir>` writes `screen.png` and `status.json` on
-  every frame, for scripts and AI agents. `--scale 1-3` and `--fps 1-30` set the picture size and
-  rate (defaults 2 and 10).
+- **USB first, then Wi-Fi.** The first run with the cable sets Wi-Fi up (the phone already trusts
+  this PC); after that `openios screen` works without the cable on the same Wi-Fi. `--usb` and
+  `--wifi` force one. `--udid <id>` picks a phone when several are connected.
+- **Keys.** Left mouse button = touch (drag to swipe), right mouse button or F1 = Home, F2 = Lock,
+  F3 = Volume up, F4 = Volume down. Typing goes to the phone (US layout);
+  Ctrl+A/C/V/X/Z become Cmd+A/C/V/X/Z.
+- **Windows only for now** (the video decoder is Media Foundation; it needs "HEVC Video
+  Extensions" from the Microsoft Store). A call or microphone app on the phone blocks the stream.
 
 ## Command reference
 
@@ -256,18 +239,16 @@ openios run <sources | package | Project.xcodeproj> [--udid <UDID>] [--register-
 Builds, signs, installs and starts the app in one step, with the same inputs as `build`. Results go
 to `./openios-run`. `--follow` prints the app's output until it stops; `--json` prints one report.
 
-### mirror
+### screen
 
 ```
-openios mirror [<bundle id>] [--host <ip>] [--port 47011] [--scale 1-3] [--fps 1-30]
-               [--no-window] [--out <dir>]
+openios screen [--usb | --wifi] [--udid <id>] [--scale 0.1-1.0]
 ```
 
-See [Mirror your app from the iPhone](#mirror-your-app-from-the-iphone). Errors: `OI7040` app not
-found on the network, `OI7041` the app refused the token, `OI7042` protocol mismatch, `OI7043`
-connection lost (it reconnects every second and keeps the last picture, dimmed), `OI7044` no token
-known for the app (build it with `--mirror`), `OI7045` an error the app reported (for example an
-iOS version without the private selectors touch injection needs), `OI7046` window cannot open.
+See [Show your iPhone's screen](#show-your-iphones-screen). Errors: `OI7047` iOS older than 27,
+`OI7048` developer disk image not mounted, `OI7049` a call or microphone app holds the media,
+`OI7058` not set up for Wi-Fi yet (plug in once), `OI7059` phone not found on the network (same
+Wi-Fi, no guest network or client isolation, VPN off), `OI7060` pairing rejected.
 
 ### signing setup, sign
 
@@ -351,8 +332,8 @@ sources to 1 MiB and calls to 10 seconds.
 - **No host paths in binaries.** Executables are linked without debug symbols, and remaining paths
   of your machine are overwritten with neutral text of the same length (reported as `OI2013`).
 - **Read-only device access.** See [devices, install](#devices-install).
-- **Mirror.** See [Mirror your app from the iPhone](#mirror-your-app-from-the-iphone): token, local
-  network only, development builds only.
+- **Screen mirror.** See [Show your iPhone's screen](#show-your-iphones-screen): it uses Apple's own
+  display service over USB or an encrypted Wi-Fi tunnel, and only for a phone paired with this PC.
 - **Local simulator.** The simulator talks to your app over `127.0.0.1` with a one-time token.
 
 ## Architecture
