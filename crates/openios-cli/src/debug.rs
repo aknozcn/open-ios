@@ -26,6 +26,14 @@ pub enum DebugCommand {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Start an installed app on a USB-connected iPhone (puts it in front)
+    Launch {
+        /// The bundle id, such as com.apple.Preferences
+        bundle_id: String,
+        /// The iPhone's UDID (needed only when several are connected)
+        #[arg(long)]
+        udid: Option<String>,
+    },
 }
 
 pub fn run(command: &DebugCommand) -> anyhow::Result<ExitCode> {
@@ -33,6 +41,25 @@ pub fn run(command: &DebugCommand) -> anyhow::Result<ExitCode> {
         DebugCommand::Ast { file } => {
             let sexp = openios_preview::debug_ast(file)?;
             writeln!(std::io::stdout(), "{sexp}")?;
+        }
+        DebugCommand::Launch { bundle_id, udid } => {
+            let mut said = |p: openios_deploy::Progress| {
+                let _ = writeln!(std::io::stdout(), "{p}");
+            };
+            return match openios_deploy::launch_app(bundle_id, udid.as_deref(), false, &mut said) {
+                Ok(launched) => {
+                    writeln!(
+                        std::io::stdout(),
+                        "started {bundle_id} (pid {})",
+                        launched.pid
+                    )?;
+                    Ok(ExitCode::SUCCESS)
+                }
+                Err(e) => {
+                    eprintln!("error[{}]: {e}", e.code());
+                    Ok(ExitCode::FAILURE)
+                }
+            };
         }
         DebugCommand::OracleGen(args) => return crate::oracle::run_gen(args),
         DebugCommand::OracleCompare(args) => return crate::oracle::run_compare(args),
